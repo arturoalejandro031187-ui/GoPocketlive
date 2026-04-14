@@ -1,0 +1,12 @@
+{
+  "name": "GoPocket Live",
+  "short_name": "GoPocket",
+  "description": "Transmisiones en vivo — GoPocket Live",
+  "start_url": "/dashboard",
+  "display": "standalone",
+  "background_color": "#000000",
+  "theme_color": "#E91E63",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

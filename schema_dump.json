@@ -1,0 +1,198 @@
+{
+  "id": {
+    "default": "gen_random_uuid()",
+    "description": "Note:\nThis is a Primary Key.<pk/>",
+    "format": "uuid",
+    "type": "string"
+  },
+  "host_id": {
+    "format": "uuid",
+    "type": "string"
+  },
+  "title": {
+    "format": "text",
+    "type": "string"
+  },
+  "description": {
+    "format": "text",
+    "type": "string"
+  },
+  "status": {
+    "default": "scheduled",
+    "format": "text",
+    "type": "string"
+  },
+  "viewer_count": {
+    "default": 0,
+    "format": "integer",
+    "type": "integer"
+  },
+  "product_ids": {
+    "format": "uuid[]",
+    "items": {
+      "type": "string"
+    },
+    "type": "array"
+  },
+  "started_at": {
+    "format": "timestamp with time zone",
+    "type": "string"
+  },
+  "ended_at": {
+    "format": "timestamp with time zone",
+    "type": "string"
+  },
+  "created_at": {
+    "default": "now()",
+    "format": "timestamp with time zone",
+    "type": "string"
+  },
+  "ingress_id": {
+    "format": "text",
+    "type": "string"
+  },
+  "broadcast_mode": {
+    "default": "browser",
+    "format": "text",
+    "type": "string"
+  },
+  "stream_key": {
+    "format": "text",
+    "type": "string"
+  },
+  "is_free_session": {
+    "default": true,
+    "format": "boolean",
+    "type": "boolean"
+  },
+  "is_platform": {
+    "default": false,
+    "format": "boolean",
+    "type": "boolean"
+  },
+  "egress_id": {
+    "format": "text",
+    "type": "string"
+  },
+  "egress_hls_url": {
+    "format": "text",
+    "type": "string"
+  },
+  "reaction_score": {
+    "default": 0,
+    "format": "integer",
+    "type": "integer"
+  },
+  "featured_product_id": {
+    "format": "uuid",
+    "type": "string"
+  },
+  "active_camera_identity": {
+    "format": "text",
+    "type": "string"
+  },
+  "event_type": {
+    "default": "venta_live",
+    "format": "text",
+    "type": "string"
+  },
+  "thumbnail_url": {
+    "format": "text",
+    "type": "string"
+  },
+  "price": {
+    "default": 0,
+    "format": "numeric",
+    "type": "number"
+  },
+  "access_type": {
+    "default": "public",
+    "format": "text",
+    "type": "string"
+  },
+  "access_code": {
+    "format": "text",
+    "type": "string"
+  },
+  "active_skin_id": {
+    "description": "Note:\nThis is a Foreign Key to `live_skins_catalog.id`.<fk table='live_skins_catalog' column='id'/>",
+    "format": "text",
+    "type": "string"
+  },
+  "mission_text": {
+    "default": "",
+    "format": "text",
+    "type": "string"
+  },
+  "mission_goal": {
+    "default": 5000,
+    "format": "integer",
+    "type": "integer"
+  },
+  "mission_reward": {
+    "default": "",
+    "format": "text",
+    "type": "string"
+  },
+  "mission_active": {
+    "default": true,
+    "format": "boolean",
+    "type": "boolean"
+  },
+  "sub_title": {
+    "default": "Suscripcion",
+    "format": "text",
+    "type": "string"
+  },
+  "sub_price": {
+    "default": 200,
+    "format": "integer",
+    "type": "integer"
+  },
+  "sub_enabled": {
+    "default": true,
+    "format": "boolean",
+    "type": "boolean"
+  },
+  "sub_benefits": {
+    "default": "",
+    "format": "text",
+    "type": "string"
+  },
+  "host_presence": {
+    "description": "Estado del host: foreground, background, offline",
+    "format": "text",
+    "type": "string"
+  },
+  "host_last_seen": {
+    "format": "timestamp with time zone",
+    "type": "string"
+  },
+  "host_offline_candidate": {
+    "default": false,
+    "description": "Marcado cuando el beacon de pagehide se activa, pero antes del TTL real",
+    "format": "boolean",
+    "type": "boolean"
+  },
+  "ended_by": {
+    "description": "Quién terminó la sesión: host, admin, system",
+    "format": "text",
+    "type": "string"
+  },
+  "beneficencia_cause_text": {
+    "description": "Descripción de la causa para espectadores (beneficencia)",
+    "format": "text",
+    "type": "string"
+  },
+  "beneficencia_goal_mxn": {
+    "description": "Meta de recaudación en pesos MXN",
+    "format": "numeric",
+    "type": "number"
+  },
+  "beneficencia_show_goal_bar": {
+    "default": true,
+    "description": "Si es true, se muestra BeneficenciaGoalLiveBar en el overlay para host y espectadores",
+    "format": "boolean",
+    "type": "boolean"
+  }
+}

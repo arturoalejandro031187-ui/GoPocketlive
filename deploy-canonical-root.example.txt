@@ -1,0 +1,6 @@
+# Copia este archivo como: deploy-canonical-root.txt (misma carpeta que package.json)
+# deploy-canonical-root.txt está en .gitignore (no se sube a Git).
+#
+# Deja UNA línea abajo con la ruta ABSOLUTA del proyecto donde Cursor hace los cambios (disco C:).
+
+C:\Users\ALEJANDRO\Documents\GOPOCKET LIVE ORIGINAL

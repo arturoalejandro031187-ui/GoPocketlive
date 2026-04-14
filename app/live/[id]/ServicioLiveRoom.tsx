@@ -1,0 +1,1512 @@
+'use client';
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { supabase, supabaseLive } from '@/lib/supabase/multi-client';
+import {
+    Mic, MicOff, Video, VideoOff, PhoneOff,
+    MessageSquare, HelpCircle, Users,
+    Send, ChevronRight, Radio, Clock, BarChart2,
+    CheckCircle, Loader2, Circle, ChevronDown, ChevronUp, Settings,
+    Disc, StopCircle, X, MonitorUp, Pencil, FileText,
+    SlidersHorizontal, Lock, Smile,
+} from 'lucide-react';
+import {
+    LiveKitRoom,
+    useTracks,
+    useLocalParticipant,
+    VideoTrack,
+    RoomAudioRenderer,
+    useConnectionState,
+    useParticipants,
+    useRoomContext,
+} from '@livekit/components-react';
+import { Track, ConnectionState, RoomEvent } from 'livekit-client';
+import { LocalRecorder } from '@/components/meeting/LocalRecorder';
+import { WhiteboardPanel } from '@/components/meeting/WhiteboardPanel';
+import { PDFReaderPanel } from '@/components/meeting/PDFReaderPanel';
+import { HostAccessPanel } from '@/components/meeting/HostAccessPanel';
+import { QRCameraManager } from '@/components/studio/QRCameraManager';
+import { DeviceSelector } from '@/components/live/DeviceSelector';
+import { redirectToLivePreviewAfterEnd } from '@/lib/live/postEndRedirect';
+
+const TEAL = '#00897B';
+const TEAL_LIGHT = '#26C6DA';
+
+const PODCAST_SHOUTOUT_PREFIX = '__POCKET_SHOUTOUT__|';
+function isPodcastShoutoutMarker(text?: string) {
+    return typeof text === 'string' && text.startsWith(PODCAST_SHOUTOUT_PREFIX);
+}
+
+/** Mensaje de chat alineado con GET /api/live/chat (live_chat_messages + profiles) */
+export interface ServicioChatRow {
+    id: string;
+    message: string;
+    created_at: string;
+    user_id: string;
+    profiles?: {
+        id?: string;
+        full_name?: string | null;
+        nickname?: string | null;
+        avatar_url?: string | null;
+    } | null;
+}
+
+const SERVICIO_QUICK_EMOJIS = [
+    '😊', '😂', '❤️', '👍', '🎉', '🙏', '😍', '🔥', '💯', '⭐',
+    '👏', '✅', '💪', '😎', '✨', '👀', '💬', '🙌', '🤔', '👋',
+];
+
+function ServicioEmojiPicker({ onPick, onClose }: { onPick: (e: string) => void; onClose: () => void }) {
+    return (
+        <div
+            className="absolute bottom-full mb-2 left-0 z-[60] rounded-2xl shadow-2xl p-3 w-[min(18rem,calc(100vw-2rem))] border"
+            style={{
+                background: '#0A1628',
+                borderColor: 'rgba(38,198,218,0.35)',
+                boxShadow: `0 12px 40px rgba(0,0,0,0.45), 0 0 0 1px ${TEAL}22`,
+            }}
+        >
+            <div className="flex items-center justify-between mb-2">
+                <span className="text-[10px] font-bold uppercase tracking-wide" style={{ color: TEAL_LIGHT }}>Emojis</span>
+                <button type="button" onClick={onClose} className="p-1 rounded-lg hover:bg-white/10 text-gray-500">
+                    <X className="w-4 h-4" />
+                </button>
+            </div>
+            <div className="grid grid-cols-8 gap-1">
+                {SERVICIO_QUICK_EMOJIS.map((e) => (
+                    <button
+                        key={e}
+                        type="button"
+                        onClick={() => onPick(e)}
+                        className="text-lg p-1 rounded-lg hover:bg-white/10 active:scale-110 transition-transform touch-manipulation"
+                    >
+                        {e}
+                    </button>
+                ))}
+            </div>
+        </div>
+    );
+}
+interface QAItem { id: string; user: string; question: string; status: 'pending' | 'answered'; answer?: string; }
+
+/** LiveKit puede devolver varias entradas de cámara por participante (p. ej. capas / solo suscrito). Misma key en React = vídeo negro o celdas rotas. */
+function dedupeCameraTracksPerParticipant(trackRefs: any[]): any[] {
+    const bySid = new Map<string, any>();
+    const score = (tr: any) => {
+        const pub = tr?.publication;
+        let s = 0;
+        if (pub?.track) s += 8;
+        if (pub?.isSubscribed || tr?.participant?.isLocal) s += 4;
+        if (!pub?.isMuted) s += 2;
+        const mt = pub?.track?.mediaStreamTrack;
+        if (mt && mt.readyState === 'live') s += 2;
+        if (mt?.enabled) s += 1;
+        return s;
+    };
+    for (const tr of trackRefs) {
+        const sid = tr?.participant?.sid;
+        if (!sid) continue;
+        const cur = bySid.get(sid);
+        if (!cur || score(tr) > score(cur)) bySid.set(sid, tr);
+    }
+    return [...bySid.values()];
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Inner layout — must live inside <LiveKitRoom>
+// ─────────────────────────────────────────────────────────────────────────────
+function ServicioInner({
+    isCamOn, isMicOn, showPoll, pollVotes,
+    elapsed, fmt, hostName, isOwnStream, endLive, leaveRoom,
+    setCam, setMic, setShowPoll,
+    session,
+    chatRows, chatInput, setChatInput, sendChat, chatSending, chatEndRef,
+    qaItems, qaInput, setQaInput, addQA, answerQA,
+    rightTab, setRightTab,
+    showWhiteboard, setShowWhiteboard,
+    showPDFReader, setShowPDFReader,
+    pdfUrl, setPdfUrl, pdfName, setPdfName, pdfPage, setPdfPage,
+    remoteHostState, sessionId, currentUserId, currentUserName
+}: any) {
+    const activeSessionId = sessionId || session?.id || '';
+    const [replyingToId, setReplyingToId] = useState<string | null>(null);
+    const [replyText, setReplyText] = useState('');
+    const { localParticipant } = useLocalParticipant();
+    const connectionState = useConnectionState();
+    const room = useRoomContext();
+    const participantsFromHook = useParticipants({ room });
+    /** El Map remoteParticipants muta sin cambiar la ref de room; hace falta re-render al conectar/desconectar. */
+    const [participantEpoch, setParticipantEpoch] = useState(0);
+    useEffect(() => {
+        if (!room) return;
+        const bump = () => setParticipantEpoch((n) => n + 1);
+        room.on(RoomEvent.ParticipantConnected, bump);
+        room.on(RoomEvent.ParticipantDisconnected, bump);
+        room.on(RoomEvent.Connected, bump);
+        return () => {
+            room.off(RoomEvent.ParticipantConnected, bump);
+            room.off(RoomEvent.ParticipantDisconnected, bump);
+            room.off(RoomEvent.Connected, bump);
+        };
+    }, [room]);
+    /** En algunos builds el hook llega vacío aunque la sala ya tenga participantes; respaldo vía Room API. */
+    const participants = useMemo(() => {
+        const hook = Array.isArray(participantsFromHook) ? participantsFromHook : [];
+        if (hook.length > 0) return hook;
+        if (!room || connectionState !== ConnectionState.Connected) return [];
+        const out: typeof hook = [];
+        if (localParticipant) out.push(localParticipant as (typeof hook)[0]);
+        room.remoteParticipants.forEach((p) => out.push(p as (typeof hook)[0]));
+        return out;
+        // participantEpoch: fuerza recalc cuando cambia el mapa remoto
+    }, [participantsFromHook, room, localParticipant, connectionState, participantEpoch]);
+    const rawCamTracks = useTracks([Track.Source.Camera], { onlySubscribed: false });
+    const allCamTracks = useMemo(
+        () => dedupeCameraTracksPerParticipant(rawCamTracks as any[]),
+        [rawCamTracks],
+    );
+    const screenTracks = useTracks([Track.Source.ScreenShare], { onlySubscribed: false });
+    const videoPanelRef = useRef<HTMLDivElement>(null);
+
+    const [showServicioEmoji, setShowServicioEmoji] = useState(false);
+    const [drawerOpen, setDrawerOpen] = useState(false);
+    const [pendingEnd, setPendingEnd] = useState(false);
+    const pendingEndTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const effectiveWhiteboard = isOwnStream ? showWhiteboard : remoteHostState?.isWhiteboardOn;
+    const effectivePDFReader = isOwnStream ? showPDFReader : remoteHostState?.isPDFReaderOn;
+    const effectivePdfUrl = isOwnStream ? pdfUrl : remoteHostState?.pdfUrl;
+    
+    // Si hay pantalla compartida, pizarra, o PDF (el orden es jerárquico solo para display)
+    const hasPresentation = effectiveWhiteboard || effectivePDFReader || screenTracks.length > 0;
+
+    // ── Fullscreen + Landscape lock (YouTube style) ────────────────────────
+    const [isPortrait, setIsPortrait] = useState(false);
+    const [isFullscreen, setIsFullscreen] = useState(false);
+    const [showMobileControls, setShowMobileControls] = useState(true);
+    const presentationContainerRef = useRef<HTMLDivElement>(null);
+    const mobileControlsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    // Auto-hide controls 3s after last interaction (YouTube style)
+    const showControlsTemporarily = () => {
+        setShowMobileControls(true);
+        if (mobileControlsTimer.current) clearTimeout(mobileControlsTimer.current);
+        mobileControlsTimer.current = setTimeout(() => setShowMobileControls(false), 3000);
+    };
+
+    // When presentation starts, show controls briefly then hide
+    useEffect(() => {
+        if (hasPresentation) {
+            showControlsTemporarily();
+        } else {
+            setShowMobileControls(true);
+            if (mobileControlsTimer.current) clearTimeout(mobileControlsTimer.current);
+        }
+        return () => { if (mobileControlsTimer.current) clearTimeout(mobileControlsTimer.current); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [hasPresentation]);
+
+    useEffect(() => {
+        const checkOrientation = () => setIsPortrait(window.innerHeight > window.innerWidth);
+        checkOrientation();
+        window.addEventListener('resize', checkOrientation);
+        return () => window.removeEventListener('resize', checkOrientation);
+    }, []);
+
+    // Track fullscreen state changes
+    useEffect(() => {
+        const onFullscreenChange = () => setIsFullscreen(!!document.fullscreenElement);
+        document.addEventListener('fullscreenchange', onFullscreenChange);
+        return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+    }, []);
+
+    const enterFullscreenLandscape = async () => {
+        const el = presentationContainerRef.current;
+        if (!el) return;
+        try {
+            await el.requestFullscreen();
+            // Lock to landscape if supported
+            if (screen.orientation && (screen.orientation as any).lock) {
+                await (screen.orientation as any).lock('landscape').catch(() => {});
+            }
+        } catch (e) {
+            console.warn('[ServicioLiveRoom] Fullscreen failed:', e);
+        }
+    };
+
+    const exitFullscreenLandscape = async () => {
+        try {
+            if (document.fullscreenElement) await document.exitFullscreen();
+            if (screen.orientation && (screen.orientation as any).unlock) {
+                (screen.orientation as any).unlock();
+            }
+        } catch (e) {
+            console.warn('[ServicioLiveRoom] Exit fullscreen failed:', e);
+        }
+    };
+
+    const handleHostEnd = () => {
+        if (pendingEnd) {
+            if (pendingEndTimer.current) clearTimeout(pendingEndTimer.current);
+            setPendingEnd(false);
+            endLive();
+        } else {
+            setPendingEnd(true);
+            pendingEndTimer.current = setTimeout(() => {
+                setPendingEnd(false);
+                pendingEndTimer.current = null;
+            }, 5000);
+        }
+    };
+
+    const handleLeave = async () => {
+        try { await room.disconnect(); } catch { }
+        window.location.href = '/live';
+    };
+
+    useEffect(() => {
+        localParticipant?.setCameraEnabled(isCamOn).catch(console.error);
+    }, [localParticipant, isCamOn]);
+
+    useEffect(() => {
+        localParticipant?.setMicrophoneEnabled(isMicOn).catch(console.error);
+    }, [localParticipant, isMicOn]);
+
+    const isConnected = connectionState === ConnectionState.Connected;
+
+    const count = allCamTracks.length;
+    /** Local a la izquierda, remotos a la derecha — mismo orden que “mitad y mitad” en escritorio */
+    const cameraTracksSorted = [...allCamTracks].sort((a: any, b: any) => {
+        if (a.participant.isLocal === b.participant.isLocal) return 0;
+        return a.participant.isLocal ? -1 : 1;
+    });
+
+    const gridStyle: React.CSSProperties = (() => {
+        // minmax evita filas a altura 0 (vídeo negro con absolute inset-0)
+        const row1 = 'minmax(140px, 1fr)';
+        const row2 = 'minmax(140px, 1fr)';
+        const base = { minHeight: 0, height: '100%' as const };
+        if (hasPresentation) {
+            if (count <= 1) {
+                return { ...base, gridTemplateColumns: '1fr', gridTemplateRows: row1, gap: '0.5rem' };
+            }
+            if (count === 2) {
+                return { ...base, gridTemplateColumns: '1fr 1fr', gridTemplateRows: row1, gap: '0.35rem' };
+            }
+            return { ...base, gridTemplateColumns: '1fr 1fr', gridTemplateRows: `${row1} ${row2}`, gap: '0.35rem' };
+        }
+        if (count <= 1) return { gridTemplateColumns: '1fr', gridTemplateRows: row1, minHeight: 0, height: '100%' };
+        if (count === 2) return { ...base, gridTemplateColumns: '1fr 1fr', gridTemplateRows: row1, gap: '0.5rem' };
+        return { gridTemplateColumns: '1fr 1fr', gridTemplateRows: `${row1} ${row2}`, gap: '0.5rem', minHeight: 0, height: '100%' };
+    })();
+
+    const videoSectionChrome =
+        hasPresentation && count >= 2
+            ? 'min-w-0 min-h-0 flex-shrink-0 h-full p-2 w-[min(100%,24rem)] sm:w-[min(100%,26rem)] xl:min-w-[22rem] xl:max-w-[28rem] xl:w-[26rem]'
+            : hasPresentation
+                ? 'w-48 xl:w-64 flex-shrink-0 h-full p-2'
+                : 'w-full h-full';
+
+    const videoSection = (
+        <div 
+            ref={videoPanelRef} 
+            className={`relative rounded-2xl overflow-hidden ${videoSectionChrome}`} 
+            style={{ background: '#0A1828' }}
+        >
+            {!isConnected ? (
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-3">
+                    <Loader2 className="w-9 h-9 animate-spin" style={{ color: TEAL_LIGHT }} />
+                    <p className="text-sm font-medium" style={{ color: TEAL_LIGHT }}>Conectando...</p>
+                </div>
+            ) : count === 0 ? (
+                <div className="absolute inset-0 flex flex-wrap items-center justify-center gap-6 p-4">
+                    {participants.length === 0 ? (
+                        <div className="flex flex-col items-center gap-3">
+                            <div className="w-20 h-20 rounded-full flex items-center justify-center border-2"
+                                style={{ background: `${TEAL}20`, borderColor: `${TEAL}40` }}>
+                                <VideoOff className="w-8 h-8" style={{ color: `${TEAL_LIGHT}60` }} />
+                            </div>
+                            <p className="text-sm" style={{ color: `${TEAL_LIGHT}60` }}>Esperando participantes...</p>
+                        </div>
+                    ) : participants.map((p: any) => {
+                        const label = p.isLocal ? (isOwnStream ? hostName : 'Tú') : (p.name || p.identity || (isOwnStream ? 'Cliente' : hostName));
+                        const initials = label.split(' ').map((w: string) => w[0]).join('').slice(0, 2).toUpperCase();
+                        return (
+                            <div key={p.sid} className="flex flex-col items-center gap-2">
+                                <div className="w-20 h-20 rounded-full flex items-center justify-center text-2xl font-bold text-white"
+                                    style={{ background: p.isLocal ? TEAL : '#374151' }}>{initials}</div>
+                                <p className="text-xs text-gray-400">{label}</p>
+                                <p className="text-[10px] text-gray-600">Cámara apagada</p>
+                            </div>
+                        );
+                    })}
+                </div>
+            ) : (
+                <div className="absolute inset-0 grid p-1 min-h-0 min-w-0" style={gridStyle}>
+                    {cameraTracksSorted.map((trackRef: any) => {
+                        const p = trackRef.participant;
+                        const pub = trackRef.publication;
+                        const trackSid = pub?.trackSid || pub?.track?.sid || 'cam';
+                        const labelShort = p.isLocal
+                            ? 'Tú'
+                            : (p.name || p.identity || (isOwnStream ? 'Cliente' : hostName) || '?');
+                        const labelFull = p.isLocal ? (isOwnStream ? `${hostName} (Tú)` : 'Tú') : labelShort;
+                        const initials = p.isLocal
+                            ? 'TÚ'
+                            : (labelShort.replace(/^\s+/, '').slice(0, 2) || '●').toUpperCase();
+                        return (
+                            <div
+                                key={`${p.sid}-${trackSid}`}
+                                className="relative rounded-xl overflow-hidden min-h-0 min-w-0 h-full w-full"
+                                style={{ background: '#0D2137', border: p.isLocal ? `2px solid ${TEAL}` : '2px solid rgba(255,255,255,0.1)' }}
+                            >
+                                <VideoTrack
+                                    trackRef={trackRef}
+                                    className="absolute inset-0 h-full w-full object-cover"
+                                    style={p.isLocal ? { transform: 'scaleX(-1)' } : {}}
+                                />
+                                <div className="absolute bottom-2 left-2 right-2 flex items-center gap-1.5 rounded-lg px-2 py-0.5 pointer-events-none"
+                                    style={{ background: 'rgba(0,0,0,0.65)', backdropFilter: 'blur(6px)' }}>
+                                    <div className="w-4 h-4 rounded-full flex items-center justify-center text-[8px] font-bold text-white shrink-0"
+                                        style={{ background: p.isLocal ? TEAL : '#374151' }}>{initials}</div>
+                                    <span className="text-white text-[10px] font-semibold truncate min-w-0" title={labelFull}>
+                                        {count === 2 ? labelShort : labelFull}
+                                    </span>
+                                </div>
+                            </div>
+                        );
+                    })}
+                </div>
+            )}
+
+            {/* Poll overlay */}
+            {showPoll && (
+                <div className="absolute bottom-2 left-2 z-10 rounded-xl p-3 w-40"
+                    style={{ background: 'rgba(10,22,40,0.92)', backdropFilter: 'blur(12px)', border: `1px solid ${TEAL}40` }}>
+                    <div className="flex items-center justify-between mb-1.5">
+                        <p className="text-white text-[10px] font-bold">Sondeo</p>
+                        <button onClick={() => setShowPoll(false)} className="text-gray-500 text-[10px] hover:text-white">✕</button>
+                    </div>
+                    <p className="text-gray-300 text-[10px] mb-2">¿Recibió orientación?</p>
+                    {[{ label: 'Sí', pct: pollVotes.si, color: TEAL }, { label: 'No', pct: pollVotes.no, color: '#4A5568' }].map((v: any) => (
+                        <div key={v.label} className="mb-1">
+                            <div className="flex justify-between text-[10px] mb-0.5">
+                                <span className="text-white">{v.label}</span>
+                                <span style={{ color: v.color === TEAL ? TEAL_LIGHT : '#9CA3AF' }}>{v.pct}%</span>
+                            </div>
+                            <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                                <div className="h-full rounded-full" style={{ width: `${v.pct}%`, background: v.color }} />
+                            </div>
+                        </div>
+                    ))}
+                </div>
+            )}
+        </div>
+    );
+
+    const presentationSection = hasPresentation ? (
+        <div className="flex-1 w-full min-w-0 min-h-0 h-full relative rounded-2xl overflow-hidden bg-white border border-gray-800 flex items-center justify-center">
+            {screenTracks.length > 0 && (
+                <VideoTrack trackRef={screenTracks[0]} className="w-full h-full object-contain bg-black" />
+            )}
+            {effectiveWhiteboard && screenTracks.length === 0 && (
+                <div className="w-full h-full absolute inset-0">
+                    <WhiteboardPanel sessionId={sessionId} isHost={isOwnStream} onClose={() => setShowWhiteboard(false)} />
+                </div>
+            )}
+            {effectivePDFReader && screenTracks.length === 0 && !effectiveWhiteboard && (
+                <div className="w-full h-full absolute inset-0 bg-[#323639]">
+                    <PDFReaderPanel 
+                         sessionId={sessionId}
+                         isHost={isOwnStream}
+                         onClose={() => setShowPDFReader(false)}
+                         externalPdfUrl={effectivePdfUrl}
+                         externalPdfName={isOwnStream ? pdfName : remoteHostState?.pdfName}
+                         externalPdfPage={isOwnStream ? pdfPage : (remoteHostState?.pdfPage || 1)}
+                         onPdfLoad={(url, name) => {
+                             setPdfUrl(url);
+                             setPdfName(name);
+                             setPdfPage(1);
+                         }}
+                         onPageChange={(page) => setPdfPage(page)}
+                    />
+                </div>
+            )}
+        </div>
+    ) : null;
+
+    const mainStage = (
+        <div className="w-full h-full min-h-0 min-w-0 flex flex-col xl:flex-row gap-2">
+            {presentationSection}
+            {videoSection}
+        </div>
+    );
+
+    // ── Control buttons ────────────────────────────────────────────────────────
+    const ctrlBtn = (icon: React.ReactNode, label: string, onClick: () => void, active: boolean, danger = false) => (
+        <button onClick={onClick}
+            className="flex flex-col items-center gap-0.5 rounded-2xl transition-all active:scale-95 touch-manipulation"
+            style={{
+                width: 56, padding: '8px 0',
+                background: danger ? 'rgba(244,67,54,0.18)' : active ? `${TEAL}25` : 'rgba(255,255,255,0.06)',
+                color: danger ? '#f44336' : active ? TEAL_LIGHT : '#9CA3AF',
+            }}>
+            {icon}
+            <span className="text-[9px] font-semibold mt-0.5">{label}</span>
+        </button>
+    );
+
+    const controls = (
+        <div className="flex items-center justify-center gap-2 flex-wrap">
+            {ctrlBtn(isCamOn ? <Video className="w-5 h-5" /> : <VideoOff className="w-5 h-5" />, isCamOn ? 'Cámara' : 'Sin cám.', () => {
+                if (!isCamOn && !isOwnStream && allCamTracks.length >= 8) {
+                    alert('Límite alcanzado: Ya hay 8 cámaras activas en la sesión.');
+                    return;
+                }
+                setCam((p: boolean) => !p);
+            }, isCamOn)}
+            {ctrlBtn(isMicOn ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />, isMicOn ? 'Mic' : 'Silenciado', () => setMic((p: boolean) => !p), isMicOn)}
+            
+            {isOwnStream && ctrlBtn(<MonitorUp className="w-5 h-5" />, localParticipant?.isScreenShareEnabled ? 'Detener' : 'Compartir', async () => {
+                if (localParticipant) {
+                    await localParticipant.setScreenShareEnabled(!localParticipant.isScreenShareEnabled, { audio: true });
+                }
+            }, !!localParticipant?.isScreenShareEnabled)}
+
+            {isOwnStream && ctrlBtn(<Pencil className="w-5 h-5" />, showWhiteboard ? 'Cerrar' : 'Pizarra', () => {
+                setShowWhiteboard(!showWhiteboard);
+                if (!showWhiteboard) setShowPDFReader(false);
+            }, showWhiteboard)}
+
+            {isOwnStream && ctrlBtn(<FileText className="w-5 h-5" />, showPDFReader ? 'Cerrar' : 'PDF', () => {
+                setShowPDFReader(!showPDFReader);
+                if (!showPDFReader) setShowWhiteboard(false);
+            }, showPDFReader)}
+
+            {isOwnStream && ctrlBtn(<BarChart2 className="w-5 h-5" />, 'Sondeo', () => setShowPoll((p: boolean) => !p), showPoll)}
+            {isOwnStream && (
+                <LocalRecorder sessionTitle={session?.title || 'Live Servicio'} hostName={hostName} panelRef={videoPanelRef} />
+            )}
+            {isOwnStream ? (
+                /* Host: doble confirmación para terminar el live */
+                <button onClick={handleHostEnd}
+                    className="flex flex-col items-center gap-0.5 rounded-2xl transition-all active:scale-95 touch-manipulation"
+                    style={{
+                        width: pendingEnd ? 72 : 56, padding: '8px 0',
+                        background: pendingEnd ? 'rgba(244,67,54,0.35)' : 'rgba(244,67,54,0.18)',
+                        color: '#f44336',
+                        outline: pendingEnd ? '2px solid #f44336' : 'none',
+                        transition: 'all 0.2s'
+                    }}>
+                    <PhoneOff className="w-5 h-5" />
+                    <span className="text-[9px] font-semibold mt-0.5">
+                        {pendingEnd ? '¿Terminar?' : 'Terminar'}
+                    </span>
+                </button>
+            ) : (
+                /* Cliente: solo salir de la sala, el live sigue para el host */
+                ctrlBtn(<PhoneOff className="w-5 h-5" />, 'Salir', handleLeave, false, true)
+            )}
+        </div>
+    );
+
+    // ── Right panel content ────────────────────────────────────────────────────
+    const tabs = (
+        <div
+            className="flex border-b flex-shrink-0 overflow-x-auto"
+            style={{ borderColor: 'rgba(255,255,255,0.08)' }}
+        >
+            {([
+                { id: 'chat' as const, label: 'Chat', icon: MessageSquare },
+                { id: 'qa' as const, label: 'Q&A', icon: HelpCircle },
+                { id: 'participantes' as const, label: 'Gente', icon: Users },
+                ...(isOwnStream ? [{ id: 'estudio' as const, label: 'Estudio', icon: SlidersHorizontal }] : []),
+                ...(isOwnStream ? [{ id: 'acceso' as const, label: 'Acceso', icon: Lock }] : []),
+            ]).map(t => (
+                <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setRightTab(t.id)}
+                    className="flex-shrink-0 flex items-center justify-center gap-0.5 px-2 py-2.5 text-[10px] font-bold transition-all min-w-[3.25rem]"
+                    style={{
+                        color: rightTab === t.id ? TEAL_LIGHT : '#6B7280',
+                        borderBottom: rightTab === t.id ? `2px solid ${TEAL_LIGHT}` : '2px solid transparent',
+                        background: rightTab === t.id ? `${TEAL}10` : 'transparent',
+                    }}
+                >
+                    <t.icon className="w-3.5 h-3.5 flex-shrink-0" />
+                    <span className="whitespace-nowrap">{t.label}</span>
+                </button>
+            ))}
+        </div>
+    );
+
+    const panelBody = (
+        <>
+            {rightTab === 'chat' && (
+                <div className="flex flex-col flex-1 min-h-0">
+                    <div className="flex-1 p-3 space-y-3 overflow-y-auto overscroll-contain">
+                        {chatRows.length === 0 && (
+                            <p className="text-center text-gray-600 text-xs mt-6 px-2">
+                                Aún no hay mensajes. Escribe abajo para chatear con la sala (se sincroniza en vivo).
+                            </p>
+                        )}
+                        {chatRows.map((m: ServicioChatRow) => {
+                            const label =
+                                m.profiles?.nickname?.trim()
+                                || m.profiles?.full_name?.trim()
+                                || (session?.host_id && m.user_id === session.host_id ? hostName : null)
+                                || (currentUserId && m.user_id === currentUserId ? 'Tú' : null)
+                                || 'Usuario';
+                            const initial = (label[0] || '?').toUpperCase();
+                            const t = m.created_at
+                                ? new Date(m.created_at).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })
+                                : '';
+                            return (
+                                <div key={m.id} className={`flex gap-2 ${String(m.id).startsWith('temp-') ? 'opacity-70' : ''}`}>
+                                    <div className="w-7 h-7 rounded-full flex-shrink-0 flex items-center justify-center text-xs font-bold text-white overflow-hidden"
+                                        style={{ background: TEAL }}>
+                                        {m.profiles?.avatar_url ? (
+                                            // eslint-disable-next-line @next/next/no-img-element
+                                            <img src={m.profiles.avatar_url} alt="" className="w-full h-full object-cover" />
+                                        ) : (
+                                            initial
+                                        )}
+                                    </div>
+                                    <div className="flex-1 min-w-0">
+                                        <div className="flex items-center gap-2">
+                                            <span className="text-[10px] font-bold" style={{ color: TEAL_LIGHT }}>{label}</span>
+                                            <span className="text-[9px] text-gray-600">{t}</span>
+                                        </div>
+                                        <p className="text-xs text-gray-300 mt-0.5 leading-tight whitespace-pre-wrap break-words">{m.message}</p>
+                                    </div>
+                                </div>
+                            );
+                        })}
+                        <div ref={chatEndRef} />
+                    </div>
+                    <div className="p-3 border-t flex-shrink-0" style={{ borderColor: 'rgba(255,255,255,0.07)' }}>
+                        <div className="relative flex items-center gap-1.5 rounded-xl px-2 py-2 pl-2"
+                            style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.08)' }}>
+                            {showServicioEmoji && (
+                                <ServicioEmojiPicker
+                                    onPick={(e) => { setChatInput((prev: string) => prev + e); }}
+                                    onClose={() => setShowServicioEmoji(false)}
+                                />
+                            )}
+                            <button
+                                type="button"
+                                onClick={() => setShowServicioEmoji((v) => !v)}
+                                className="flex-shrink-0 p-1.5 rounded-lg transition-colors touch-manipulation"
+                                style={{ color: showServicioEmoji ? TEAL_LIGHT : '#6B7280' }}
+                                title="Emojis"
+                            >
+                                <Smile className="w-4 h-4" />
+                            </button>
+                            <input
+                                value={chatInput}
+                                onChange={(e) => setChatInput(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && !e.shiftKey) {
+                                        e.preventDefault();
+                                        void sendChat();
+                                    }
+                                }}
+                                placeholder="Escribe un mensaje..."
+                                className="flex-1 min-w-0 bg-transparent text-xs text-white placeholder-gray-600 outline-none"
+                                disabled={chatSending}
+                            />
+                            <button
+                                type="button"
+                                onClick={() => void sendChat()}
+                                disabled={chatSending || !chatInput.trim()}
+                                style={{ color: TEAL_LIGHT }}
+                                className="hover:opacity-70 flex-shrink-0 disabled:opacity-30 p-1"
+                            >
+                                <Send className="w-4 h-4" />
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+            {rightTab === 'qa' && (
+                <div className="flex flex-col flex-1 min-h-0">
+                    <div className="flex-1 p-3 space-y-2 overflow-y-auto overscroll-contain">
+                        {qaItems.length === 0 && <p className="text-center text-gray-600 text-xs mt-8">Sin preguntas aún.</p>}
+                        {qaItems.map((q: QAItem, i: number) => (
+                            <div key={q.id} className="rounded-xl p-3"
+                                style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.07)' }}>
+                                <div className="flex items-start gap-2">
+                                    <span className="text-[10px] font-bold text-gray-500 mt-0.5">{i + 1}.</span>
+                                    <div className="flex-1 min-w-0">
+                                        <p className="text-xs text-white font-medium leading-tight">{q.question}</p>
+                                        <p className="text-[9px] text-gray-500 mt-0.5 mb-1">{q.user}</p>
+                                        {q.answer && (
+                                            <div className="mt-1 p-2 rounded-lg bg-black/20 border border-white/5 relative">
+                                                <p className="text-[10px] text-gray-300 relative z-10"><span style={{ color: TEAL_LIGHT }} className="font-bold">Respuesta:</span> {q.answer}</p>
+                                            </div>
+                                        )}
+                                    </div>
+                                    {q.status === 'answered' && (
+                                        <span className="flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded-full flex-shrink-0"
+                                            style={{ background: `${TEAL}20`, color: TEAL_LIGHT }}>
+                                            <CheckCircle className="w-2.5 h-2.5" />Ok
+                                        </span>
+                                    )}
+                                    {q.status === 'pending' && isOwnStream && replyingToId !== q.id && (
+                                        <button onClick={() => { setReplyingToId(q.id); setReplyText(''); }}
+                                            className="text-[9px] font-bold px-1.5 py-0.5 rounded-full flex-shrink-0 transition-all hover:bg-teal-500/30"
+                                            style={{ background: `${TEAL}20`, color: TEAL_LIGHT }}>
+                                            Resp.
+                                        </button>
+                                    )}
+                                </div>
+                                {replyingToId === q.id && (
+                                    <div className="mt-2 flex flex-col gap-1.5 pl-4">
+                                        <input 
+                                            autoFocus
+                                            value={replyText} 
+                                            onChange={e => setReplyText(e.target.value)}
+                                            onKeyDown={e => {
+                                                if (e.key === 'Enter') {
+                                                    answerQA(q.id, replyText);
+                                                    setReplyingToId(null);
+                                                }
+                                            }}
+                                            placeholder="Escribe tu respuesta..."
+                                            className="w-full bg-black/40 text-[10px] text-white placeholder-gray-600 rounded-md px-2 py-1.5 outline-none border border-white/10"
+                                        />
+                                        <div className="flex items-center gap-1.5 justify-end">
+                                            <button onClick={() => setReplyingToId(null)} className="text-[9px] text-gray-500 hover:text-white px-2 py-1 transition-colors">Cancelar</button>
+                                            <button onClick={() => {
+                                                answerQA(q.id, replyText);
+                                                setReplyingToId(null);
+                                            }} className="text-[9px] font-bold text-white px-2.5 py-1 rounded bg-teal-600 hover:bg-teal-500 transition-colors">Enviar</button>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        ))}
+                    </div>
+                    {!isOwnStream && (
+                        <div className="p-3 border-t flex-shrink-0" style={{ borderColor: 'rgba(255,255,255,0.07)' }}>
+                            <div className="flex items-center gap-2 rounded-xl px-3 py-2"
+                                style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.08)' }}>
+                                <input value={qaInput} onChange={e => setQaInput(e.target.value)}
+                                    onKeyDown={e => e.key === 'Enter' && addQA()}
+                                    placeholder="Escribe una pregunta..."
+                                    className="flex-1 bg-transparent text-xs text-white placeholder-gray-600 outline-none" />
+                                <button onClick={addQA} style={{ color: TEAL_LIGHT }} className="hover:opacity-70 flex-shrink-0">
+                                    <ChevronRight className="w-4 h-4" />
+                                </button>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            )}
+            {rightTab === 'participantes' && (
+                <div className="flex-1 p-3 space-y-2 overflow-y-auto min-h-0">
+                    {participants.length === 0 ? (
+                        <p className="text-[10px] text-gray-500 text-center py-6 px-2">
+                            {connectionState === ConnectionState.Connected
+                                ? 'No hay participantes listados aún. Si acabas de entrar, espera unos segundos.'
+                                : 'Conectando a la sala…'}
+                        </p>
+                    ) : (
+                        [...participants]
+                            .sort((a: any, b: any) => {
+                                const aHost = session?.host_id && a.identity === session.host_id;
+                                const bHost = session?.host_id && b.identity === session.host_id;
+                                if (aHost && !bHost) return -1;
+                                if (!aHost && bHost) return 1;
+                                if (a.isLocal && !b.isLocal) return -1;
+                                if (!a.isLocal && b.isLocal) return 1;
+                                const na = (a.name || a.identity || '').toString();
+                                const nb = (b.name || b.identity || '').toString();
+                                return na.localeCompare(nb);
+                            })
+                            .map((p: any) => {
+                                const isHostMember = !!(session?.host_id && p.identity === session.host_id);
+                                let title: string;
+                                if (p.isLocal) {
+                                    title = isOwnStream ? `${hostName} (Tú)` : (currentUserName?.trim() || 'Tú');
+                                } else if (isHostMember) {
+                                    title = `${hostName} · Anfitrión`;
+                                } else {
+                                    const id = String(p.identity || '');
+                                    if (id.startsWith('viewer-') || id.startsWith('anon-')) title = 'Invitado';
+                                    else if (p.name && p.name !== id) title = p.name;
+                                    else if (/^[0-9a-f-]{36}$/i.test(id)) title = `Usuario ${id.slice(0, 8)}…`;
+                                    else title = id.length > 28 ? `${id.slice(0, 14)}…` : id;
+                                }
+                                const initial = (title.replace(/\s*\(Tú\)\s*$/i, '').trim()[0] || '?').toUpperCase();
+                                return (
+                                    <div key={p.sid || p.identity}
+                                        className="rounded-xl p-2.5 flex items-center gap-2.5"
+                                        style={{
+                                            background: p.isLocal ? `${TEAL}12` : 'rgba(255,255,255,0.04)',
+                                            border: `1px solid ${p.isLocal ? `${TEAL}35` : 'rgba(255,255,255,0.07)'}`,
+                                        }}>
+                                        <div className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold text-white flex-shrink-0"
+                                            style={{ background: isHostMember ? TEAL : '#4B5563' }}>{initial}</div>
+                                        <div className="flex-1 min-w-0">
+                                            <p className="text-xs font-bold text-white truncate">{title}</p>
+                                            <p className="text-[9px] text-gray-500">
+                                                {p.isLocal ? 'Este dispositivo' : (isHostMember ? 'En vivo' : 'Conectado')}
+                                                {typeof p.isMicrophoneEnabled === 'boolean' && (
+                                                    <span className="ml-1">{p.isMicrophoneEnabled ? '· Mic' : '· Mic off'}</span>
+                                                )}
+                                            </p>
+                                        </div>
+                                        <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: TEAL }} title="En sala" />
+                                    </div>
+                                );
+                            })
+                    )}
+                </div>
+            )}
+            {rightTab === 'estudio' && (
+                <div className="flex flex-col flex-1 min-h-0 p-3 gap-3 overflow-y-auto overscroll-contain">
+                    <div
+                        className="text-[10px] text-gray-500 leading-snug rounded-lg p-2.5"
+                        style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.06)' }}
+                    >
+                        Consulta 1 a 1: audio y vídeo van directo a LiveKit para la menor latencia. No usamos aquí el ecualizador / filtros del modo radio-rifa. Puedes elegir cámara y micrófono abajo; si eres anfitrión, también cámaras extra por QR.
+                    </div>
+                    {isOwnStream && activeSessionId ? (
+                        <div className="space-y-2">
+                            <p className="text-[10px] font-bold uppercase tracking-wide" style={{ color: TEAL_LIGHT }}>
+                                Cámaras QR
+                            </p>
+                            <QRCameraManager sessionId={activeSessionId} compact />
+                        </div>
+                    ) : (
+                        <p className="text-[10px] text-gray-500">
+                            Solo el anfitrión puede generar códigos QR para cámaras adicionales.
+                        </p>
+                    )}
+                    <div className="space-y-2 min-h-0">
+                        <p className="text-[10px] font-bold uppercase tracking-wide" style={{ color: TEAL_LIGHT }}>
+                            Dispositivos
+                        </p>
+                        <DeviceSelector sessionId={activeSessionId || undefined} compact />
+                    </div>
+                </div>
+            )}
+            {rightTab === 'acceso' && (
+                <div className="flex flex-col flex-1 min-h-0 overflow-y-auto overscroll-contain">
+                    {isOwnStream && activeSessionId ? (
+                        <div className="p-2 pb-6">
+                            <HostAccessPanel sessionId={activeSessionId} isHost />
+                        </div>
+                    ) : (
+                        <div className="flex flex-col flex-1 items-center justify-center p-4 text-center gap-3">
+                            <Lock className="w-8 h-8 text-gray-600" />
+                            <p className="text-xs text-gray-500 leading-relaxed">
+                                El tipo de acceso (público, código o aprobación) lo define el anfitrión. Si no puedes entrar, pide el enlace o el código al profesional.
+                            </p>
+                        </div>
+                    )}
+                </div>
+            )}
+        </>
+    );
+
+    return (
+        <>
+            <RoomAudioRenderer />
+
+            {/* ── DESKTOP (lg+): side-by-side ─────────────────────────────── */}
+            <div className="hidden lg:flex flex-1 overflow-hidden min-h-0">
+                <div className="flex-1 flex flex-col min-w-0 p-2 gap-2">
+                    <div className="flex-1 min-h-0">{mainStage}</div>
+                    <div className="flex-shrink-0 py-1">{controls}</div>
+                </div>
+                <div className="w-72 flex-shrink-0 flex flex-col border-l min-h-0 overflow-hidden" style={{ background: '#0A1628', borderColor: 'rgba(255,255,255,0.07)' }}>
+                    {tabs}
+                    <div className="flex flex-col flex-1 min-h-0 overflow-hidden">{panelBody}</div>
+                </div>
+            </div>
+
+            {/* ── MOBILE (< lg): stacked ──────────────────────────────────── */}
+            <div className="flex lg:hidden flex-col flex-1 overflow-hidden min-h-0">
+
+                {hasPresentation ? (
+                    /* ── Presentation mode: TRUE fullscreen — covers entire viewport ── */
+                    <div
+                        ref={presentationContainerRef}
+                        className="fixed inset-0 z-[1000] flex flex-col bg-[#0D1117]"
+                        onClick={showControlsTemporarily}
+                    >
+                        {/* === Presentation content — fills fixed container === */}
+                        <div className="flex-1 relative min-h-0 overflow-hidden">
+                        {screenTracks.length > 0 && (
+                            <VideoTrack trackRef={screenTracks[0]} className="absolute inset-0 w-full h-full object-contain bg-black" />
+                        )}
+                        {effectiveWhiteboard && screenTracks.length === 0 && (
+                            /* Deja hueco inferior para barra de controles móvil + píxeles seguros — la pizarra se ve completa (hojas + herramientas) */
+                            <div className="absolute inset-x-0 top-0 bottom-[calc(9.5rem+env(safe-area-inset-bottom,0px))]">
+                                <WhiteboardPanel sessionId={sessionId} isHost={isOwnStream} onClose={() => setShowWhiteboard(false)} />
+                            </div>
+                        )}
+                        {effectivePDFReader && screenTracks.length === 0 && !effectiveWhiteboard && (
+                            <div className="absolute inset-x-0 top-0 bottom-[calc(9.5rem+env(safe-area-inset-bottom,0px))] bg-[#323639]">
+                                <PDFReaderPanel
+                                    sessionId={sessionId}
+                                    isHost={isOwnStream}
+                                    onClose={() => setShowPDFReader(false)}
+                                    externalPdfUrl={effectivePdfUrl}
+                                    externalPdfName={isOwnStream ? pdfName : remoteHostState?.pdfName}
+                                    externalPdfPage={isOwnStream ? pdfPage : (remoteHostState?.pdfPage || 1)}
+                                    onPdfLoad={(url, name) => { setPdfUrl(url); setPdfName(name); setPdfPage(1); }}
+                                    onPageChange={(page) => setPdfPage(page)}
+                                />
+                            </div>
+                        )}
+
+                        {/* Cameras PiP — encima del hueco de controles en móvil */}
+                        <div className="absolute left-2 bottom-[calc(10rem+env(safe-area-inset-bottom,0px))] flex flex-row gap-1 z-[200]">
+                            {allCamTracks.slice(0, 2).map((trackRef: any) => (
+                                <div key={trackRef.participant.sid}
+                                    className="w-14 rounded-lg overflow-hidden border shadow-xl"
+                                    style={{ borderColor: TEAL, height: 72 }}>
+                                    <VideoTrack trackRef={trackRef} className="w-full h-full object-cover"
+                                        style={trackRef.participant.isLocal ? { transform: 'scaleX(-1)' } : {}} />
+                                </div>
+                            ))}
+                        </div>
+
+                        {/* ── Overlay controls — fade in/out on tap ── */}
+                        <div
+                            className="absolute inset-0 z-[500] flex flex-col justify-between pointer-events-none transition-opacity duration-300"
+                            style={{ opacity: showMobileControls ? 1 : 0 }}
+                        >
+                            {/* Top gradient + fullscreen button */}
+                            <div className="pointer-events-auto flex items-center justify-between px-3 pt-3 pb-8"
+                                style={{ background: 'linear-gradient(to bottom, rgba(0,0,0,0.7) 0%, transparent 100%)' }}>
+                                <span className="text-white text-xs font-bold opacity-80">
+                                    {effectiveWhiteboard ? '✏️ Pizarra' : effectivePDFReader ? '📄 PDF' : '🖥 Pantalla'}
+                                </span>
+                                <button
+                                    onClick={(e) => { e.stopPropagation(); isFullscreen ? exitFullscreenLandscape() : enterFullscreenLandscape(); }}
+                                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-white text-xs font-bold active:scale-95 touch-manipulation"
+                                    style={{ background: 'rgba(0,137,123,0.92)', border: '1px solid rgba(255,255,255,0.3)' }}
+                                >
+                                    {isFullscreen
+                                        ? <><span style={{ fontSize: 14 }}>✕</span><span>Salir</span></>
+                                        : <><span style={{ fontSize: 14 }}>⛶</span><span>Pantalla completa</span></>
+                                    }
+                                </button>
+                            </div>
+
+                            {/* Bottom gradient + control bar */}
+                            <div className="pointer-events-auto pb-1"
+                                style={{ background: 'linear-gradient(to top, rgba(0,0,0,0.85) 0%, transparent 100%)' }}>
+                                {controls}
+                            </div>
+                        </div>
+                        </div>
+                    </div>
+                ) : (
+                    <>
+                        {/* Normal: cameras in fixed-height block */}
+                        <div className="flex-shrink-0 mx-2 mt-2 transition-all duration-300 relative"
+                            style={{ height: drawerOpen ? '38vw' : '56vw', minHeight: 130 }}>
+                            {videoSection}
+                        </div>
+
+                        {/* Controls row */}
+                        <div className="flex-shrink-0 py-3 px-2" style={{ background: 'rgba(10,22,40,0.96)' }}>
+                            {controls}
+                        </div>
+
+                        {/* Drawer handle */}
+                        <button
+                            onClick={() => setDrawerOpen((p: boolean) => !p)}
+                            className="flex-shrink-0 flex items-center justify-center gap-1.5 py-1.5 w-full border-t border-b touch-manipulation"
+                            style={{
+                                background: drawerOpen ? `${TEAL}18` : 'rgba(255,255,255,0.03)',
+                                borderColor: 'rgba(255,255,255,0.07)',
+                                color: drawerOpen ? TEAL_LIGHT : '#6B7280'
+                            }}>
+                            {drawerOpen
+                                ? <><ChevronDown className="w-4 h-4" /><span className="text-[11px] font-bold">Ocultar</span></>
+                                : <><ChevronUp className="w-4 h-4" /><span className="text-[11px] font-bold">Panel lateral</span></>
+                            }
+                        </button>
+
+                        {/* Drawer body */}
+                        {drawerOpen && (
+                            <div className="flex flex-col flex-1 min-h-0 overflow-hidden" style={{ background: '#0A1628' }}>
+                                {tabs}
+                                <div className="flex flex-col flex-1 min-h-0 overflow-hidden">{panelBody}</div>
+                            </div>
+                        )}
+                    </>
+                )}
+            </div>
+        </>
+    );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Exported shell — holds state and mounts ONE LiveKitRoom
+// ─────────────────────────────────────────────────────────────────────────────
+export default function ServicioLiveRoom({
+    session, isOwnStream, livekitToken, livekitUrl, endLive, hostName, elapsedSecs: externalElapsedSecs,
+    showWhiteboard, setShowWhiteboard,
+    showPDFReader, setShowPDFReader,
+    pdfUrl, setPdfUrl, pdfName, setPdfName, pdfPage, setPdfPage,
+    remoteHostState,
+    sessionId,
+    currentUserId,
+    currentUserName,
+}: {
+    session: any; isOwnStream: boolean; livekitToken: string;
+    livekitUrl: string; endLive: () => void; hostName: string; elapsedSecs?: number;
+    showWhiteboard?: boolean; setShowWhiteboard?: (v: boolean) => void;
+    showPDFReader?: boolean; setShowPDFReader?: (v: boolean) => void;
+    pdfUrl?: string | null; setPdfUrl?: (url: string | null) => void;
+    pdfName?: string | null; setPdfName?: (name: string | null) => void;
+    pdfPage?: number; setPdfPage?: (page: number) => void;
+    remoteHostState?: any;
+    sessionId?: string;
+    currentUserId?: string;
+    currentUserName?: string | null;
+}) {
+    const [mic, setMic] = useState(true);
+    const [cam, setCam] = useState(true);
+    const [showPoll, setShowPoll] = useState(false);
+    // elapsed: use external value from parent (authoritative timer) if available
+    const elapsed = externalElapsedSecs ?? 0;
+    const [rightTab, setRightTab] = useState<'chat' | 'qa' | 'participantes' | 'estudio' | 'acceso'>('chat');
+    const [chatInput, setChatInput] = useState('');
+    const [qaInput, setQaInput] = useState('');
+
+    // ── Grabación real (egress API) ───────────────────────────
+    // Sincroniza con session.egress_id para que si ya hay un egress activo,
+    // el botón muestre el estado correcto al montar.
+    const [egressActive, setEgressActive] = useState<boolean>(() => !!session?.egress_id);
+    const [egressLoading, setEgressLoading] = useState(false);
+
+    // Si session.egress_id cambia (e.g. via realtime), sincronizar
+    useEffect(() => {
+        setEgressActive(!!session?.egress_id);
+    }, [session?.egress_id]);
+
+    const toggleEgress = async () => {
+        if (egressLoading) return;
+        setEgressLoading(true);
+        try {
+            if (!egressActive) {
+                // Iniciar grabación
+                const res = await fetch('/api/egress/start', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ session_id: session?.id }),
+                });
+                const data = await res.json();
+                if (data.ok || data.already_active) {
+                    setEgressActive(true);
+                    console.log('[ServicioLiveRoom] Egress iniciado:', data.egress_id);
+                } else {
+                    console.error('[ServicioLiveRoom] Error al iniciar egress:', data.error);
+                    alert('No se pudo iniciar la grabación: ' + (data.error || 'Error desconocido'));
+                }
+            } else {
+                // Detener grabación
+                const res = await fetch('/api/egress/stop', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ session_id: session?.id }),
+                });
+                const data = await res.json();
+                if (data.ok) {
+                    setEgressActive(false);
+                    console.log('[ServicioLiveRoom] Egress detenido');
+                } else {
+                    console.error('[ServicioLiveRoom] Error al detener egress:', data.error);
+                    alert('No se pudo detener la grabación: ' + (data.error || 'Error desconocido'));
+                }
+            }
+        } catch (e) {
+            console.error('[ServicioLiveRoom] toggleEgress error:', e);
+        } finally {
+            setEgressLoading(false);
+        }
+    };
+
+    // ── Horas restantes ──────────────────────────────────────
+    const [remainingSecs, setRemainingSecs] = useState<number | null>(null);
+    const [hoursLoaded, setHoursLoaded] = useState(false);
+    const autoEndedRef = useRef(false);
+
+    // Fetch horas restantes al montar (solo para el host)
+    useEffect(() => {
+        if (!isOwnStream || !session?.status) return;
+        const fetchHours = async () => {
+            try {
+                const res = await fetch('/api/live/hours');
+                if (!res.ok) return;
+                const data = await res.json();
+                // Calcular segundos totales (horas gratis + compradas)
+                const freeMinutes = data.free_mins_remaining_today ?? 0;
+                const extraMinutes = data.extra_mins_balance ?? 0;
+                const totalSecs = (freeMinutes + extraMinutes) * 60;
+                // Descontar el tiempo que ya lleva el live
+                const alreadyUsedSecs = externalElapsedSecs ?? 0;
+                const net = Math.max(0, totalSecs - alreadyUsedSecs);
+                setRemainingSecs(net);
+                setHoursLoaded(true);
+            } catch (e) {
+                console.warn('[ServicioLiveRoom] No se pudieron cargar las horas:', e);
+            }
+        };
+        fetchHours();
+    }, [isOwnStream, session?.status]);
+
+    // Descuento segundo a segundo
+    useEffect(() => {
+        if (!isOwnStream || !hoursLoaded) return;
+        if (session?.status !== 'live') return;
+        const interval = setInterval(() => {
+            setRemainingSecs(prev => {
+                if (prev === null) return prev;
+                const next = Math.max(0, prev - 1);
+                // Auto-terminar cuando llegue a 0
+                if (next === 0 && !autoEndedRef.current) {
+                    autoEndedRef.current = true;
+                    console.warn('[ServicioLiveRoom] Horas agotadas, terminando live...');
+                    setTimeout(() => endLive(), 1000); // 1s de gracia
+                }
+                return next;
+            });
+        }, 1000);
+        return () => clearInterval(interval);
+    }, [isOwnStream, hoursLoaded, session?.status, endLive]);
+
+    const fmtRemaining = (s: number) => {
+        if (s >= 3600) {
+            const h = Math.floor(s / 3600);
+            const m = Math.floor((s % 3600) / 60);
+            return `${h}h ${m}m`;
+        }
+        if (s >= 60) return `${Math.floor(s / 60)}m ${s % 60}s`;
+        return `${s}s`;
+    };
+    const isHoursWarning = remainingSecs !== null && remainingSecs <= 600 && remainingSecs > 300; // < 10 min
+    const isHoursCritical = remainingSecs !== null && remainingSecs <= 300; // < 5 min
+    const isHoursImminent = remainingSecs !== null && remainingSecs <= 60; // < 1 min
+    const [chatRows, setChatRows] = useState<ServicioChatRow[]>([]);
+    const [chatSending, setChatSending] = useState(false);
+    const [qaItems, setQaItems] = useState<QAItem[]>([]);
+    const pollVotes = { si: 0, no: 0 };
+    const chatEndRef = useRef<HTMLDivElement>(null);
+    const isLive = session?.status === 'live';
+
+    useEffect(() => { chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [chatRows]);
+
+    const fmt = (s: number) => {
+        const h = Math.floor(s / 3600).toString().padStart(2, '0');
+        const m = Math.floor((s % 3600) / 60).toString().padStart(2, '0');
+        const sec = (s % 60).toString().padStart(2, '0');
+        return h === '00' ? `${m}:${sec}` : `${h}:${m}:${sec}`;
+    };
+
+    const loadChatMessages = useCallback(async () => {
+        const activeSessionId = sessionId || session?.id;
+        if (!activeSessionId) return;
+        try {
+            const res = await fetch(`/api/live/chat?session_id=${encodeURIComponent(activeSessionId)}`);
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                console.error('[Servicio chat] GET HTTP', res.status, data);
+                return;
+            }
+            const rawList = (data as { messages?: unknown }).messages;
+            const list = Array.isArray(rawList) ? rawList : [];
+            const rows = list
+                .map((m) => ({
+                    id: String((m as Record<string, unknown>).id),
+                    message: String((m as Record<string, unknown>).message ?? (m as Record<string, unknown>).content ?? ''),
+                    created_at: String((m as Record<string, unknown>).created_at ?? ''),
+                    user_id: String((m as Record<string, unknown>).user_id ?? ''),
+                    profiles: ((m as Record<string, unknown>).profiles as ServicioChatRow['profiles']) ?? null,
+                }))
+                .filter((m) => m.message.trim() && !isPodcastShoutoutMarker(m.message));
+            setChatRows(rows);
+        } catch (e) {
+            console.error('[Servicio chat] load', e);
+        }
+    }, [sessionId, session?.id]);
+
+    useEffect(() => {
+        const activeSessionId = sessionId || session?.id;
+        if (!activeSessionId) return;
+        void loadChatMessages();
+        const channel = supabaseLive
+            .channel(`servicio_live_chat:${activeSessionId}`)
+            .on(
+                'postgres_changes',
+                {
+                    event: 'INSERT',
+                    schema: 'public',
+                    table: 'live_chat_messages',
+                    filter: `session_id=eq.${activeSessionId}`,
+                },
+                async (payload) => {
+                    const msg = payload.new as Record<string, unknown>;
+                    const body = String(msg?.message ?? msg?.content ?? '').trim();
+                    if (!body || isPodcastShoutoutMarker(body)) return;
+                    const uid = String(msg.user_id || '');
+                    let profile: ServicioChatRow['profiles'] = null;
+                    try {
+                        const { data: p } = await supabaseLive
+                            .from('profiles')
+                            .select('id, full_name, nickname, avatar_url')
+                            .eq('id', uid)
+                            .maybeSingle();
+                        profile = p ?? null;
+                    } catch {
+                        profile = null;
+                    }
+                    const newRow: ServicioChatRow = {
+                        id: String(msg.id),
+                        message: body,
+                        created_at: String(msg.created_at || new Date().toISOString()),
+                        user_id: uid,
+                        profiles: profile,
+                    };
+                    setChatRows((prev) => {
+                        if (prev.some((r) => r.id === newRow.id)) return prev;
+                        const filtered = prev.filter(
+                            (m) =>
+                                !(
+                                    m.id.startsWith('temp-') &&
+                                    m.message === body &&
+                                    m.user_id === uid
+                                ),
+                        );
+                        return [...filtered, newRow];
+                    });
+                },
+            )
+            .subscribe();
+        return () => {
+            supabaseLive.removeChannel(channel);
+        };
+    }, [loadChatMessages, sessionId, session?.id]);
+
+    useEffect(() => {
+        const id = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'visible') void loadChatMessages();
+        }, 4000);
+        return () => clearInterval(id);
+    }, [loadChatMessages]);
+
+    const sendChat = async () => {
+        const text = chatInput.trim();
+        if (!text || chatSending) return;
+        const activeSessionId = sessionId || session?.id;
+        if (!activeSessionId) return;
+        if (!currentUserId) {
+            alert('Inicia sesión para chatear.');
+            return;
+        }
+        setChatSending(true);
+        const tempId = `temp-${Date.now()}`;
+        const optimistic: ServicioChatRow = {
+            id: tempId,
+            message: text,
+            created_at: new Date().toISOString(),
+            user_id: currentUserId,
+            profiles: {
+                id: currentUserId,
+                nickname: currentUserName?.trim() || null,
+                full_name: null,
+                avatar_url: null,
+            },
+        };
+        setChatRows((p) => [...p, optimistic]);
+        setChatInput('');
+        try {
+            const token = (await supabase.auth.getSession()).data.session?.access_token;
+            if (!token) {
+                alert('Tu sesión expiró, recarga la página.');
+                setChatRows((p) => p.filter((m) => m.id !== tempId));
+                setChatInput(text);
+                return;
+            }
+            const res = await fetch('/api/live/chat', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({ session_id: activeSessionId, message: text }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && (data as { ok?: boolean }).ok && (data as { message?: Record<string, unknown> }).message) {
+                const raw = (data as { message: Record<string, unknown> }).message;
+                const saved: ServicioChatRow = {
+                    id: String(raw.id),
+                    message: String(raw.message ?? raw.content ?? text),
+                    created_at: String(raw.created_at ?? new Date().toISOString()),
+                    user_id: String(raw.user_id ?? ''),
+                    profiles: (raw.profiles as ServicioChatRow['profiles']) ?? null,
+                };
+                setChatRows((p) => p.map((m) => (m.id === tempId ? saved : m)));
+            } else {
+                setChatRows((p) => p.filter((m) => m.id !== tempId));
+                setChatInput(text);
+                const err = (data as { error?: string }).error;
+                console.error('[Servicio chat] POST', res.status, data);
+                alert(err || `No se envió el chat (${res.status}). Revisa la consola.`);
+            }
+        } catch (e) {
+            console.error('[Servicio chat] send', e);
+            setChatRows((p) => p.filter((m) => m.id !== tempId));
+            setChatInput(text);
+            alert('Error de red al enviar el mensaje.');
+        } finally {
+            setChatSending(false);
+        }
+    };
+
+    // ── Q&A: GET vía API (service role) — el cliente supabaseLive a menudo no puede leer live_* con JWT en proyecto Live aparte
+    const loadQA = useCallback(async () => {
+        const activeSessionId = sessionId || session?.id;
+        if (!activeSessionId) return;
+        try {
+            const res = await fetch(`/api/live/qa?session_id=${encodeURIComponent(activeSessionId)}`);
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                console.error('[Servicio Q&A] GET error', data);
+                return;
+            }
+            const rows = Array.isArray((data as { items?: unknown }).items) ? (data as { items: any[] }).items : [];
+            const mapped: QAItem[] = [...rows]
+                .reverse()
+                .map((row: any) => ({
+                    id: row.id,
+                    user: (row.user_name && String(row.user_name).trim()) || 'Usuario',
+                    question: row.question,
+                    status: row.is_answered ? 'answered' : 'pending',
+                    answer: row.answer || undefined,
+                }));
+            setQaItems(mapped);
+        } catch (e) {
+            console.error('[Servicio Q&A] load', e);
+        }
+    }, [sessionId, session?.id]);
+
+    useEffect(() => {
+        const activeSessionId = sessionId || session?.id;
+        if (!activeSessionId) return;
+        void loadQA();
+        const poll = setInterval(() => void loadQA(), 12000);
+        const sub = supabaseLive.channel(`qa-servicio:${activeSessionId}`)
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'live_qa_items', filter: `session_id=eq.${activeSessionId}` }, () => void loadQA())
+            .subscribe();
+        return () => {
+            clearInterval(poll);
+            supabaseLive.removeChannel(sub);
+        };
+    }, [loadQA, sessionId, session?.id]);
+
+    const addQA = async () => {
+        const activeSessionId = sessionId || session?.id;
+        const text = qaInput.trim();
+        if (!text || !activeSessionId) return;
+        if (!currentUserId) {
+            alert('Inicia sesión para enviar preguntas.');
+            return;
+        }
+        const token = (await supabase.auth.getSession()).data.session?.access_token;
+        if (!token) {
+            alert('Sesión no válida. Vuelve a iniciar sesión.');
+            return;
+        }
+        setQaInput('');
+        try {
+            const res = await fetch('/api/live/qa', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({
+                    session_id: activeSessionId,
+                    question: text,
+                    user_name: (currentUserName && currentUserName.trim()) ? currentUserName.trim().slice(0, 120) : 'Participante',
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                console.error('[QA] API err', data);
+                alert((data as { error?: string }).error || 'No se pudo enviar la pregunta.');
+                setQaInput(text);
+            } else {
+                void loadQA();
+            }
+        } catch (e) {
+            console.error('[QA] insert err', e);
+            alert('No se pudo enviar la pregunta.');
+            setQaInput(text);
+        }
+    };
+
+    const answerQA = async (id: string, text: string = '') => {
+        const activeSessionId = sessionId || session?.id;
+        if (!activeSessionId) return;
+        const token = (await supabase.auth.getSession()).data.session?.access_token;
+        if (!token) {
+            alert('Sesión no válida.');
+            return;
+        }
+        
+        const answerText = text.trim() || undefined;
+        const prev = qaItems;
+        setQaItems(p => p.map(q => q.id === id ? { ...q, status: 'answered' as const, answer: answerText } : q));
+        try {
+            const res = await fetch('/api/live/qa', {
+                method: 'PATCH',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({
+                    session_id: activeSessionId,
+                    question_id: id,
+                    action: 'answer',
+                    answer: answerText || null,
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                console.error('[QA] PATCH err', data);
+                setQaItems(prev);
+                alert((data as { error?: string }).error || 'No se pudo marcar la pregunta.');
+            }
+        } catch (e) {
+            console.error('[QA] update err', e);
+            setQaItems(prev);
+            alert('No se pudo marcar la pregunta.');
+        }
+    };
+
+    return (
+        <div className="fixed inset-0 z-[10000] flex flex-col" style={{ background: '#0D1B2A', fontFamily: 'Inter, sans-serif' }}>
+            {/* HORAS INMIENTES: banner de advertencia */}
+            {isOwnStream && isHoursImminent && remainingSecs !== null && (
+                <div className="flex-shrink-0 flex items-center justify-center gap-2 px-3 py-2 text-white text-xs font-bold animate-pulse"
+                    style={{ background: '#c62828' }}>
+                    <span>⚠️ Tu tiempo de live se acaba en {fmtRemaining(remainingSecs)} — el live se terminará automáticamente</span>
+                </div>
+            )}
+            {isOwnStream && isHoursCritical && !isHoursImminent && remainingSecs !== null && (
+                <div className="flex-shrink-0 flex items-center justify-center gap-2 px-3 py-1.5 text-white text-xs font-semibold"
+                    style={{ background: '#e65100' }}>
+                    <span>⏰ Te quedan {fmtRemaining(remainingSecs)} de live — <a href="/dashboard/tienda-lives" target="_blank" className="underline font-bold">Comprar más horas</a></span>
+                </div>
+            )}
+            {/* TOP BAR */}
+            <div className="flex-shrink-0 flex items-center justify-between px-3 py-2 border-b"
+                style={{ background: '#0A1628', borderColor: 'rgba(255,255,255,0.08)' }}>
+                <div className="flex items-center gap-2">
+                    <div className="w-7 h-7 rounded-lg flex items-center justify-center" style={{ background: TEAL }}>
+                        <Radio className="w-3.5 h-3.5 text-white animate-pulse" />
+                    </div>
+                    <span className="text-white font-bold text-sm">GoPocket <span style={{ color: TEAL_LIGHT }}>Live</span> · Servicio</span>
+                </div>
+                <div className="flex-1 mx-2 text-center">
+                    <p className="text-white font-semibold text-xs truncate">{session?.title || 'Consulta en Vivo'}</p>
+                    <div className="flex items-center justify-center gap-2 mt-0.5">
+                        {isLive && <>
+                            <span className="flex items-center gap-1 text-red-400 text-[10px] font-bold">
+                                <span className="w-1.5 h-1.5 bg-red-400 rounded-full animate-pulse" />EN VIVO
+                            </span>
+                            <span className="flex items-center gap-1 text-gray-400 text-[10px]">
+                                <Clock className="w-3 h-3" />{fmt(elapsed)}
+                            </span>
+                            {/* Contador de horas restantes (solo host) */}
+                            {isOwnStream && remainingSecs !== null && (
+                                <span className="flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full"
+                                    style={{
+                                        background: isHoursImminent ? 'rgba(198,40,40,0.3)' : isHoursCritical ? 'rgba(230,81,0,0.25)' : isHoursWarning ? 'rgba(245,124,0,0.2)' : 'rgba(0,137,123,0.2)',
+                                        color: isHoursImminent ? '#ef5350' : isHoursCritical ? '#ff7043' : isHoursWarning ? '#ffa726' : TEAL_LIGHT,
+                                        border: `1px solid ${isHoursImminent ? '#ef535050' : isHoursCritical ? '#ff704350' : isHoursWarning ? '#ffa72650' : `${TEAL}50`}`
+                                    }}>
+                                    ⏱ {fmtRemaining(remainingSecs)}
+                                </span>
+                            )}
+                        </>}
+                    </div>
+                </div>
+                {isOwnStream && (
+                    <button className="p-1.5 rounded-lg hover:bg-white/10 text-gray-400">
+                        <Settings className="w-4 h-4" />
+                    </button>
+                )}
+            </div>
+
+            {/* SINGLE LiveKitRoom — layout handled by ServicioInner */}
+            {livekitToken && livekitUrl ? (
+                <LiveKitRoom
+                    token={livekitToken}
+                    serverUrl={livekitUrl}
+                    connect={true}
+                    audio={mic}
+                    video={cam}
+                    className="flex-1 flex flex-col min-h-0 overflow-hidden"
+                    style={{ background: 'transparent' }}
+                    options={{
+                        videoCaptureDefaults: {
+                            resolution: { width: 1280, height: 720, frameRate: 24 },
+                            facingMode: 'user',
+                        },
+                        publishDefaults: {
+                            videoCodec: 'h264',
+                            simulcast: true,
+                        },
+                        dynacast: true,
+                        adaptiveStream: true,
+                    }}
+                >
+                    <ServicioInner
+                        isCamOn={cam} isMicOn={mic} session={session}
+                        showPoll={showPoll} pollVotes={pollVotes}
+                        elapsed={elapsed} fmt={fmt} hostName={hostName}
+                        isOwnStream={isOwnStream} endLive={endLive} leaveRoom={() => (isOwnStream ? redirectToLivePreviewAfterEnd(session) : (window.location.href = '/live'))}
+                        setCam={setCam} setMic={setMic}
+                        setShowPoll={setShowPoll}
+                        chatRows={chatRows} chatInput={chatInput}
+                        setChatInput={setChatInput} sendChat={sendChat} chatSending={chatSending}
+                        chatEndRef={chatEndRef} qaItems={qaItems}
+                        qaInput={qaInput} setQaInput={setQaInput}
+                        addQA={addQA} answerQA={answerQA}
+                        rightTab={rightTab} setRightTab={setRightTab}
+                        showWhiteboard={showWhiteboard ?? false}
+                        setShowWhiteboard={setShowWhiteboard ?? (() => {})}
+                        showPDFReader={showPDFReader ?? false}
+                        setShowPDFReader={setShowPDFReader ?? (() => {})}
+                        pdfUrl={pdfUrl ?? null}
+                        setPdfUrl={setPdfUrl ?? (() => {})}
+                        pdfName={pdfName ?? null}
+                        setPdfName={setPdfName ?? (() => {})}
+                        pdfPage={pdfPage ?? 1}
+                        setPdfPage={setPdfPage ?? (() => {})}
+                        remoteHostState={remoteHostState ?? {}}
+                        sessionId={sessionId ?? session?.id}
+                        currentUserId={currentUserId}
+                        currentUserName={currentUserName ?? undefined}
+                    />
+                </LiveKitRoom>
+            ) : (
+                <div className="flex-1 flex flex-col items-center justify-center gap-3">
+                    <Loader2 className="w-10 h-10 animate-spin" style={{ color: TEAL_LIGHT }} />
+                    <p className="text-sm" style={{ color: TEAL_LIGHT }}>Conectando al servidor...</p>
+                </div>
+            )}
+        </div>
+    );
+}

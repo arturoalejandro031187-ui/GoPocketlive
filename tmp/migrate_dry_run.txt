@@ -1,0 +1,31 @@
+﻿
+ÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉ
+­ƒÅª  MIGRACI├ôN REAL DE SALDOS ÔåÆ PocketCash Ledger
+   Modo: ­ƒöÁ DRY-RUN (sin escrituras)
+ÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉÔòÉ
+
+­ƒôè  Wallets en origen:  13
+­ƒôè  Wallets en Ledger:  13
+
+ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
+ EMAIL                                      ORIGEN     LEDGER ACCI├ôN
+ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
+ velisgrc@gmail.com                        $203.26    $203.26  SKIP_EQUAL
+ alejandrodorantes847@gmail.com           $9638.21   $9638.21  SKIP_EQUAL
+ valentinalarcongarcia30@gmail.com           $0.00      $0.00  SKIP_EQUAL
+ jazminjazl81@gmail.com                     $29.00     $29.00  SKIP_EQUAL
+ N/A                                         $0.00      $0.00  SKIP_EQUAL
+ indelimx@gmail.com                         $45.06     $45.06  SKIP_EQUAL
+ flormatzhg@gmail.com                        $9.00      $9.00  SKIP_EQUAL
+ yadigom139@gmail.com                        $0.00      $0.00  SKIP_EQUAL
+ heineken.cdmx@gmail.com                     $0.00      $0.00  SKIP_EQUAL
+ krea.contacto.mx@gmail.com               $4589.97   $4589.97  SKIP_EQUAL
+ laikamx@gmail.com                         $935.00    $935.00  SKIP_EQUAL
+ hmarialopez461@gmail.com                 $5064.80   $5064.80  SKIP_EQUAL
+ arturoalejandro031187@gmail.com           $781.47    $781.47  SKIP_EQUAL
+ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
+
+Ô£à  Checksum Origen Total:              $21295.77
+­ƒÆ©  Total a Acreditar en Ledger:         $0.00
+
+­ƒöÁ  DRY-RUN completado. Sin cambios en la base de datos.

@@ -1,0 +1,106 @@
+{
+  "live_chat_messages": {
+    "id": {
+      "default": "gen_random_uuid()",
+      "description": "Note:\nThis is a Primary Key.<pk/>",
+      "format": "uuid",
+      "type": "string"
+    },
+    "session_id": {
+      "description": "Note:\nThis is a Foreign Key to `live_sessions.id`.<fk table='live_sessions' column='id'/>",
+      "format": "uuid",
+      "type": "string"
+    },
+    "user_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "message": {
+      "format": "text",
+      "type": "string"
+    },
+    "created_at": {
+      "default": "now()",
+      "format": "timestamp with time zone",
+      "type": "string"
+    }
+  },
+  "live_access": {
+    "id": {
+      "default": "gen_random_uuid()",
+      "description": "Note:\nThis is a Primary Key.<pk/>",
+      "format": "uuid",
+      "type": "string"
+    },
+    "session_id": {
+      "description": "Note:\nThis is a Foreign Key to `live_sessions.id`.<fk table='live_sessions' column='id'/>",
+      "format": "uuid",
+      "type": "string"
+    },
+    "user_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "status": {
+      "default": "pending",
+      "format": "text",
+      "type": "string"
+    },
+    "invited_by": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "created_at": {
+      "default": "now()",
+      "format": "timestamp with time zone",
+      "type": "string"
+    },
+    "approved_at": {
+      "format": "timestamp with time zone",
+      "type": "string"
+    }
+  },
+  "live_skins_catalog": {
+    "id": {
+      "description": "Note:\nThis is a Primary Key.<pk/>",
+      "format": "text",
+      "type": "string"
+    },
+    "name": {
+      "format": "text",
+      "type": "string"
+    },
+    "description": {
+      "format": "text",
+      "type": "string"
+    },
+    "preview_url": {
+      "format": "text",
+      "type": "string"
+    },
+    "price_coins": {
+      "default": 0,
+      "format": "integer",
+      "type": "integer"
+    },
+    "is_active": {
+      "default": true,
+      "format": "boolean",
+      "type": "boolean"
+    },
+    "category": {
+      "default": "premium",
+      "format": "text",
+      "type": "string"
+    },
+    "created_at": {
+      "default": "now()",
+      "format": "timestamp with time zone",
+      "type": "string"
+    },
+    "preview_emoji": {
+      "format": "text",
+      "type": "string"
+    }
+  }
+}

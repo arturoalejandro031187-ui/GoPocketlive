@@ -1,0 +1,578 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
+import { supabase } from '@/lib/supabase/client';
+import { supabaseLive } from '@/lib/supabase/multi-client';
+import { ArrowLeft, ChevronsLeft, Loader2, Paperclip, Send, Link2, X, FileText, Gift } from 'lucide-react';
+import { LinkPreviewCard } from '@/components/social/LinkPreviewCard';
+import type { LinkPreviewRecord } from '@/lib/link-preview/types';
+import { dmSenderLabel, formatDmTime } from '@/lib/dm/format';
+import dynamic from 'next/dynamic';
+import { motion } from 'framer-motion';
+
+const GiftReactionAnimation = dynamic(() => import('./GiftReactionAnimation').then(mod => mod.GiftReactionAnimation), { ssr: false });
+
+type SenderSnippet = {
+    id: string;
+    full_name: string | null;
+    nickname: string | null;
+    avatar_url: string | null;
+};
+
+type Att = {
+    id?: string;
+    kind: string;
+    url: string;
+    mime?: string | null;
+    file_name?: string | null;
+    size_bytes?: number | null;
+    meta?: Record<string, any> | null;
+};
+
+type Msg = {
+    id: string;
+    sender_id: string;
+    body: string;
+    created_at: string;
+    attachments: Att[];
+    link_preview?: LinkPreviewRecord | null;
+    sender?: SenderSnippet;
+};
+
+type PendingAtt = {
+    kind: 'image' | 'video' | 'file' | 'link';
+    url: string;
+    mime?: string | null;
+    file_name?: string | null;
+    size_bytes?: number | null;
+};
+
+function resolveSenderSnippet(
+    m: Msg,
+    me: string | null,
+    myProfile: SenderSnippet | null,
+    peerProfile: SenderSnippet | null
+): SenderSnippet {
+    const base = m.sender;
+    if (base?.full_name || base?.nickname || base?.avatar_url) return base;
+    if (me && m.sender_id === me && myProfile) return myProfile;
+    if (peerProfile && m.sender_id === peerProfile.id) return peerProfile;
+    return base ?? { id: m.sender_id, full_name: null, nickname: null, avatar_url: null };
+}
+
+export function MensajesThread({
+    conversationId,
+    peerLabel,
+    peerProfile = null,
+    onBackMobile,
+    onCollapseList,
+}: {
+    conversationId: string;
+    peerLabel: string;
+    peerProfile?: SenderSnippet | null;
+    /** Vuelve a la lista de chats sin salir de /mensajes (móvil y escritorio). */
+    onBackMobile?: () => void;
+    /** Solo escritorio: oculta el panel izquierdo de conversaciones para ganar espacio. */
+    onCollapseList?: () => void;
+}) {
+    const [me, setMe] = useState<string | null>(null);
+    const [token, setToken] = useState<string | null>(null);
+    const [myProfile, setMyProfile] = useState<SenderSnippet | null>(null);
+    const [messages, setMessages] = useState<Msg[]>([]);
+    const [loading, setLoading] = useState(true);
+    const [sending, setSending] = useState(false);
+    const [nextCursor, setNextCursor] = useState<string | null>(null);
+    const [loadingMore, setLoadingMore] = useState(false);
+    const [text, setText] = useState('');
+    const [pending, setPending] = useState<PendingAtt[]>([]);
+    const [animatedMessages] = useState(() => new Set<string>()); // Para asegurar que la animación solo ocurra una vez por mensaje
+    const bottomRef = useRef<HTMLDivElement>(null);
+    const listRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        supabase.auth.getSession().then(({ data }) => {
+            setMe(data.session?.user.id ?? null);
+            setToken(data.session?.access_token ?? null);
+        });
+        const { data: sub } = supabase.auth.onAuthStateChange((_e, session) => {
+            setMe(session?.user.id ?? null);
+            setToken(session?.access_token ?? null);
+        });
+        return () => sub.subscription.unsubscribe();
+    }, []);
+
+    useEffect(() => {
+        if (!me) {
+            setMyProfile(null);
+            return;
+        }
+        void supabase
+            .from('profiles')
+            .select('id, full_name, nickname, avatar_url')
+            .eq('id', me)
+            .maybeSingle()
+            .then(({ data }) => {
+                if (data) setMyProfile(data as SenderSnippet);
+                else setMyProfile({ id: me, full_name: null, nickname: null, avatar_url: null });
+            });
+    }, [me]);
+
+    const loadInitial = useCallback(async () => {
+        if (!token) return;
+        setLoading(true);
+        try {
+            const res = await fetch(`/api/dm/conversations/${conversationId}/messages?limit=50`, {
+                headers: { authorization: `Bearer ${token}` },
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.error || 'Error');
+            setMessages(data.messages || []);
+            setNextCursor(data.nextCursor || null);
+            await fetch(`/api/dm/conversations/${conversationId}/read`, {
+                method: 'POST',
+                headers: { authorization: `Bearer ${token}` },
+            });
+        } catch {
+            setMessages([]);
+        } finally {
+            setLoading(false);
+        }
+    }, [conversationId, token]);
+
+    useEffect(() => {
+        void loadInitial();
+    }, [loadInitial]);
+
+    const appendMessage = useCallback((m: Msg) => {
+        setMessages((prev) => {
+            if (prev.some((x) => x.id === m.id)) return prev;
+            return [...prev, m];
+        });
+    }, []);
+
+    useEffect(() => {
+        if (!conversationId || !me) return;
+
+        const channel = supabaseLive
+            .channel(`dm-msg:${conversationId}`)
+            .on(
+                'postgres_changes',
+                {
+                    event: 'INSERT',
+                    schema: 'public',
+                    table: 'dm_messages',
+                    filter: `conversation_id=eq.${conversationId}`,
+                },
+                async (payload) => {
+                    const row = payload.new as Record<string, unknown>;
+                    const id = row.id as string;
+                    if (!id) return;
+                    const { data: session } = await supabase.auth.getSession();
+                    const tok = session.session?.access_token;
+                    if (!tok) return;
+                    const res = await fetch(`/api/dm/conversations/${conversationId}/messages?limit=1`, {
+                        headers: { authorization: `Bearer ${tok}` },
+                    });
+                    const j = await res.json().catch(() => ({}));
+                    const last = j.messages?.[j.messages.length - 1];
+                    if (last && last.id === id) {
+                        appendMessage(last);
+                    } else {
+                        const sid = row.sender_id as string;
+                        const snippet: SenderSnippet =
+                            sid === me && myProfile
+                                ? myProfile
+                                : peerProfile && sid === peerProfile.id
+                                  ? peerProfile
+                                  : { id: sid, full_name: null, nickname: null, avatar_url: null };
+                        appendMessage({
+                            id,
+                            sender_id: sid,
+                            body: (row.body as string) || '',
+                            created_at: row.created_at as string,
+                            attachments: [],
+                            link_preview: (row.link_preview as LinkPreviewRecord | null | undefined) ?? null,
+                            sender: snippet,
+                        });
+                    }
+                    if (row.sender_id !== me) {
+                        await fetch(`/api/dm/conversations/${conversationId}/read`, {
+                            method: 'POST',
+                            headers: { authorization: `Bearer ${tok}` },
+                        });
+                    }
+                }
+            )
+            .subscribe();
+
+        return () => {
+            void supabaseLive.removeChannel(channel);
+        };
+    }, [conversationId, me, myProfile, peerProfile, appendMessage]);
+
+    useEffect(() => {
+        bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }, [messages.length, loading]);
+
+    const loadMore = async () => {
+        if (!token || !nextCursor || loadingMore) return;
+        setLoadingMore(true);
+        try {
+            const res = await fetch(
+                `/api/dm/conversations/${conversationId}/messages?limit=40&cursor=${encodeURIComponent(nextCursor)}`,
+                { headers: { authorization: `Bearer ${token}` } }
+            );
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.messages?.length) {
+                const prevScroll = listRef.current?.scrollHeight ?? 0;
+                setMessages((prev) => [...data.messages, ...prev]);
+                setNextCursor(data.nextCursor || null);
+                requestAnimationFrame(() => {
+                    if (listRef.current) {
+                        listRef.current.scrollTop = listRef.current.scrollHeight - prevScroll;
+                    }
+                });
+            } else {
+                setNextCursor(null);
+            }
+        } finally {
+            setLoadingMore(false);
+        }
+    };
+
+    const uploadFile = async (file: File) => {
+        if (!token) return;
+        const fd = new FormData();
+        fd.append('file', file);
+        const res = await fetch('/api/dm/upload', {
+            method: 'POST',
+            headers: { authorization: `Bearer ${token}` },
+            body: fd,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Error al subir');
+        setPending((p) => [
+            ...p,
+            {
+                kind: data.kind,
+                url: data.url,
+                mime: data.mime,
+                file_name: data.file_name,
+                size_bytes: data.size_bytes,
+            },
+        ]);
+    };
+
+    const addLink = () => {
+        const raw = window.prompt('Pega el enlace (https://...)');
+        if (!raw?.trim()) return;
+        let u = raw.trim();
+        if (!/^https?:\/\//i.test(u)) u = `https://${u}`;
+        try {
+            // eslint-disable-next-line no-new
+            new URL(u);
+        } catch {
+            return;
+        }
+        setPending((p) => [...p, { kind: 'link', url: u, file_name: u, mime: null, size_bytes: null }]);
+    };
+
+    const send = async () => {
+        const t = text.trim();
+        if (!token || (!t && pending.length === 0) || sending) return;
+        setSending(true);
+        try {
+            const res = await fetch(`/api/dm/conversations/${conversationId}/messages`, {
+                method: 'POST',
+                headers: {
+                    authorization: `Bearer ${token}`,
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ body: t, attachments: pending }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.error || 'Error');
+            if (data.message) appendMessage(data.message);
+            setText('');
+            setPending([]);
+        } catch {
+            /* noop */
+        } finally {
+            setSending(false);
+        }
+    };
+
+    return (
+        <div className="flex flex-col h-full min-h-0 bg-[#F0F2F5]">
+            <header className="shrink-0 flex items-center gap-2 px-2 sm:px-3 py-3 border-b border-gray-200 bg-white lg:rounded-tr-2xl">
+                {onBackMobile ? (
+                    <button
+                        type="button"
+                        className="p-2 rounded-xl hover:bg-gray-100 shrink-0"
+                        onClick={onBackMobile}
+                        aria-label="Volver a la lista de chats"
+                        title="Volver a la lista de chats"
+                    >
+                        <ArrowLeft className="w-5 h-5 text-gray-700" />
+                    </button>
+                ) : (
+                    <span className="w-9 shrink-0" aria-hidden />
+                )}
+                <div className="min-w-0 flex-1">
+                    <p className="font-bold text-gray-900 truncate">{peerLabel}</p>
+                    <p className="text-[11px] text-gray-500">Mensajes privados</p>
+                </div>
+                {onCollapseList ? (
+                    <button
+                        type="button"
+                        className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold text-gray-600 hover:bg-gray-100 border border-transparent hover:border-gray-200 shrink-0"
+                        onClick={onCollapseList}
+                        title="Ocultar lista de conversaciones"
+                        aria-label="Ocultar lista de conversaciones"
+                    >
+                        <ChevronsLeft className="w-4 h-4" />
+                        <span className="max-w-[7rem] truncate">Lista</span>
+                    </button>
+                ) : null}
+            </header>
+
+            <div
+                ref={listRef}
+                className="flex-1 min-h-0 overflow-y-auto px-3 py-4 space-y-3"
+                onScroll={(e) => {
+                    const el = e.currentTarget;
+                    if (el.scrollTop < 80 && nextCursor && !loadingMore) void loadMore();
+                }}
+            >
+                {loadingMore && (
+                    <div className="flex justify-center py-2">
+                        <Loader2 className="w-5 h-5 animate-spin text-pink-600" />
+                    </div>
+                )}
+                {loading ? (
+                    <div className="flex justify-center py-20">
+                        <Loader2 className="w-8 h-8 animate-spin text-pink-600" />
+                    </div>
+                ) : (
+                    messages.map((m) => {
+                        const mine = m.sender_id === me;
+                        const sender = resolveSenderSnippet(m, me, myProfile, peerProfile);
+                        const label = mine ? dmSenderLabel(myProfile) || 'Tú' : dmSenderLabel(sender);
+                        const profileHref = `/perfil/${encodeURIComponent(sender.id)}`;
+
+                        return (
+                            <div
+                                key={m.id}
+                                className={`flex items-end ${mine ? 'justify-end' : 'justify-start'}`}
+                            >
+                                <div className={`min-w-0 max-w-[min(85%,28rem)] flex flex-col gap-0.5 ${mine ? 'items-end' : 'items-start'}`}>
+                                    <Link
+                                        href={profileHref}
+                                        className={`text-[11px] font-semibold text-gray-600 hover:text-pink-600 truncate max-w-full px-0.5 ${mine ? 'text-right' : 'text-left'}`}
+                                    >
+                                        {label}
+                                    </Link>
+                                    <div
+                                        className={`${
+                                            m.attachments?.some(a => a.meta?.is_gift || a.meta?.gift_id) || m.body?.includes('🎁')
+                                                ? 'bg-transparent shadow-none ring-0' // El sticker no lleva burbuja ni sombras de caja
+                                                : mine 
+                                                    ? 'bg-white text-gray-900 ring-1 ring-gray-200/90 rounded-2xl shadow-sm' 
+                                                    : 'bg-gray-100 text-gray-900 rounded-2xl shadow-sm'
+                                        } px-3 py-2 w-full relative transition-all`}
+                                    >
+                                        {m.body ? (
+                                            <p className={`text-sm whitespace-pre-wrap break-words ${
+                                                m.attachments?.some(a => a.meta?.is_gift || a.meta?.gift_id) || m.body?.includes('🎁')
+                                                    ? 'font-black text-transparent bg-clip-text bg-gradient-to-r from-yellow-600 via-pink-600 to-purple-600 mb-4 drop-shadow-sm italic text-lg tracking-tight' 
+                                                    : ''
+                                            }`}>
+                                                {m.body}
+                                            </p>
+                                        ) : null}
+                                        {m.attachments?.map((a) => {
+                                            const isGift = a.meta?.is_gift;
+                                            const shouldAnimate = isGift && !mine && !animatedMessages.has(m.id);
+                                            
+                                            // Si debe animar, lo marcamos para no repetir
+                                            if (shouldAnimate) animatedMessages.add(m.id);
+
+                                            return (
+                                                <div key={a.id || a.url} className={m.body && !isGift ? 'mt-2' : ''}>
+                                                    {shouldAnimate && <GiftReactionAnimation imageUrl={a.url} />}
+                                                    <AttachmentBubble att={a} mine={mine} />
+                                                </div>
+                                            );
+                                        })}
+                                        {m.link_preview ? (
+                                            <div className="mt-2 -mx-1">
+                                                <LinkPreviewCard preview={m.link_preview} />
+                                            </div>
+                                        ) : null}
+                                        <p className="text-[10px] mt-1 text-gray-400">{formatDmTime(m.created_at)}</p>
+                                    </div>
+                                </div>
+                            </div>
+                        );
+                    })
+                )}
+                <div ref={bottomRef} />
+            </div>
+
+            {pending.length > 0 && (
+                <div className="shrink-0 px-3 py-2 flex flex-wrap gap-2 border-t border-gray-100 bg-white">
+                    {pending.map((a, i) => (
+                        <span
+                            key={`${a.url}-${i}`}
+                            className="inline-flex items-center gap-1 text-xs bg-pink-50 text-pink-800 px-2 py-1 rounded-lg max-w-full"
+                        >
+                            <span className="truncate">{a.kind === 'link' ? a.url : a.file_name || a.kind}</span>
+                            <button
+                                type="button"
+                                className="p-0.5 hover:bg-pink-100 rounded"
+                                onClick={() => setPending((p) => p.filter((_, j) => j !== i))}
+                            >
+                                <X className="w-3.5 h-3.5" />
+                            </button>
+                        </span>
+                    ))}
+                </div>
+            )}
+
+            <div className="shrink-0 p-3 border-t border-gray-200 bg-white flex items-end gap-2">
+                <input
+                    type="file"
+                    className="hidden"
+                    id="dm-file-input"
+                    multiple
+                    accept="image/*,video/*,.pdf,.doc,.docx,.zip"
+                    onChange={(e) => {
+                        const files = e.target.files;
+                        if (!files) return;
+                        Array.from(files).forEach((f) => void uploadFile(f).catch(() => {}));
+                        e.target.value = '';
+                    }}
+                />
+                <label
+                    htmlFor="dm-file-input"
+                    className="p-2.5 rounded-xl hover:bg-gray-100 text-gray-600 cursor-pointer shrink-0"
+                    title="Adjuntar"
+                >
+                    <Paperclip className="w-5 h-5" />
+                </label>
+                <button
+                    type="button"
+                    className="p-2.5 rounded-xl hover:bg-gray-100 text-gray-600 shrink-0"
+                    title="Enlace"
+                    onClick={addLink}
+                >
+                    <Link2 className="w-5 h-5" />
+                </button>
+                <textarea
+                    value={text}
+                    onChange={(e) => setText(e.target.value)}
+                    onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            void send();
+                        }
+                    }}
+                    placeholder="Escribe un mensaje…"
+                    rows={1}
+                    className="flex-1 min-w-0 resize-none rounded-xl border border-gray-200 px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-pink-500/30 max-h-32"
+                />
+                <button
+                    type="button"
+                    disabled={sending || (!text.trim() && pending.length === 0)}
+                    onClick={() => void send()}
+                    className="p-3 rounded-xl bg-gray-200 text-gray-700 hover:bg-gray-300 disabled:opacity-40 disabled:hover:bg-gray-200 shrink-0 transition-colors"
+                >
+                    {sending ? <Loader2 className="w-5 h-5 animate-spin" /> : <Send className="w-5 h-5" />}
+                </button>
+            </div>
+        </div>
+    );
+}
+
+function AttachmentBubble({ att, mine }: { att: Att; mine: boolean }) {
+    if (att.kind === 'image') {
+        const isGift = att.meta?.is_gift || att.meta?.gift_id;
+        
+        return (
+            <motion.a 
+                href={att.url} 
+                target="_blank" 
+                rel="noopener noreferrer" 
+                animate={isGift ? {
+                    y: [0, -15, 0],
+                    rotate: [1, -1, 1],
+                } : {}}
+                transition={isGift ? {
+                    duration: 4,
+                    repeat: Infinity,
+                    ease: "easeInOut"
+                } : {}}
+                className={`block relative overflow-hidden max-w-xs ${isGift ? 'ring-0 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.4)] scale-125 my-12 ' : 'rounded-lg'}`}
+            >
+                {isGift && (
+                    <>
+                        {/* Brillo ambiental pulsante */}
+                        <motion.div 
+                            animate={{ opacity: [0.1, 0.4, 0.1], scale: [1, 1.4, 1] }}
+                            transition={{ duration: 3, repeat: Infinity }}
+                            className="absolute inset-x-0 bottom-0 top-1/4 bg-gradient-to-t from-yellow-400/30 via-pink-500/10 to-transparent blur-3xl -z-10 rounded-full"
+                        />
+                        {/* EFECTO SHINE (Barrido de luz metálico) */}
+                        <motion.div 
+                            initial={{ x: '-200%', skewX: -45 }}
+                            animate={{ x: '200%' }}
+                            transition={{ 
+                                repeat: Infinity, 
+                                duration: 1.5, 
+                                repeatDelay: 4,
+                                ease: "easeInOut"
+                            }}
+                            className="absolute inset-0 bg-gradient-to-r from-transparent via-white/50 to-transparent z-10 pointer-events-none"
+                        />
+                    </>
+                )}
+                <img 
+                    src={att.url} 
+                    alt={isGift ? `Regalo: ${att.meta.gift_name}` : ""} 
+                    className={`${isGift ? 'w-64 h-64 sm:w-80 sm:h-80 select-none' : 'w-full h-auto'} object-contain filter drop-shadow-[0_15px_40px_rgba(0,0,0,0.3)]`} 
+                />
+            </motion.a>
+        );
+    }
+    if (att.kind === 'video') {
+        return (
+            <video src={att.url} controls className="max-w-full rounded-lg max-h-60" playsInline>
+                <track kind="captions" />
+            </video>
+        );
+    }
+    if (att.kind === 'link') {
+        return (
+            <Link
+                href={att.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={`text-sm underline break-all ${mine ? 'text-sky-600' : 'text-pink-600'}`}
+            >
+                {att.url}
+            </Link>
+        );
+    }
+    return (
+        <a
+            href={att.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex items-center gap-2 text-sm text-gray-800"
+        >
+            <FileText className="w-4 h-4 shrink-0" />
+            <span className="truncate">{att.file_name || 'Archivo'}</span>
+        </a>
+    );
+}

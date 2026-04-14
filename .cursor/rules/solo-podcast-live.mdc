@@ -1,0 +1,12 @@
+---
+description: Alcance de cambios UX en la sala live — podcast / radio
+globs: app/live/**/*.tsx, components/live/**/*.tsx
+---
+
+# Live: cambios solo en PODCAST (radio)
+
+Salvo que el usuario indique explícitamente otro tipo de evento (`event_type` distinto de `podcast`):
+
+- No extender a masterclass, concierto, meet genérico, servicio, etc. comportamientos pensados para radio (regalos PocketCash en sidebar meet, barra Meet oculta, atajos flotantes, etc.).
+- Regalos tipo stream (`ViewerVentaStreamerTools`) en la vista meet: **solo** cuando `session?.event_type === 'podcast'` (sidebar espectador, panel lateral desktop, drawer móvil).
+- `MeetingToolbar`: visible en todos los meets **excepto** podcast (`visible={session?.event_type !== 'podcast'}`).

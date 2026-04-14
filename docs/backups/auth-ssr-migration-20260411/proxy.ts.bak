@@ -1,0 +1,12 @@
+import { NextResponse } from 'next/server';
+import type { NextRequest } from 'next/server';
+
+// Proxy es mínimo — la auth va en cliente porque Supabase usa PKCE con sesión en localStorage.
+// El proxy del servidor no puede leer tokens de localStorage.
+export async function proxy(_request: NextRequest) {
+  return NextResponse.next();
+}
+
+export const config = {
+  matcher: [],
+};

@@ -1,0 +1,137 @@
+{
+  "report": [
+    {
+      "legacy_id": "b5736fb7-3e82-4b03-ab3e-5fa4e6203842",
+      "canonical_id": "b5736fb7-3e82-4b03-ab3e-5fa4e6203842",
+      "email": "velisgrc@gmail.com",
+      "available_source": 203.26,
+      "held_source": 0,
+      "total_source": 203.26,
+      "proposed_ledger": 203.26,
+      "status": "OK"
+    },
+    {
+      "legacy_id": "86f3aca0-5d8d-41e6-923c-bd5e014c9abd",
+      "canonical_id": "86f3aca0-5d8d-41e6-923c-bd5e014c9abd",
+      "email": "alejandrodorantes847@gmail.com",
+      "available_source": 9638.21,
+      "held_source": 0,
+      "total_source": 9638.21,
+      "proposed_ledger": 9638.21,
+      "status": "OK"
+    },
+    {
+      "legacy_id": "0c039bd8-2442-47c3-86e4-658c2da7444d",
+      "canonical_id": "0c039bd8-2442-47c3-86e4-658c2da7444d",
+      "email": "valentinalarcongarcia30@gmail.com",
+      "available_source": 0,
+      "held_source": 0,
+      "total_source": 0,
+      "proposed_ledger": 0,
+      "status": "OK"
+    },
+    {
+      "legacy_id": "e8f5fdda-f686-417e-a9b3-cc84c90e4de3",
+      "canonical_id": "e8f5fdda-f686-417e-a9b3-cc84c90e4de3",
+      "email": "jazminjazl81@gmail.com",
+      "available_source": 29,
+      "held_source": 0,
+      "total_source": 29,
+      "proposed_ledger": 29,
+      "status": "OK"
+    },
+    {
+      "legacy_id": "fe1b8404-de2f-4806-a23b-0c8bcec767ce",
+      "canonical_id": "fe1b8404-de2f-4806-a23b-0c8bcec767ce",
+      "email": "N/A",
+      "available_source": 0,
+      "held_source": 0,
+      "total_source": 0,
+      "proposed_ledger": 0,
+      "status": "OK"
+    },
+    {
+      "legacy_id": "a036f83d-9f84-42e6-91b0-1c08d3cfc635",
+      "canonical_id": "a036f83d-9f84-42e6-91b0-1c08d3cfc635",
+      "email": "indelimx@gmail.com",
+      "available_source": 45.06,
+      "held_source": 0,
+      "total_source": 45.06,
+      "proposed_ledger": 45.06,
+      "status": "OK"
+    },
+    {
+      "legacy_id": "51cca655-d241-40a9-8ac8-f7bf8414c90c",
+      "canonical_id": "51cca655-d241-40a9-8ac8-f7bf8414c90c",
+      "email": "flormatzhg@gmail.com",
+      "available_source": 9,
+      "held_source": 0,
+      "total_source": 9,
+      "proposed_ledger": 9,
+      "status": "OK"
+    },
+    {
+      "legacy_id": "e3ef4809-89dc-4fe8-83dc-15f26baea7fa",
+      "canonical_id": "e3ef4809-89dc-4fe8-83dc-15f26baea7fa",
+      "email": "yadigom139@gmail.com",
+      "available_source": 0,
+      "held_source": 0,
+      "total_source": 0,
+      "proposed_ledger": 0,
+      "status": "OK"
+    },
+    {
+      "legacy_id": "9a8ae70d-5500-4976-a315-688850781ab0",
+      "canonical_id": "9a8ae70d-5500-4976-a315-688850781ab0",
+      "email": "heineken.cdmx@gmail.com",
+      "available_source": 0,
+      "held_source": 0,
+      "total_source": 0,
+      "proposed_ledger": 0,
+      "status": "OK"
+    },
+    {
+      "legacy_id": "90ed0a5a-40bf-4540-9133-d7fe3447715e",
+      "canonical_id": "90ed0a5a-40bf-4540-9133-d7fe3447715e",
+      "email": "krea.contacto.mx@gmail.com",
+      "available_source": 4589.97,
+      "held_source": 0,
+      "total_source": 4589.97,
+      "proposed_ledger": 4589.97,
+      "status": "OK"
+    },
+    {
+      "legacy_id": "50dc2793-5546-4c21-9704-2ba479df4a38",
+      "canonical_id": "50dc2793-5546-4c21-9704-2ba479df4a38",
+      "email": "laikamx@gmail.com",
+      "available_source": 935,
+      "held_source": 0,
+      "total_source": 935,
+      "proposed_ledger": 935,
+      "status": "OK"
+    },
+    {
+      "legacy_id": "303ecb30-01df-4ee9-b7f9-0db9591e9396",
+      "canonical_id": "303ecb30-01df-4ee9-b7f9-0db9591e9396",
+      "email": "hmarialopez461@gmail.com",
+      "available_source": 5064.8,
+      "held_source": 0,
+      "total_source": 5064.8,
+      "proposed_ledger": 5064.8,
+      "status": "OK"
+    },
+    {
+      "legacy_id": "84fcaca5-3e25-465a-baeb-c771bc497df8",
+      "canonical_id": "84fcaca5-3e25-465a-baeb-c771bc497df8",
+      "email": "arturoalejandro031187@gmail.com",
+      "available_source": 781.47,
+      "held_source": 0,
+      "total_source": 781.47,
+      "proposed_ledger": 781.47,
+      "status": "OK"
+    }
+  ],
+  "conflicts": [],
+  "checksumSource": 21295.77,
+  "checksumProposed": 21295.77
+}

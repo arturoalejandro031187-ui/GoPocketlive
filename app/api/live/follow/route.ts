@@ -1,0 +1,116 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { supabaseAuthAdmin } from '@/lib/supabase/auth-admin';
+import { supabaseLiveDataAdmin } from '@/lib/supabase/multi-client';
+
+export const dynamic = 'force-dynamic';
+
+/**
+ * GET: Check follow state + follower count for a session
+ * POST: Toggle follow/unfollow for the current user
+ */
+export async function GET(req: NextRequest) {
+    const sessionId = req.nextUrl.searchParams.get('session_id');
+    if (!sessionId) return NextResponse.json({ ok: false });
+
+    const authAdmin = supabaseAuthAdmin();
+    const admin = supabaseLiveDataAdmin();
+
+    // Get host_id from session
+    const { data: session } = await admin
+        .from('live_sessions')
+        .select('host_id')
+        .eq('id', sessionId)
+        .single();
+
+    if (!session) return NextResponse.json({ ok: true, following: false, follower_count: 0 });
+
+    const hostId = session.host_id;
+
+    // Count followers
+    const { count } = await admin
+        .from('streamer_follows')
+        .select('id', { count: 'exact', head: true })
+        .eq('host_id', hostId);
+
+    // Check if current user follows
+    let following = false;
+    const token = req.headers.get('authorization')?.replace('Bearer ', '');
+    if (token) {
+        const { data: { user } } = await authAdmin.auth.getUser(token);
+        if (user) {
+            const { data: existing } = await admin
+                .from('streamer_follows')
+                .select('id')
+                .eq('follower_id', user.id)
+                .eq('host_id', hostId)
+                .maybeSingle();
+            following = !!existing;
+        }
+    }
+
+    return NextResponse.json({ ok: true, following, follower_count: count || 0 });
+}
+
+export async function POST(req: NextRequest) {
+    try {
+        const token = req.headers.get('authorization')?.replace('Bearer ', '');
+        if (!token) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
+
+        const authAdmin = supabaseAuthAdmin();
+        const admin = supabaseLiveDataAdmin();
+        const { data: { user } } = await authAdmin.auth.getUser(token);
+        if (!user) return NextResponse.json({ error: 'Usuario no encontrado' }, { status: 401 });
+
+        const { session_id } = await req.json();
+        if (!session_id) return NextResponse.json({ error: 'session_id requerido' }, { status: 400 });
+
+        // Get host_id
+        const { data: session } = await admin
+            .from('live_sessions')
+            .select('host_id')
+            .eq('id', session_id)
+            .single();
+
+        if (!session) return NextResponse.json({ error: 'Sesión no encontrada' }, { status: 404 });
+
+        const hostId = session.host_id;
+
+        if (user.id === hostId) {
+            return NextResponse.json({ error: 'No puedes seguirte a ti mismo' }, { status: 400 });
+        }
+
+        // Check if already following
+        const { data: existing } = await admin
+            .from('streamer_follows')
+            .select('id')
+            .eq('follower_id', user.id)
+            .eq('host_id', hostId)
+            .maybeSingle();
+
+        let following: boolean;
+
+        if (existing) {
+            // Unfollow
+            await admin.from('streamer_follows').delete().eq('id', existing.id);
+            following = false;
+        } else {
+            // Follow
+            await admin.from('streamer_follows').insert({
+                follower_id: user.id,
+                host_id: hostId,
+            });
+            following = true;
+        }
+
+        // Get updated count
+        const { count } = await admin
+            .from('streamer_follows')
+            .select('id', { count: 'exact', head: true })
+            .eq('host_id', hostId);
+
+        return NextResponse.json({ ok: true, following, follower_count: count || 0 });
+    } catch (e: any) {
+        console.error('[Follow] Error:', e);
+        return NextResponse.json({ error: e.message }, { status: 500 });
+    }
+}

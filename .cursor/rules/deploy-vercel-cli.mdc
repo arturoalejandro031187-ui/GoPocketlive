@@ -1,0 +1,14 @@
+---
+description: Despliegue SOLO con Vercel CLI — nunca git push como forma de publicar
+alwaysApply: true
+---
+
+# Deploy: únicamente Vercel CLI (sin excepciones)
+
+- **Nunca** usar **git** (`git push`, merge a `main`, etc.) como forma de subir o asumir código en producción. **Git no es el canal de deploy** de este proyecto.
+- **Siempre** publicar con la **Vercel CLI** desde el árbol de trabajo correcto en disco.
+- **Producción**: `npm run deploy` (ejecuta `scripts/deploy-vercel.mjs` → `npx vercel --prod --yes`).
+- **Preview**: `npm run deploy:preview`.
+- Si el usuario pide “subir a producción”, “deploy” o “publicar”: indicar **solo** estos comandos; no recomendar push a remoto como sustituto del deploy.
+- Recordar `vercel login` si hace falta.
+- Carpeta equivocada (copia en D: vs C:): ver `docs/DEPLOY_VERCEL.md` y `deploy-canonical-root.txt`.

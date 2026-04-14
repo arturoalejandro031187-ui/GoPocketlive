@@ -1,0 +1,95 @@
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+
+// IMPORTANT: Use STATIC process.env references — webpack only inlines static access.
+// process.env[variable] (dynamic) does NOT get replaced at build time!
+const rawUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
+const rawKey = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim();
+
+function normalizeSupabaseUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const upgraded = trimmed.replace(/^http:\/\//i, 'https://');
+  if (/^https?:\/\//i.test(upgraded)) return upgraded;
+  if (/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(upgraded)) return `https://${upgraded}`;
+  return upgraded;
+}
+
+const supabaseUrl = normalizeSupabaseUrl(rawUrl);
+const supabaseAnonKey = rawKey;
+
+export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
+
+// Clave de almacenamiento estable (evita que se pierda la sesión por cambios de build)
+function getStorageKey(): string {
+  try {
+    const ref = supabaseUrl.replace(/^https:\/\//, '').split('.')[0] || 'gopocket';
+    return `sb-${ref}-auth-token`;
+  } catch {
+    return 'sb-gopocket-auth-token';
+  }
+}
+
+// Storage robusto: try/catch para no perder sesión si localStorage falla (p. ej. privado)
+function createPersistentStorage() {
+  return {
+    getItem: (key: string): string | null => {
+      try {
+        if (typeof window === 'undefined') return null;
+        return window.localStorage.getItem(key);
+      } catch {
+        return null;
+      }
+    },
+    setItem: (key: string, value: string): void => {
+      try {
+        if (typeof window === 'undefined') return;
+        window.localStorage.setItem(key, value);
+      } catch {
+        // QuotaExceeded o modo privado: no romper el flujo
+      }
+    },
+    removeItem: (key: string): void => {
+      try {
+        if (typeof window === 'undefined') return;
+        window.localStorage.removeItem(key);
+      } catch {
+        // ignore
+      }
+    },
+  };
+}
+
+function createBrowserClient(url: string, anonKey: string): SupabaseClient {
+  return createClient(url, anonKey, {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true,
+      flowType: 'implicit',
+      storage: createPersistentStorage(),
+      storageKey: getStorageKey(),
+    },
+    global: {
+      headers: {
+        'x-client-info': 'pocket-app@1.0.0',
+      },
+    },
+  });
+}
+
+export const supabase = isSupabaseConfigured
+  ? createBrowserClient(supabaseUrl, supabaseAnonKey)
+  : createBrowserClient('https://invalid.supabase.co', 'missing-next-public-supabase-key');
+
+/** Anon hacia proyecto Live (sesiones en standalone). Si es el mismo proyecto que Auth, mismo cliente (sesión JWT). */
+const livePublicUrl = normalizeSupabaseUrl((process.env.NEXT_PUBLIC_SUPABASE_URL_LIVE || '').trim());
+const livePublicKey = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY_LIVE || '').trim();
+const resolvedLivePubUrl = livePublicUrl || supabaseUrl;
+const resolvedLivePubKey = livePublicKey || supabaseAnonKey;
+const liveIsSeparateProject =
+  Boolean(livePublicUrl && livePublicKey) &&
+  (resolvedLivePubUrl !== supabaseUrl || resolvedLivePubKey !== supabaseAnonKey);
+
+export const supabaseLiveBrowser = liveIsSeparateProject
+  ? createBrowserClient(resolvedLivePubUrl, resolvedLivePubKey)
+  : supabase;
