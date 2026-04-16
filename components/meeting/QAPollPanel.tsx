@@ -14,6 +14,8 @@ interface Question {
     upvotes: number;
     isAnswered: boolean;
     isPinned: boolean;
+    /** Texto de la respuesta del host (live_qa_items.answer) */
+    answer?: string | null;
 }
 
 interface Poll {
@@ -157,7 +159,16 @@ export function QAPollPanel({
                                             {q.isPinned && <Pin className="w-4 h-4 text-blue-400 rotate-45" />}
                                         </div>
 
-                                        <p className="text-sm text-white mb-3">{q.text}</p>
+                                        <p className="text-sm text-white mb-2">{q.text}</p>
+
+                                        {q.answer?.trim() ? (
+                                            <div className="mb-3 rounded-lg border border-green-500/25 bg-green-500/10 p-2.5">
+                                                <span className="text-[10px] font-bold text-green-400">
+                                                    Respuesta del Host:
+                                                </span>
+                                                <p className="mt-1 text-sm text-white">{q.answer.trim()}</p>
+                                            </div>
+                                        ) : null}
 
                                         <div className="flex items-center justify-between mt-4 pt-3 border-t border-white/5">
                                             <div className="flex items-center gap-4">

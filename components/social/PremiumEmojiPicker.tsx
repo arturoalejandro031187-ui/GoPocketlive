@@ -42,6 +42,48 @@ const PACK_IMAGES: Record<string, { name: string; reactions: { name: string; ima
             { name: 'Gato Fuego',     emoji: '🔥', image: '/emojis/gatitos/gato_fuego.png' },
         ],
     },
+    'pixel-pack-v1': {
+        name: 'Pixel Retro',
+        reactions: [
+            { name: 'Pixel Smile',      emoji: '\ud83d\ude42', image: '/emojis/pixel/pixel_smile.png' },
+            { name: 'Pixel Grin',       emoji: '\ud83d\ude04', image: '/emojis/pixel/pixel_laughing.png' },
+            { name: 'Pixel Sad',        emoji: '\u2639\ufe0f', image: '/emojis/pixel/pixel_sad.png' },
+            { name: 'Pixel Cry',        emoji: '\ud83d\ude22', image: '/emojis/pixel/pixel_crying.png' },
+            { name: 'Pixel Rage',       emoji: '\ud83d\ude21', image: '/emojis/pixel/pixel_angry.png' },
+            { name: 'Pixel Love',       emoji: '\ud83d\ude0d', image: '/emojis/pixel/pixel_love.png' },
+            { name: 'Pixel Cool',       emoji: '\ud83d\ude0e', image: '/emojis/pixel/pixel_cool.png' },
+            { name: 'Pixel Sweat',      emoji: '\ud83d\ude05', image: '/emojis/pixel/pixel_sweating.png' },
+            { name: 'Pixel Blush',      emoji: '\ud83d\ude0a', image: '/emojis/pixel/pixel_blush.png' },
+            { name: 'Pixel Blank',      emoji: '\ud83d\ude10', image: '/emojis/pixel/pixel_blank.png' },
+            { name: 'Pixel Wink',       emoji: '\ud83d\ude09', image: '/emojis/pixel/pixel_wink.png' },
+            { name: 'Pixel Worried',    emoji: '\ud83d\ude1f', image: '/emojis/pixel/pixel_worried.png' },
+            { name: 'Pixel LOL',        emoji: '\ud83d\ude02', image: '/emojis/pixel/pixel_joy.png' },
+            { name: 'Pixel Clown',      emoji: '\ud83e\udd21', image: '/emojis/pixel/pixel_clown.png' },
+            { name: 'Pixel Ghost',      emoji: '\ud83d\udc7b', image: '/emojis/pixel/pixel_ghost.png' },
+            { name: 'Pixel Shock',      emoji: '\ud83d\ude31', image: '/emojis/pixel/pixel_shock.png' },
+        ],
+    },
+    'cat-pack-v1': {
+        name: 'Caty Kawaii',
+        reactions: [
+            { name: 'Gatito Feliz',     emoji: '😄', image: '/emojis/cats/cat_happy.png' },
+            { name: 'Gatito Risa',      emoji: '😂', image: '/emojis/cats/cat_laughing.png' },
+            { name: 'Gatito Triste',    emoji: '😢', image: '/emojis/cats/cat_sad.png' },
+            { name: 'Gatito Llanto',    emoji: '😭', image: '/emojis/cats/cat_crying.png' },
+            { name: 'Gatito Furia',     emoji: '😡', image: '/emojis/cats/cat_angry.png' },
+            { name: 'Gatito Amor',      emoji: '❤️', image: '/emojis/cats/cat_love.png' },
+            { name: 'Gatito Cool',      emoji: '😎', image: '/emojis/cats/cat_cool.png' },
+            { name: 'Gatito Sudor',     emoji: '😅', image: '/emojis/cats/cat_sweat.png' },
+            { name: 'Gatito Sonrojo',   emoji: '😊', image: '/emojis/cats/cat_blush.png' },
+            { name: 'Gatito Blank',     emoji: '😐', image: '/emojis/cats/cat_blank.png' },
+            { name: 'Gatito Guiño',     emoji: '😉', image: '/emojis/cats/cat_wink.png' },
+            { name: 'Gatito Preocupado', emoji: '😟', image: '/emojis/cats/cat_worried.png' },
+            { name: 'Gatito Shock',     emoji: '😱', image: '/emojis/cats/cat_shock.png' },
+            { name: 'Gatito Payaso',    emoji: '🤡', image: '/emojis/cats/cat_clown.png' },
+            { name: 'Gatito Fantasma',  emoji: '👻', image: '/emojis/cats/cat_ghost.png' },
+            { name: 'Gatito Fiesta',    emoji: '🎉', image: '/emojis/cats/cat_party.png' },
+        ],
+    },
 };
 
 export function PremiumEmojiPicker({
@@ -87,7 +129,7 @@ export function PremiumEmojiPicker({
                     <button
                         key={em}
                         onClick={(e) => { e.preventDefault(); onSelectEmoji(em); }}
-                        className="w-8 h-8 flex items-center justify-center hover:bg-gray-100 rounded-lg text-lg transition-colors"
+                        className="w-6 h-6 flex items-center justify-center hover:bg-gray-100 rounded-lg text-base transition-colors"
                     >
                         {em}
                     </button>
@@ -112,12 +154,12 @@ export function PremiumEmojiPicker({
                                 className="aspect-square flex flex-col items-center justify-center gap-1 bg-orange-50 rounded-xl hover:bg-orange-100 hover:scale-105 transition-all p-1.5 outline-none focus:ring-2 focus:ring-orange-300"
                                 title={r.name}
                             >
-                                <div className="relative w-10 h-10 rounded-full bg-white shadow-md border-2 border-white overflow-hidden">
+                                <div className="relative w-[30px] h-[30px] rounded-full bg-white shadow-md border-2 border-white overflow-hidden">
                                     <Image
                                         src={r.image}
                                         alt={r.name}
-                                        width={40}
-                                        height={40}
+                                        width={30}
+                                        height={30}
                                         className="object-cover scale-110"
                                     />
                                 </div>

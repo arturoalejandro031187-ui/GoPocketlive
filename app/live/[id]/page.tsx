@@ -10,7 +10,7 @@ import { supabase, supabaseLive } from '@/lib/supabase/multi-client';
 import {
     Radio, Users, Send, ShoppingBag, ArrowLeft,
     ExternalLink, WifiOff, UserPlus, UserCheck, Smile, X, RefreshCw,
-    VolumeX, Volume2, Ban, UserX, Ticket, Copy, Check, MessageSquare, HelpCircle,
+    VolumeX, Volume2, Ban, UserX, Ticket, Copy, Check, MessageSquare, HelpCircle, Eye, EyeOff, Trash2,
     BarChart2, Pencil, PhoneOff, Video, VideoOff, MoreVertical, Mic, MicOff, Music, Star,
     TrendingUp, Wallet, Download, Clock, Shield, Gift, Heart, Flame, Zap, Crown, Trophy,
     FileText, Upload, Lock, Timer, Plus, Award, BookOpen, ChevronRight, ChevronLeft, ChevronDown,
@@ -24,7 +24,6 @@ import {
     useLocalParticipant,
     VideoTrack,
     RoomAudioRenderer,
-    useRoomContext,
     useMaybeRoomContext,
     useConnectionState,
     useParticipants,
@@ -83,6 +82,9 @@ import { cartonBoardKeyFromSeed, pickUniqueCartonSeed, simpleHash, isLoteriaPlay
 import { bingoBoardKeyFromSeed, pickUniqueBingoSeed, isBingoPlayerFinished } from '@/components/live/overlays/bingoBoardSeed';
 import { formatMoney } from '@/lib/utils/format';
 import { redirectToLivePreviewAfterEnd } from '@/lib/live/postEndRedirect';
+import { moderateLiveChatMessage } from '@/lib/live/liveChatMessageModerate';
+import { liveChatAvatarSrc, liveChatDisplayName } from '@/lib/live/liveChatProfileDisplay';
+import { extractProfileUserIdFromLiveKitIdentity } from '@/lib/live/livekitIdentity';
 import ServicioLiveRoom from './ServicioLiveRoom';
 import BlackjackLiveRoom from './BlackjackLiveRoom';
 import { useActiveProfile } from '@/hooks/useBusinessProfile';
@@ -150,6 +152,8 @@ function playRifaRouletteWin() {
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 interface ChatMessage {
     id: string; message: string; created_at: string; user_id?: string; business_profile_id?: string;
+    is_hidden?: boolean;
+    deleted_at?: string | null;
     profiles: { id: string; full_name: string | null; nickname: string | null; avatar_url: string | null; store_logo_url?: string | null; store_name?: string | null; is_business?: boolean } | null;
 }
 interface LiveSession {
@@ -334,16 +338,21 @@ function EmojiPicker({ onPick, onClose }: { onPick: (e: string) => void; onClose
 // ─── Botón de desbloqueo de audio (política autoplay del navegador) ───────────
 /** Solo montar dentro de LiveKitReadyGate (evita #310 y “No room provided”). */
 function AudioUnlockOverlay() {
-    const room = useRoomContext();
+    const room = useMaybeRoomContext();
+    const [needsUnlock, setNeedsUnlock] = useState(false);
 
-    const [needsUnlock, setNeedsUnlock] = useState(() => !room.canPlaybackAudio);
-
-    useEffect(() => {
+    useLayoutEffect(() => {
+        if (!room) {
+            setNeedsUnlock(false);
+            return;
+        }
         setNeedsUnlock(!room.canPlaybackAudio);
         const onStatus = () => setNeedsUnlock(!room.canPlaybackAudio);
         room.on(RoomEvent.AudioPlaybackStatusChanged, onStatus);
         return () => { room.off(RoomEvent.AudioPlaybackStatusChanged, onStatus); };
     }, [room]);
+
+    if (!room) return null;
 
     if (!needsUnlock) return null;
 
@@ -423,12 +432,71 @@ function liveMainVideoObjectFit(
     return 'cover';
 }
 
+/**
+ * Elige la cámara a mostrar: identidad exacta, luego mismo user_id de perfil que la identidad elegida,
+ * y en espectadores sin elección explícita prioriza la cámara del host (no cam2-) sobre otras remotas.
+ */
+function pickDisplayedCameraTrack(args: {
+    allCameraTracks: any[];
+    remoteCameraTracks: any[];
+    effectiveCamId: string | null;
+    hostProfileUserId: string | null | undefined;
+    isOwnStream: boolean;
+}): any | null {
+    const { allCameraTracks, remoteCameraTracks, effectiveCamId, hostProfileUserId, isOwnStream } = args;
+    const preferNonCam2 = !effectiveCamId || !String(effectiveCamId).startsWith('cam2-');
+
+    const tryList = (list: any[]): any | null => {
+        if (!list.length) return null;
+        if (effectiveCamId) {
+            const exact = list.find((t: any) => t.participant?.identity === effectiveCamId);
+            if (exact) return exact;
+            const anchor = extractProfileUserIdFromLiveKitIdentity(effectiveCamId);
+            if (anchor) {
+                const same = list.filter(
+                    (t: any) => extractProfileUserIdFromLiveKitIdentity(t.participant?.identity) === anchor,
+                );
+                if (same.length === 1) return same[0];
+                if (same.length > 1) {
+                    if (preferNonCam2) {
+                        const main = same.find((t: any) => !String(t.participant?.identity || '').startsWith('cam2-'));
+                        if (main) return main;
+                    }
+                    return same[0];
+                }
+            }
+            return null;
+        }
+        if (!isOwnStream && hostProfileUserId) {
+            const hostCams = list.filter(
+                (t: any) => extractProfileUserIdFromLiveKitIdentity(t.participant?.identity) === hostProfileUserId,
+            );
+            if (hostCams.length === 1) return hostCams[0];
+            if (hostCams.length > 1) {
+                const main = hostCams.find((t: any) => !String(t.participant?.identity || '').startsWith('cam2-'));
+                if (main) return main;
+                return hostCams[0];
+            }
+        }
+        return null;
+    };
+
+    const fromAll = tryList(allCameraTracks);
+    if (fromAll) return fromAll;
+    const fromRemote = tryList(remoteCameraTracks);
+    if (fromRemote) return fromRemote;
+    if (effectiveCamId) return remoteCameraTracks[0] ?? null;
+    if (!isOwnStream) return remoteCameraTracks[0] ?? null;
+    return null;
+}
+
 // ─── Video LiveKit (DENTRO del único LiveKitRoom) ─────────────────────────────
 function LiveVideo({
     hostAvatar, hostName, sessionTitle, isLive, className, sessionId, isConcert, isOwnStream,
     isCamOn, isMicOn, cameraOnly, broadcastMode, hlsUrl, videoFilter, wallpaperUrl, cameraDisplayMode: cameraDisplayModeProp,
     isMobile,
     activeCameraIdentity: activeCameraIdentityProp,
+    hostProfileUserId,
 }: {
     hostAvatar?: string | null; hostName: string; sessionTitle: string;
     isLive: boolean; className?: string; sessionId: string; isConcert?: boolean;
@@ -442,6 +510,8 @@ function LiveVideo({
     isMobile?: boolean;
     /** Cámara que se emite al aire (host: estado local; espectador: HostState / hg:state). Fuente inmediata sin depender solo de Supabase realtime. */
     activeCameraIdentity?: string | null;
+    /** Perfil del host (live_sessions.host_id): alinea identidad LiveKit `uuid-sala` con selección/DB en UUID plano. */
+    hostProfileUserId?: string | null;
 }) {
     // Siempre el mismo número de hooks (#310): nunca try/catch alrededor de hooks de LiveKit.
     const room = useMaybeRoomContext();
@@ -525,35 +595,41 @@ function LiveVideo({
         setActiveCamIdentity(activeCameraIdentityProp ?? null);
     }, [activeCameraIdentityProp]);
 
-    // Pick the track: 
-    // 1. local override
-    // 2. broadcaster-synced selection (remote)
-    // 3. first remote
-    // 4. if host, their own local track
+    // Pick the track:
+    // 1. Explicit selection (local OR remote) — includes "Mi computadora" (local track)
+    // 2. First remote camera (auto, no explicit selection)
+    // KEY FIX: filteredVideoTracks includes ALL tracks, so searching it finds local tracks too
     const effectiveCamId = overrideCamIdentity || activeCamIdentity;
     /** Si el host eligió «Cámara en vivo», solo esa señal (sin PiP ni cámaras QR extra). */
     const explicitLiveCamPick = Boolean(effectiveCamId);
 
-    // Separate screen share tracks from camera tracks
+    // Separate screen share tracks from camera tracks (remote only)
     const screenShareTracks = remoteTracks.filter(t => t.source === Track.Source.ScreenShare);
     const cameraTracks = remoteTracks.filter(t => t.source !== Track.Source.ScreenShare);
+    // All camera tracks (local + remote) for explicit selection lookup
+    const allCameraTracks = filteredVideoTracks.filter(
+        (t: any) => t.source === Track.Source.Camera
+    );
 
     // Pick screen share if available (highest priority for main view)
     const screenShareTrack = screenShareTracks[0] || null;
 
-    let remoteTrack = effectiveCamId
-        ? (cameraTracks.find(t => t.participant.identity === effectiveCamId)
-            // Also search ALL video tracks (including unfiltered) for the selected camera
-            || filteredVideoTracks.find(t => t.participant.identity === effectiveCamId && t.source === Track.Source.Camera)
-            || cameraTracks[0] || null)
-        : (cameraTracks[0] || null);
+    let remoteTrack = pickDisplayedCameraTrack({
+        allCameraTracks,
+        remoteCameraTracks: cameraTracks,
+        effectiveCamId,
+        hostProfileUserId,
+        isOwnStream: !!isOwnStream,
+    });
 
-    // Si soy el host y no hay track remoto, siempre cae a mi cámara local
-    // (incluso si effectiveCamId apunta a un celular desconectado)
+    // Si soy el host y NO hay selección explícita y no hay track remoto,
+    // cae a mi cámara local automáticamente (comportamiento por defecto).
+    // IMPORTANTE: si hay selección explícita (explicitLiveCamPick), NO hacemos
+    // el fallback automático — el allCameraTracks.find ya debió encontrar el track local.
     // EXCEPTO si estamos en modo OBS.
-    if (!remoteTrack && isOwnStream && !isOBS) {
+    if (!remoteTrack && isOwnStream && !isOBS && !explicitLiveCamPick) {
         // Opción A: Desde el hook useTracks
-        remoteTrack = filteredVideoTracks.find(t => t.participant.isLocal) || null;
+        remoteTrack = filteredVideoTracks.find((t: any) => t.participant.isLocal) || null;
 
         // Opción B: Si useTracks falla, intentar vía publications del localParticipant
         if (!remoteTrack && localParticipant) {
@@ -563,7 +639,7 @@ function LiveVideo({
                     participant: localParticipant,
                     publication: pub,
                     source: Track.Source.Camera
-                }
+                };
             }
         }
     }
@@ -664,10 +740,20 @@ function LiveVideo({
     }, [remoteTrack, connectionState]);
 
     useEffect(() => {
-        if (remoteTrack) { setSecs(0); return; }
-        const t = setInterval(() => setSecs(s => s + 1), 1000);
+        if (remoteTrack) {
+            setSecs(0);
+            return;
+        }
+        if (
+            connectionState === ConnectionState.Connecting ||
+            connectionState === ConnectionState.Reconnecting
+        ) {
+            setSecs(0);
+            return;
+        }
+        const t = setInterval(() => setSecs((s) => s + 1), 1000);
         return () => clearInterval(t);
-    }, [!!remoteTrack]);
+    }, [!!remoteTrack, connectionState]);
 
     // Cámaras QR (cam2-*) solo en modo «sin elección explícita»; si ya hay activeCameraIdentity, una sola fuente al aire
     const qrCamTracks = explicitLiveCamPick
@@ -897,7 +983,7 @@ function LiveVideo({
                         }
                         <h2 className="text-white font-bold text-base">{hostName}</h2>
                         <p className="text-gray-400 text-sm mt-1">{sessionTitle}</p>
-                        {isLive && (secs < 45
+                        {isLive && (secs < 75
                             ? <p className="text-gray-500 text-[10px] mt-3 animate-pulse">
                                 {isOBS ? 'Esperando señal de OBS...' : 
                                  broadcastMode === 'browser-hls' ? '🎥 Procesando señal de cine (Alta Fidelidad)...' : 
@@ -4133,6 +4219,8 @@ function LiveViewerPage() {
     const [livekitToken, setLivekitToken] = useState<string | null>(null);
     const [lastHandRaiseIdentity, setLastHandRaiseIdentity] = useState<string | null>(null);
     const [showHandRaiseToast, setShowHandRaiseToast] = useState(false);
+    /** Ref para el listener de voice_requests (evita cierre obsoleto y permite llamar desde efectos declarados antes). */
+    const handRaiseToastRef = useRef<(userId: string) => void>(() => {});
     const [loteriaJoinToastName, setLoteriaJoinToastName] = useState<string | null>(null);
     const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const loteriaJoinToastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -5412,25 +5500,30 @@ function LiveViewerPage() {
                 filter: `session_id=eq.${sessionId}` 
             }, (payload) => {
                 const updated = payload.new as any;
+                if (!updated?.user_id || updated.session_id !== sessionId) return;
                 if (updated.status === 'requested') {
-                    // Fetch profile and add to list if not already there
                     supabaseLive.from('profiles').select('nickname, full_name, avatar_url').eq('id', updated.user_id).maybeSingle()
                         .then(({ data: p }) => {
-                            setVoiceRequests(prev => {
-                                if (prev.some(r => r.user_id === updated.user_id)) return prev;
+                            let added = false;
+                            setVoiceRequests((prev) => {
+                                if (prev.some((r) => r.user_id === updated.user_id)) return prev;
+                                added = true;
                                 return [...prev, { user_id: updated.user_id, profiles: p }];
                             });
-                            // Trigger toast
-                            handleHandRaiseToast(updated.user_id);
+                            if (added) handRaiseToastRef.current(updated.user_id);
                         });
-                } else {
-                    // Remove from list if status changed (approved, rejected, etc)
-                    setVoiceRequests(prev => prev.filter(r => r.user_id !== updated.user_id));
+                } else if (updated.status != null && updated.status !== 'requested') {
+                    setVoiceRequests((prev) => prev.filter((r) => r.user_id !== updated.user_id));
                 }
             })
             .subscribe();
 
-        return () => { supabaseLive.removeChannel(channel); };
+        const poll = setInterval(() => { void loadRequests(); }, 10000);
+
+        return () => {
+            clearInterval(poll);
+            supabaseLive.removeChannel(channel);
+        };
     }, [isOwnStream, sessionId]);
 
     const handleVoiceRequest = async () => {
@@ -5631,22 +5724,41 @@ function LiveViewerPage() {
 
         const loadQAPolls = async () => {
             try {
-                const { data: qData } = await supabaseLive.from('live_qa_items').select('*').eq('session_id', sessionId).order('created_at', { ascending: true });
-                if (qData) {
-                    // Map DB names to UI names (using profiles)
-                    const enriched = await Promise.all(qData.map(async (q: any) => {
-                        const { data: p } = await supabaseLive.from('profiles').select('nickname, avatar_url').eq('id', q.user_id).maybeSingle();
-                        return {
-                            id: q.id,
-                            userName: p?.nickname || 'Usuario',
-                            avatar: p?.avatar_url,
-                            text: q.question,
-                            upvotes: q.upvotes || 0,
-                            isAnswered: q.is_answered || false,
-                            isPinned: q.is_pinned || false
-                        };
-                    }));
+                // Misma fuente que MasterclassToolbar: API con service role incluye `answer` para todos los roles.
+                const qaRes = await fetch(`/api/live/qa?session_id=${encodeURIComponent(sessionId)}`);
+                const qaJson = await qaRes.json().catch(() => ({}));
+                if (qaRes.ok) {
+                    const qData = Array.isArray((qaJson as { items?: unknown }).items)
+                        ? (qaJson as { items: any[] }).items
+                        : [];
+                    const ordered = [...qData].sort(
+                        (a, b) =>
+                            new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime(),
+                    );
+                    const enriched = await Promise.all(
+                        ordered.map(async (q: any) => {
+                            const { data: p } = await supabaseLive
+                                .from('profiles')
+                                .select('nickname, avatar_url')
+                                .eq('id', q.user_id)
+                                .maybeSingle();
+                            const answer =
+                                typeof q.answer === 'string' && q.answer.trim() ? q.answer.trim() : null;
+                            return {
+                                id: q.id,
+                                userName: p?.nickname || q.user_name || 'Usuario',
+                                avatar: p?.avatar_url,
+                                text: q.question,
+                                upvotes: q.upvotes || 0,
+                                isAnswered: !!q.is_answered,
+                                isPinned: !!q.is_pinned,
+                                answer,
+                            };
+                        }),
+                    );
                     setQaItems(enriched);
+                } else {
+                    console.error('[QA/Polls] QA API error', (qaJson as { error?: string }).error);
                 }
 
                 const { data: pData } = await supabaseLive.from('live_polls').select('*').eq('session_id', sessionId).order('created_at', { ascending: true });
@@ -5694,7 +5806,10 @@ function LiveViewerPage() {
     // ── Chat — Supabase Realtime + initial fetch ──────────────────────────────
     const loadMessages = useCallback(async () => {
         try {
-            const res = await fetch(`/api/live/chat?session_id=${sessionId}`);
+            const token = await getAuthToken();
+            const headers: Record<string, string> = {};
+            if (token) headers.Authorization = `Bearer ${token}`;
+            const res = await fetch(`/api/live/chat?session_id=${sessionId}`, { headers });
             const data = await res.json();
             if (data.messages) setMessages((data.messages as ChatMessage[]).filter((m) => !isPodcastShoutoutMarker(m.message)));
         } catch { }
@@ -5744,6 +5859,8 @@ function LiveViewerPage() {
                         created_at: msg.created_at,
                         user_id: msg.user_id,
                         business_profile_id: msg.business_profile_id,
+                        is_hidden: !!msg.is_hidden,
+                        deleted_at: msg.deleted_at ?? null,
                         profiles: profile || null,
                     };
                     setMessages(prev => {
@@ -5754,6 +5871,11 @@ function LiveViewerPage() {
                         return [...filtered, newMsg];
                     });
                 }
+            )
+            .on(
+                'postgres_changes',
+                { event: 'UPDATE', schema: 'public', table: 'live_chat_messages', filter: `session_id=eq.${sessionId}` },
+                () => { void loadMessages(); },
             )
             .subscribe();
         return () => { supabaseLive.removeChannel(channel); };
@@ -5813,6 +5935,21 @@ function LiveViewerPage() {
 
     // ── Moderar usuario ─────────────────────────────────────────────────────
     const moderateUser = (userId: string, action: 'mute' | 'ban' | 'kick') => moderateUserAPI(sessionId, userId, action);
+
+    const moderateChatMessage = useCallback(
+        async (messageId: string, action: 'hide' | 'show' | 'delete') => {
+            if (action === 'delete' && !confirm('¿Eliminar este mensaje para todos?')) return;
+            const token = await getAuthToken();
+            if (!token) {
+                alert('Inicia sesión para moderar');
+                return;
+            }
+            const r = await moderateLiveChatMessage(sessionId, messageId, action, token);
+            if (!r.ok) alert(r.error || 'No se pudo completar');
+            void loadMessages();
+        },
+        [sessionId, loadMessages],
+    );
  
     // Mano alzada unificada: siempre envía señal al host vía API (live_access) para que el administrador vea y pueda ceder la palabra. Si el espectador está en LiveKit, también actualiza metadata.
     const handleHandRaiseToggle = useCallback(async (localParticipant?: any) => {
@@ -5860,7 +5997,9 @@ function LiveViewerPage() {
  
     const handlePromoteParticipant = async (identity: string, canPublish: boolean) => {
         if (!isOwnStream) return;
-        const rawId = identity.startsWith('viewer-') ? identity.slice(7) : identity;
+        const rawId =
+            extractProfileUserIdFromLiveKitIdentity(identity) ||
+            (identity.startsWith('viewer-') ? identity.slice(7) : identity);
         const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId);
         if (isUuid) {
             try {
@@ -5913,6 +6052,8 @@ function LiveViewerPage() {
         setShowMeetingTools(true);
         setActiveToolTab('participants');
     }, [isOwnStream]);
+
+    handRaiseToastRef.current = handleHandRaiseToast;
 
     const handleApproveVoice = async (userId: string) => {
         if (!isOwnStream) return;
@@ -6190,29 +6331,47 @@ function LiveViewerPage() {
 
     const renderMessages = () => messages.map(msg => {
         const sender = msg.profiles;
-        const senderName = sender?.nickname || sender?.full_name || 'Anónimo';
-        const isHost = sender?.id === session?.host_id || msg.user_id === session?.host_id;
-        const showModTools = canModerate && msg.user_id && msg.user_id !== currentUserId;
+        const senderName = liveChatDisplayName(sender);
+        const avatarUrl = liveChatAvatarSrc(sender);
+        const isHostMsg = sender?.id === session?.host_id || msg.user_id === session?.host_id;
+        const showModTools =
+            canModerate &&
+            msg.user_id &&
+            msg.user_id !== currentUserId &&
+            (!session?.host_id || msg.user_id !== session.host_id);
+        const showMsgMod = canModerate && !msg.id.startsWith('temp-');
         return (
             <div
                 key={msg.id}
-                className={`group flex items-start gap-2 ${msg.id.startsWith('temp-') ? 'opacity-60' : ''}`}
+                className={`group flex items-start gap-2 ${msg.id.startsWith('temp-') ? 'opacity-60' : ''} ${msg.is_hidden ? 'rounded-lg border border-amber-500/30 bg-amber-500/5 pl-1.5 pr-1 py-0.5' : ''}`}
             >
-                {(sender?.store_logo_url || sender?.avatar_url)
-                    ? <img src={sender.store_logo_url || sender.avatar_url || ''} alt="" className="w-6 h-6 rounded-full object-cover flex-shrink-0 mt-0.5" />
-                    : <div className={`w-6 h-6 rounded-full flex items-center justify-center text-[9px] font-bold flex-shrink-0 mt-0.5 ${isHost ? 'bg-red-500 text-white' : 'bg-gray-700 text-gray-300'}`}>{senderName.charAt(0).toUpperCase()}</div>
-                }
+                {avatarUrl ? (
+                    <img src={avatarUrl} alt="" className="mt-0.5 h-6 w-6 flex-shrink-0 rounded-full object-cover ring-1 ring-white/10" />
+                ) : (
+                    <div
+                        className={`mt-0.5 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full text-[9px] font-bold ${
+                            isHostMsg ? 'bg-red-500 text-white' : 'bg-gray-700 text-gray-300'
+                        }`}
+                    >
+                        {senderName.charAt(0).toUpperCase()}
+                    </div>
+                )}
                 <div className="flex-1 min-w-0">
-                    <span className={`text-[10px] font-semibold ${isHost ? 'text-red-400' : sender?.is_business ? 'text-blue-400' : 'text-gray-400'}`}>
+                    <span className={`text-[10px] font-semibold ${isHostMsg ? 'text-red-400' : sender?.is_business ? 'text-blue-400' : 'text-gray-400'}`}>
                         {senderName}
                         {sender?.is_business && (
                             <span className="ml-1 rounded bg-blue-500/20 px-1 text-[8px] text-blue-300 border border-blue-500/20">
                                 Negocio
                             </span>
                         )}
-                        {isHost && (
+                        {isHostMsg && (
                             <span className="ml-1 rounded bg-red-500/20 px-1 text-[8px] text-red-300">
                                 Vendedor
+                            </span>
+                        )}
+                        {msg.is_hidden && (
+                            <span className="ml-1 rounded bg-amber-500/20 px-1 text-[8px] text-amber-200 border border-amber-500/25">
+                                Oculto para espectadores
                             </span>
                         )}
                     </span>
@@ -6220,20 +6379,55 @@ function LiveViewerPage() {
                         {msg.message || (msg as { content?: string }).content || ''}
                     </p>
                 </div>
-                {showModTools && (
-                    <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
-                        <button onClick={() => moderateUser(msg.user_id!, 'mute')} title="Silenciar"
-                            className="p-1 rounded text-gray-500 transition-colors hover:bg-yellow-400/10 hover:text-yellow-400">
-                            <VolumeX className="w-3.5 h-3.5" />
-                        </button>
-                        <button onClick={() => moderateUser(msg.user_id!, 'kick')} title="Expulsar"
-                            className="p-1 rounded text-gray-500 transition-colors hover:bg-orange-400/10 hover:text-orange-400">
-                            <UserX className="w-3.5 h-3.5" />
-                        </button>
-                        <button onClick={() => moderateUser(msg.user_id!, 'ban')} title="Bloquear"
-                            className="p-1 rounded text-gray-500 transition-colors hover:bg-red-400/10 hover:text-red-400">
-                            <Ban className="w-3.5 h-3.5" />
-                        </button>
+                {(showMsgMod || showModTools) && (
+                    <div className="flex shrink-0 flex-col items-end gap-1 sm:opacity-90">
+                        {showMsgMod && (
+                            <div className="flex items-center gap-0.5">
+                                {!msg.is_hidden ? (
+                                    <button
+                                        type="button"
+                                        onClick={() => void moderateChatMessage(msg.id, 'hide')}
+                                        title="Ocultar a espectadores"
+                                        className="p-1 rounded text-gray-500 transition-colors hover:bg-amber-400/10 hover:text-amber-300"
+                                    >
+                                        <EyeOff className="w-3.5 h-3.5" />
+                                    </button>
+                                ) : (
+                                    <button
+                                        type="button"
+                                        onClick={() => void moderateChatMessage(msg.id, 'show')}
+                                        title="Volver a mostrar a espectadores"
+                                        className="p-1 rounded text-gray-500 transition-colors hover:bg-emerald-400/10 hover:text-emerald-300"
+                                    >
+                                        <Eye className="w-3.5 h-3.5" />
+                                    </button>
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={() => void moderateChatMessage(msg.id, 'delete')}
+                                    title="Eliminar mensaje"
+                                    className="p-1 rounded text-gray-500 transition-colors hover:bg-red-400/10 hover:text-red-400"
+                                >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                            </div>
+                        )}
+                        {showModTools && (
+                            <div className="flex items-center gap-0.5">
+                                <button onClick={() => moderateUser(msg.user_id!, 'mute')} title="Silenciar"
+                                    className="p-1 rounded text-gray-500 transition-colors hover:bg-yellow-400/10 hover:text-yellow-400">
+                                    <VolumeX className="w-3.5 h-3.5" />
+                                </button>
+                                <button onClick={() => moderateUser(msg.user_id!, 'kick')} title="Expulsar"
+                                    className="p-1 rounded text-gray-500 transition-colors hover:bg-orange-400/10 hover:text-orange-400">
+                                    <UserX className="w-3.5 h-3.5" />
+                                </button>
+                                <button onClick={() => moderateUser(msg.user_id!, 'ban')} title="Bloquear"
+                                    className="p-1 rounded text-gray-500 transition-colors hover:bg-red-400/10 hover:text-red-400">
+                                    <Ban className="w-3.5 h-3.5" />
+                                </button>
+                            </div>
+                        )}
                     </div>
                 )}
             </div>
@@ -6394,6 +6588,7 @@ function LiveViewerPage() {
             cameraDisplayMode={effectiveCameraDisplayMode}
             isMobile={isMobile ?? undefined}
             activeCameraIdentity={isOwnStream ? activeCameraId : (remoteHostState.activeCameraIdentity ?? null)}
+            hostProfileUserId={session?.host_id ?? null}
         />
     );
 
@@ -6590,9 +6785,10 @@ function LiveViewerPage() {
                     {/* Video Area — min-h-0 para que flex asigne altura correcta en iOS/Android y el video se redimensione igual que en desktop */}
                     <div className={`flex-1 min-h-0 min-w-0 relative overflow-hidden flex flex-col ${isMeetingType ? (isRadioStudioType ? 'mx-4 mt-4 mb-4 rounded-3xl shadow-xl bg-white border border-gray-200' : 'mx-4 mb-14 mt-4 rounded-3xl shadow-xl bg-white border border-gray-200') : 'bg-neutral-200'}`}>
                         <div className="flex-1 min-h-0 min-w-0 relative w-full">
-                        {isMeetingType && livekitToken && !useCDN && !useDirectHLS ? (
+                        {/* Mismo criterio que desktop: con CDN/HLS el espectador sigue en LiveKit y necesita MeetingVideoLayout (YouTube + anotaciones sincronizadas). */}
+                        {isMeetingType && livekitToken ? (
                             <MeetingVideoLayout
-                                isHLSActive={false}
+                                isHLSActive={useCDN || useDirectHLS}
                                 isScreenSharing={!!screenShareMode}
                                 isWhiteboardOn={effectiveWhiteboard}
                                 isSlideModeOn={effectiveSlideMode}
@@ -7621,7 +7817,7 @@ function LiveViewerPage() {
                                 ? (showMeetingTools ? 'w-[320px]' : 'w-0')
                                 // E-commerce / other types
                                 : 'w-[400px]'
-                        } relative z-[100] flex h-full min-h-0 flex-col border-l border-white/5 bg-[#1a1b1e] transition-all duration-300`}>
+                        } relative z-[90] flex h-full min-h-0 flex-col border-l border-white/5 bg-[#1a1b1e] transition-all duration-300`}>
                         {/* ── Sidebar especializada por tipo de evento ─── */}
                         {session?.event_type === 'masterclass' ? (
                             <div className="flex flex-col h-full min-h-0">
@@ -7629,6 +7825,7 @@ function LiveViewerPage() {
                             <MasterclassToolbar
                                 sessionId={sessionId}
                                 isHost={isOwnStream}
+                                hostUserId={session?.host_id ?? null}
                                 onSlideChange={(_slideIndex, showSlides) => setSlideModeOn(showSlides)}
                                 onSlideImageChange={setCurrentSlideImageUrl}
                                 onYouTubeVideoChange={setYoutubeVideoId}
@@ -8619,13 +8816,25 @@ function LiveViewerPage() {
 
     if (session?.event_type === 'servicio') {
         const isOwnStream = currentUserId === session.host_id;
+        // Aguardar token real antes de montar LiveKitRoom (evita "No room provided")
+        if (!livekitToken) {
+            return (
+                <div className="absolute inset-0 flex flex-col items-center justify-center bg-black gap-4">
+                    <GoPocketLiveBrand variant="splash" />
+                    <div className="flex items-center gap-2 text-white/75">
+                        <span className="h-2 w-2 rounded-full bg-red-500 animate-pulse" />
+                        <p className="text-sm font-bold">Conectando al servicio...</p>
+                    </div>
+                </div>
+            );
+        }
         return (
             <ServicioLiveRoom
                 session={session}
                 isOwnStream={isOwnStream}
                 currentUserId={currentUserId}
                 currentUserName={currentUserName}
-                livekitToken={livekitToken || ''}
+                livekitToken={livekitToken}
                 livekitUrl={livekitUrl}
                 elapsedSecs={elapsedSecs}
                 endLive={() => {
@@ -8647,13 +8856,25 @@ function LiveViewerPage() {
 
     if (session?.event_type === 'despacho') {
         const isOwnStream = currentUserId === session.host_id;
+        // Aguardar token real antes de montar LiveKitRoom (evita "No room provided")
+        if (!livekitToken) {
+            return (
+                <div className="absolute inset-0 flex flex-col items-center justify-center bg-black gap-4">
+                    <GoPocketLiveBrand variant="splash" />
+                    <div className="flex items-center gap-2 text-white/75">
+                        <span className="h-2 w-2 rounded-full bg-red-500 animate-pulse" />
+                        <p className="text-sm font-bold">Conectando al despacho...</p>
+                    </div>
+                </div>
+            );
+        }
         return (
             <BlackjackLiveRoom
                 session={session}
                 isOwnStream={isOwnStream}
                 currentUserId={currentUserId}
                 currentUserName={currentUserName}
-                livekitToken={livekitToken || ''}
+                livekitToken={livekitToken}
                 livekitUrl={livekitUrl}
                 elapsedSecs={elapsedSecs}
                 endLive={() => {
@@ -8677,10 +8898,12 @@ function LiveViewerPage() {
     // Android fix: en viewers de OBS/HLS no debemos bloquear toda la UI esperando token,
     // porque el stream de video puede reproducirse por HLS aunque LiveKit tarde/falle.
     // Rifa (lotería/bingo): siempre hace falta LiveKit para publishData (solicitud de mesa) aunque el vídeo vaya por HLS.
+    // MOBILE FIX: movil siempre espera token - evita crash 'No room provided' sin LiveKitRoom
     const canRenderWithoutToken =
         !isOwnStream &&
         !!session &&
         session.event_type !== 'rifa' &&
+        !isMobile &&
         (
             session.broadcast_mode === 'obs' ||
             !!hlsUrl ||
@@ -8695,15 +8918,36 @@ function LiveViewerPage() {
                 <FloatingEmojiCanvas sessionId={sessionId} />
                 <LiveGiftOverlay sessionId={sessionId} />
                 <DonationEncouragementOverlay visible={!isOwnStream && !!session?.event_type && !['podcast','beneficencia','concierto','masterclass','curso','streamer','rifa'].includes(session?.event_type ?? '')} hostName={hostName} />
-                <div className="absolute inset-0 flex flex-col items-center justify-center bg-black gap-4">
-                    <div className="flex items-center gap-2">
-                        <GoPocketLiveBrand variant="splash" />
-                    </div>
-                    <div className="flex items-center gap-2 text-white/75">
-                        <span className="h-2 w-2 rounded-full bg-red-500 animate-pulse" />
-                        <p className="text-sm font-bold">Cargando...</p>
+                <div className="absolute inset-0 flex flex-col items-center justify-center overflow-hidden">
+                    {/* Fondo con miniatura desenfocada */}
+                    {(session?.poster_url || sessionId) && (
+                        <div className="absolute inset-0 z-0">
+                            <img 
+                                src={session?.poster_url || `https://livekit.gopocket.com.mx/thumbs/${sessionId}.jpg`}
+                                alt=""
+                                className="w-full h-full object-cover scale-110 blur-xl opacity-40"
+                            />
+                            <div className="absolute inset-0 bg-gradient-to-br from-black/80 via-black/40 to-black/80" />
+                        </div>
+                    )}
+                    
+                    <div className="relative z-10 flex flex-col items-center gap-6 animate-in fade-in zoom-in duration-700">
+                        <GoPocketLiveBrand variant="splash" className="scale-125 drop-shadow-2xl" />
+                        
+                        <div className="flex flex-col items-center gap-3">
+                            <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-white/5 border border-white/10 backdrop-blur-md">
+                                <span className="relative flex h-2 w-2">
+                                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-75"></span>
+                                    <span className="relative inline-flex rounded-full h-2 w-2 bg-red-600"></span>
+                                </span>
+                                <p className="text-[10px] font-black uppercase tracking-[0.2em] text-white/60">
+                                    Cargando transmisión
+                                </p>
+                            </div>
+                        </div>
                     </div>
                 </div>
+
                 {ticketError && (
                     <PPVTicketOverlay
                         price={ticketError.price}
@@ -9005,9 +9249,9 @@ function WebRTCCameraView({ hostId, isLive, wallpaperUrl, videoFilter }: { hostI
 /** Host o invitado con permiso de publicar: tras conectar/reconectar aplica mic/cámara (evita quedar sin audio si falló el primer publish). */
 /** Solo montar dentro de LiveKitReadyGate. */
 function HostMediaReconnectSync({ active, isMicOn, isCamOn }: { active: boolean; isMicOn: boolean; isCamOn: boolean }) {
-    const room = useRoomContext();
+    const room = useMaybeRoomContext();
     useEffect(() => {
-        if (!active || !room?.localParticipant) return;
+        if (!room || !active || !room.localParticipant) return;
         const lp = room.localParticipant;
         const sync = () => {
             lp.setMicrophoneEnabled(!!isMicOn).catch((e: unknown) => console.warn('[HostMedia] mic:', e));

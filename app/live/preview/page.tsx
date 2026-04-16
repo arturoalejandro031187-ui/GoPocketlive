@@ -7,7 +7,8 @@ import { supabase, supabaseLiveBrowser } from '@/lib/supabase/client';
 import {
     Radio, ArrowLeft, Camera, CameraOff, Mic, MicOff, Monitor, Settings,
     RefreshCw, ChevronDown, Wifi, Play, Square, FlipHorizontal2, Eye,
-    Sliders, Sparkles, Activity, Globe, Key, UserCheck, Shield, Presentation
+    Sliders, Sparkles, Activity, Globe, Key, UserCheck, Shield, Presentation,
+    ImagePlus, Loader2,
 } from 'lucide-react';
 import { AudioEqualizer } from '@/components/studio/AudioEqualizer';
 import { VideoFilters } from '@/components/studio/VideoFilters';
@@ -120,6 +121,25 @@ function StudioContent() {
     const [terminatingConflict, setTerminatingConflict] = useState(false);
     const [isInitializingOBS, setIsInitializingOBS] = useState(false);
 
+    /** Miniatura tipo YouTube (1280×720 recomendado); se guarda en la sesión mientras exista. */
+    const [thumbPendingFile, setThumbPendingFile] = useState<File | null>(null);
+    const [thumbLocalPreview, setThumbLocalPreview] = useState<string | null>(null);
+    const [thumbServerUrl, setThumbServerUrl] = useState<string | null>(null);
+    const [thumbUploading, setThumbUploading] = useState(false);
+    const [thumbError, setThumbError] = useState<string | null>(null);
+    const thumbPendingRef = useRef<File | null>(null);
+    const thumbInputRef = useRef<HTMLInputElement>(null);
+
+    useEffect(() => {
+        thumbPendingRef.current = thumbPendingFile;
+    }, [thumbPendingFile]);
+
+    useEffect(() => {
+        return () => {
+            if (thumbLocalPreview) URL.revokeObjectURL(thumbLocalPreview);
+        };
+    }, [thumbLocalPreview]);
+
     // ── UI State ─────────────────────────────────────────────────────────────
     const [activeTab, setActiveTab] = useState<'studio' | 'obs'>('studio');
     const [videoFilter, setVideoFilterState] = useState(() => {
@@ -156,8 +176,9 @@ function StudioContent() {
         return () => window.removeEventListener('resize', check);
     }, []);
 
-    // ── Load Profile & Auth ──────────────────────────────────────────────────
+    // ── Load Profile & Auth + hidratar sesión en vivo (UUID en URL / embed) ────
     useEffect(() => {
+        let cancelled = false;
         (async () => {
             const { data: { user } } = await supabase.auth.getUser();
             if (!user) { router.push('/login'); return; }
@@ -170,11 +191,169 @@ function StudioContent() {
             const { data: { session } } = await supabase.auth.getSession();
             if (session?.access_token) setAuthToken(session.access_token);
 
-            // Sync sessionId if provided in URL (from /dashboard/crear)
-            const sid = searchParams.get('session_id');
-            if (sid) setSessionId(sid);
+            const sid = searchParams.get('session_id')?.trim();
+            if (sid) {
+                if (!cancelled) setSessionId(sid);
+                return;
+            }
+
+            // Sin ?session_id=: si esta cuenta ya tiene un live `live` para este event_type,
+            // enlazar el UUID (vuelta al dashboard con transmisión en curso, OBS, pantalla completa).
+            const { data: activeRow } = await supabaseLiveBrowser
+                .from('live_sessions')
+                .select('id')
+                .eq('host_id', user.id)
+                .eq('status', 'live')
+                .eq('event_type', eventType)
+                .order('started_at', { ascending: false })
+                .limit(1)
+                .maybeSingle();
+
+            if (!cancelled && activeRow?.id) {
+                setSessionId(activeRow.id);
+                return;
+            }
+
+            if (session?.access_token) {
+                try {
+                    const res = await fetch('/api/events/mine', {
+                        headers: { authorization: `Bearer ${session.access_token}` },
+                    });
+                    if (!res.ok) return;
+                    const json = await res.json();
+                    const events = Array.isArray(json.events) ? json.events : [];
+                    const hit = events.find(
+                        (e: { status?: string; event_type?: string; id?: string }) =>
+                            e?.status === 'live' && e?.event_type === eventType && e?.id
+                    );
+                    if (!cancelled && hit?.id) setSessionId(String(hit.id));
+                } catch {
+                    /* noop */
+                }
+            }
         })();
-    }, [searchParams]);
+        return () => { cancelled = true; };
+    }, [searchParams, router, eventType]);
+
+    /** Tras crear/activar sesión, reflejar `session_id` en la URL (compartir, OBS, enlace pantalla completa). */
+    useEffect(() => {
+        if (!sessionId) return;
+        const cur = searchParams.get('session_id');
+        if (cur === sessionId) return;
+        const next = new URLSearchParams(searchParams.toString());
+        next.set('session_id', sessionId);
+        router.replace(`/live/preview?${next.toString()}`, { scroll: false });
+    }, [sessionId, searchParams, router]);
+
+    /** Dashboard embebido: avisar al padre el id de sesión para el enlace «Pantalla completa» con identificador. */
+    useEffect(() => {
+        if (!sessionId || !isEmbedded || typeof window === 'undefined') return;
+        try {
+            window.parent?.postMessage(
+                { type: 'gopocket-studio-session', sessionId },
+                window.location.origin
+            );
+        } catch {
+            /* noop */
+        }
+    }, [sessionId, isEmbedded]);
+
+    /** Miniatura persistida en `live_sessions.thumbnail_url` (si existe la columna / RLS permite lectura). */
+    useEffect(() => {
+        if (!sessionId) {
+            setThumbServerUrl(null);
+            return;
+        }
+        let cancelled = false;
+        (async () => {
+            try {
+                const { data } = await supabaseLiveBrowser
+                    .from('live_sessions')
+                    .select('thumbnail_url')
+                    .eq('id', sessionId)
+                    .maybeSingle();
+                const row = data as { thumbnail_url?: string | null } | null;
+                const u = typeof row?.thumbnail_url === 'string' ? row.thumbnail_url.trim() : '';
+                if (!cancelled && u) setThumbServerUrl(u);
+            } catch {
+                /* noop */
+            }
+        })();
+        return () => { cancelled = true; };
+    }, [sessionId]);
+
+    const flushLiveThumbnail = useCallback(async (sid: string, bearer: string, file: File | null) => {
+        if (!file || !sid || !bearer) return;
+        setThumbUploading(true);
+        setThumbError(null);
+        try {
+            const fd = new FormData();
+            fd.append('file', file);
+            fd.append('sessionId', sid);
+            const r = await fetch('/api/live/session-thumbnail', {
+                method: 'POST',
+                headers: { authorization: `Bearer ${bearer}` },
+                body: fd,
+            });
+            const j = await r.json().catch(() => ({}));
+            if (!r.ok) {
+                throw new Error(typeof j.error === 'string' ? j.error : 'No se pudo subir la miniatura');
+            }
+            if (typeof j.url === 'string' && j.url) {
+                setThumbServerUrl(j.url);
+                setThumbPendingFile(null);
+                thumbPendingRef.current = null;
+                setThumbLocalPreview((prev) => {
+                    if (prev) URL.revokeObjectURL(prev);
+                    return null;
+                });
+            }
+        } catch (e: unknown) {
+            setThumbError(e instanceof Error ? e.message : 'Error al subir');
+        } finally {
+            setThumbUploading(false);
+        }
+    }, []);
+
+    const onPickLiveThumbnail = useCallback(
+        async (e: React.ChangeEvent<HTMLInputElement>) => {
+            const input = e.target;
+            const f = input.files?.[0];
+            input.value = '';
+            if (!f) return;
+            if (!f.type.startsWith('image/')) {
+                setThumbError('Selecciona una imagen (JPG, PNG, WebP…)');
+                return;
+            }
+            if (f.size > 8 * 1024 * 1024) {
+                setThumbError('Máximo 8 MB');
+                return;
+            }
+            setThumbError(null);
+            setThumbPendingFile(f);
+            thumbPendingRef.current = f;
+            setThumbLocalPreview((prev) => {
+                if (prev) URL.revokeObjectURL(prev);
+                return URL.createObjectURL(f);
+            });
+            const { data: { session: authSession } } = await supabase.auth.getSession();
+            const bearer = authSession?.access_token;
+            if (sessionId && bearer) {
+                await flushLiveThumbnail(sessionId, bearer, f);
+            }
+        },
+        [sessionId, flushLiveThumbnail]
+    );
+
+    const clearLocalThumbnailPick = useCallback(() => {
+        setThumbPendingFile(null);
+        thumbPendingRef.current = null;
+        setThumbLocalPreview((prev) => {
+            if (prev) URL.revokeObjectURL(prev);
+            return null;
+        });
+        setThumbError(null);
+    }, []);
 
     // ── Enumerate Devices ────────────────────────────────────────────────────
     useEffect(() => {
@@ -304,6 +483,10 @@ function StudioContent() {
                             .maybeSingle();
                         if (row?.access_code) setRevealedAccessCode(String(row.access_code));
                     }
+                    const pendingObs = thumbPendingRef.current;
+                    if (pendingObs && token) {
+                        await flushLiveThumbnail(data.existing_id, token, pendingObs);
+                    }
                     return;
                 }
                 throw new Error(data.error || 'Error creando sesión');
@@ -311,6 +494,10 @@ function StudioContent() {
             setSessionId(data.session.id);
             if (data.session?.access_code) setRevealedAccessCode(String(data.session.access_code));
             else if (selectedAccessType !== 'code') setRevealedAccessCode(null);
+            const pendingNewObs = thumbPendingRef.current;
+            if (pendingNewObs && token) {
+                await flushLiveThumbnail(data.session.id, token, pendingNewObs);
+            }
         } catch (e: any) {
             alert(e.message || 'Error al inicializar OBS');
         } finally {
@@ -399,6 +586,11 @@ function StudioContent() {
             }
 
             setSessionId(liveSessionId);
+
+            const pendingGo = thumbPendingRef.current;
+            if (pendingGo) {
+                await flushLiveThumbnail(liveSessionId, token, pendingGo);
+            }
 
             // Get LiveKit token (prewarm antes de entrar a la sala)
             const tokenRes = await fetch(`/api/token?room=${liveSessionId}&host=true`, {
@@ -538,6 +730,57 @@ function StudioContent() {
             </div>
     ) : null;
 
+    const thumbDisplaySrc = thumbServerUrl || thumbLocalPreview;
+
+    const liveThumbnailSection = (compact: boolean) => (
+        <div className={compact ? 'rounded-xl border border-gray-200 bg-white p-3 space-y-2 shadow-sm' : 'border-t border-gray-200 pt-4 mt-2 space-y-2'}>
+            <h3 className={`font-bold text-gray-500 uppercase flex items-center gap-1.5 ${compact ? 'text-[10px]' : 'text-xs'}`}>
+                <ImagePlus className={compact ? 'w-3 h-3' : 'w-3.5 h-3.5'} aria-hidden />
+                Miniatura del live
+            </h3>
+            <p className={`text-gray-500 leading-snug ${compact ? 'text-[8px]' : 'text-[9px]'}`}>
+                Recomendado <strong>1280 × 720 px</strong> (16:9, estilo YouTube). JPG o PNG, máx. 8 MB. Queda guardada en esta sesión.
+            </p>
+            <div
+                className={`relative w-full overflow-hidden rounded-xl border-2 border-dashed border-gray-300 bg-gray-50 ${
+                    compact ? 'max-h-[104px]' : 'aspect-video max-h-[168px]'
+                }`}
+            >
+                {thumbDisplaySrc ? (
+                    <img src={thumbDisplaySrc} alt="" className="h-full w-full min-h-[80px] object-cover" />
+                ) : (
+                    <div className="flex min-h-[80px] flex-col items-center justify-center gap-1 p-3 text-center text-gray-400">
+                        <ImagePlus className="w-7 h-7 opacity-40" aria-hidden />
+                        <span className={compact ? 'text-[9px] font-semibold' : 'text-[10px] font-semibold'}>Toca para elegir imagen</span>
+                    </div>
+                )}
+                <input
+                    ref={thumbInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    className="absolute inset-0 cursor-pointer opacity-0"
+                    onChange={onPickLiveThumbnail}
+                    disabled={thumbUploading}
+                    aria-label="Elegir miniatura del live"
+                />
+                {thumbUploading ? (
+                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-white/75 backdrop-blur-[2px]">
+                        <Loader2 className="h-8 w-8 animate-spin text-pink-600" aria-hidden />
+                    </div>
+                ) : null}
+            </div>
+            {thumbError ? <p className="text-[9px] font-semibold text-red-600">{thumbError}</p> : null}
+            {!sessionId && thumbPendingFile ? (
+                <p className="text-[9px] font-medium text-amber-800">Se subirá al pulsar INICIAR LIVE o al configurar OBS.</p>
+            ) : null}
+            {(thumbPendingFile || thumbLocalPreview) && !thumbUploading ? (
+                <button type="button" onClick={clearLocalThumbnailPick} className="text-[10px] font-bold text-gray-500 hover:text-gray-800 underline">
+                    Quitar imagen seleccionada
+                </button>
+            ) : null}
+        </div>
+    );
+
     // ═════════════════════════════════════════════════════════════════════════
     // MOBILE LAYOUT — Vertical TikTok-style
     // ═════════════════════════════════════════════════════════════════════════
@@ -596,6 +839,8 @@ function StudioContent() {
 
                     {/* EQ compact */}
                     {/* <AudioEqualizer stream={rawStream} onProcessedStream={setProcessedStream} compact /> */}
+
+                    {liveThumbnailSection(true)}
 
                     {/* Control buttons */}
                     <div className="flex items-center justify-center gap-6">
@@ -865,6 +1110,8 @@ function StudioContent() {
                                 </div>
                             )}
                         </div>
+
+                        {liveThumbnailSection(false)}
                     </div>
 
                     {/* Go Live Button */}

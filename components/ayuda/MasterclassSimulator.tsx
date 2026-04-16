@@ -1,44 +1,39 @@
 'use client';
 
 import React from 'react';
+import Link from 'next/link';
 import { 
     Mic, Video, Monitor, Presentation, Pencil, FileText, 
     MoreHorizontal, Share2, Users, MessageSquare, 
     Layers, BookOpen, Youtube, X, Radio, Clock, 
-    Circle, Plus, Info, Layout
+    Circle, Plus, Info, Layout, ArrowLeft
 } from 'lucide-react';
 
 export function MasterclassSimulator() {
   const [activeTab, setActiveTab] = React.useState('chat');
 
   return (
-    <div className="w-full bg-[#0f0f0f] rounded-[2.5rem] overflow-hidden border border-white/10 shadow-[0_50px_100px_-20px_rgba(0,0,0,0.4)] aspect-video sm:aspect-auto flex flex-col font-sans select-none">
-      {/* Top Bar */}
-      <div className="h-14 bg-[#141414] border-b border-white/5 flex items-center justify-between px-6 shrink-0">
-        <div className="flex items-center gap-4">
-          <div className="flex items-center gap-2 bg-white/5 px-3 py-1.5 rounded-lg border border-white/10 group cursor-help transition-all hover:bg-white/10">
-            <span className="text-[10px] text-white/40 uppercase font-black tracking-widest">ID Sesión</span>
-            <span className="text-[11px] text-white/80 font-mono font-bold tracking-tighter">821b6fd9...8663</span>
-            <div className="hidden group-hover:block absolute top-12 bg-gray-900 text-white text-[10px] p-2 rounded-md z-50 shadow-xl border border-white/10 w-48 leading-relaxed">
-                Identificador único de la sesión para soporte técnico y seguimiento.
-            </div>
-          </div>
+    <div className="fixed inset-0 bg-[#0f0f0f] flex flex-col font-sans select-none z-[9999]">
+      {/* Top Bar - Simplified & Clearer */}
+      <div className="h-14 bg-[#1a1a1a] border-b border-white/5 flex items-center justify-between px-6 shrink-0 shadow-lg">
+        <div className="flex items-center gap-6">
+          <Link href="/ayuda" className="flex items-center gap-2 text-white/40 hover:text-white transition-colors group">
+            <ArrowLeft className="w-4 h-4 group-hover:-translate-x-1 transition-transform" />
+            <span className="text-xs font-bold">Salir del Simulador</span>
+          </Link>
           
-          <div className="flex items-center gap-2 bg-emerald-500/10 px-3 py-1.5 rounded-lg border border-emerald-500/20">
-            <span className="text-[10px] text-emerald-400 uppercase font-black tracking-widest flex items-center gap-1.5">
-               <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-pulse" />
-               UHD • 4K
-            </span>
+          <div className="h-6 w-px bg-white/10" />
+
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] text-white/30 uppercase font-black tracking-[0.2em]">ID Sesión:</span>
+            <span className="text-[11px] text-white/70 font-mono font-bold">821b6fd9...8663</span>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2 bg-pink-500/10 px-4 py-1.5 rounded-lg border border-pink-500/20 group cursor-help relative">
-            <div className="w-2 h-2 bg-pink-500 rounded-full animate-pulse" />
+        <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2 bg-pink-500/10 px-4 py-1.5 rounded-full border border-pink-500/20">
+            <div className="w-1.5 h-1.5 bg-pink-500 rounded-full animate-pulse" />
             <span className="text-[10px] text-pink-500 uppercase font-black tracking-widest">EN VIVO</span>
-             <div className="hidden group-hover:block absolute top-10 left-1/2 -translate-x-1/2 bg-gray-900 text-white text-[10px] p-2 rounded-md z-50 shadow-xl border border-white/10 w-40 text-center leading-relaxed">
-                Indica que la señal está siendo transmitida en tiempo real.
-            </div>
           </div>
           
           <div className="flex items-center gap-1.5 bg-white/5 px-3 py-1.5 rounded-lg border border-white/10">
@@ -46,19 +41,12 @@ export function MasterclassSimulator() {
             <span className="text-[11px] text-white font-bold">2</span>
           </div>
           
-          <div className="hidden md:flex items-center gap-1.5 bg-white/5 px-3 py-1.5 rounded-lg border border-white/10 cursor-pointer hover:bg-white/10 transition-all">
-            <Share2 className="w-3.5 h-3.5 text-white/60" />
-            <span className="text-[11px] text-white font-bold">Compartir</span>
-          </div>
-
-          <div className="h-4 w-px bg-white/10 mx-1" />
-
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 text-white/80 font-bold border-l border-white/10 pl-4 ml-2">
             <div className="w-2 h-2 bg-emerald-500 rounded-full" />
-            <span className="text-[11px] text-white/80 font-bold">Alejandro Dorantes</span>
+            <span className="text-[11px]">Alejandro Dorantes</span>
           </div>
           
-          <span className="text-[11px] text-white/40 font-mono font-bold tracking-tighter">12:37</span>
+          <span className="text-[11px] text-white/40 font-mono font-bold tracking-tighter ml-2">12:37</span>
         </div>
       </div>
 
@@ -70,82 +58,74 @@ export function MasterclassSimulator() {
             <img 
                src="/images/ayuda/masterclass_instructor.png" 
                alt="Masterclass Instructor" 
-               className="w-full h-full object-cover"
+               className="w-full h-full object-cover opacity-90"
             />
-            {/* Overlay Gradient */}
-            <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-black/30" />
+            {/* Overlay Gradient - Subtler */}
+            <div className="absolute inset-0 bg-gradient-to-t from-black/40 via-transparent to-transparent" />
             
-            {/* Wallet Info Badge */}
-            <div className="absolute top-6 left-6 flex items-center gap-3 bg-black/40 backdrop-blur-xl border border-white/10 rounded-2xl px-4 py-2 group/wallet cursor-help transition-all hover:bg-black/60">
-               <div className="w-8 h-8 rounded-full bg-emerald-500/20 flex items-center justify-center border border-emerald-500/30">
-                  <span className="text-emerald-400 font-bold text-lg">$</span>
+            {/* Wallet Info Badge - Flat & Clean */}
+            <div className="absolute top-8 left-8 flex items-center gap-4 bg-black/60 backdrop-blur-md border border-white/10 rounded-2xl p-4 shadow-2xl">
+               <div className="w-10 h-10 rounded-full bg-emerald-500/10 flex items-center justify-center border border-emerald-500/20 text-emerald-400 font-black text-xl">
+                  $
                </div>
                <div className="flex flex-col">
-                  <span className="text-[10px] text-white/40 font-black uppercase tracking-widest leading-none">Mi Monedero</span>
-                  <span className="text-sm text-white font-black">$8,301.55 MXN</span>
-               </div>
-               <div className="w-5 h-5 rounded-full bg-white/10 flex items-center justify-center hover:bg-white/20 transition-all">
-                  <Plus className="w-3 h-3 text-white/60" />
-               </div>
-               
-               <div className="hidden group-hover/wallet:block absolute top-14 left-0 bg-gray-900/95 text-white/90 text-[10px] p-4 rounded-2xl z-50 shadow-2xl border border-white/10 w-64 backdrop-blur-3xl leading-relaxed">
-                  <p className="font-black text-[9px] uppercase tracking-widest mb-2 text-emerald-400">Balance en Tiempo Real</p>
-                  Tus ingresos acumulados por entradas, regalos y donaciones durante el evento se reflejan aquí de inmediato.
+                  <span className="text-[9px] text-white/30 font-black uppercase tracking-widest mb-1">Balance Actual</span>
+                  <span className="text-lg text-white font-black tracking-tighter leading-none">$8,301.55 MXN</span>
                </div>
             </div>
 
             {/* Float Controls Corner */}
-            <div className="absolute top-6 right-6 flex flex-col gap-2">
-                <button className="w-10 h-10 rounded-xl bg-black/40 backdrop-blur-md border border-white/10 flex items-center justify-center hover:bg-pink-500 transition-all group/btn">
-                    <Layout className="w-4 h-4 text-white group-hover/btn:scale-110 transition-all" />
-                    <div className="hidden group-hover/btn:block absolute right-12 bg-gray-900 px-3 py-1.5 rounded-lg text-white text-[10px] font-black uppercase tracking-widest whitespace-nowrap shadow-xl">Diseño</div>
-                </button>
-                <button className="w-10 h-10 rounded-xl bg-black/40 backdrop-blur-md border border-white/10 flex items-center justify-center hover:bg-pink-500 transition-all group/btn">
-                    <Video className="w-4 h-4 text-white group-hover/btn:scale-110 transition-all" />
-                    <div className="hidden group-hover/btn:block absolute right-12 bg-gray-900 px-3 py-1.5 rounded-lg text-white text-[10px] font-black uppercase tracking-widest whitespace-nowrap shadow-xl">Efectos</div>
-                </button>
+            <div className="absolute top-8 right-8 flex flex-col gap-3">
+                <div className="bg-black/60 backdrop-blur-md border border-white/10 rounded-2xl p-2 flex flex-col gap-2 shadow-2xl">
+                    <button className="w-12 h-12 rounded-xl flex items-center justify-center hover:bg-white/10 transition-all text-white/60 hover:text-white">
+                        <Layout className="w-5 h-5" />
+                    </button>
+                    <button className="w-12 h-12 rounded-xl flex items-center justify-center hover:bg-white/10 transition-all text-white/60 hover:text-white">
+                        <Video className="w-5 h-5" />
+                    </button>
+                </div>
             </div>
 
             {/* Masterclass Label (Bottom Left) */}
-            <div className="absolute bottom-6 left-6">
-                <div className="flex items-center gap-3">
-                    <div className="px-3 py-1 text-[11px] font-black text-white bg-black/40 backdrop-blur-md border border-white/10 rounded-md uppercase tracking-[0.2em]">
+            <div className="absolute bottom-8 left-8">
+                <div className="flex flex-col gap-1">
+                    <span className="text-[10px] text-white/30 font-black uppercase tracking-[0.3em]">Sesión Educativa Pro</span>
+                    <div className="px-4 py-2 text-xs font-black text-white bg-black/60 backdrop-blur-md border border-white/10 rounded-lg uppercase tracking-[0.2em] shadow-xl">
                         11:00 p.m. / MASTERCLASS
                     </div>
                 </div>
             </div>
             
-            {/* Record / End Control (Bottom Center) */}
-            <div className="absolute bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-3 p-1.5 bg-black/40 backdrop-blur-2xl border border-white/15 rounded-2xl shadow-2xl">
-                <button className="flex items-center gap-2 bg-pink-500 hover:bg-pink-600 px-5 py-3 rounded-xl transition-all shadow-lg active:scale-95 group/end">
-                    <span className="text-xs font-black text-white uppercase tracking-widest">Terminar Live</span>
-                    <div className="hidden group-hover/end:block absolute -top-12 left-1/2 -translate-x-1/2 bg-rose-600 px-3 py-1.5 rounded-lg text-white text-[9px] font-black uppercase tracking-[0.2em] whitespace-nowrap">Cerrar sesión</div>
+            {/* Record / End Control (Bottom Center) - Simplified */}
+            <div className="absolute bottom-8 left-1/2 -translate-x-1/2 flex items-center gap-4 p-2 bg-black/60 backdrop-blur-md border border-white/10 rounded-[2rem] shadow-[0_30px_60px_-12px_rgba(0,0,0,0.5)]">
+                <button className="flex items-center gap-3 bg-rose-600 hover:bg-rose-700 px-8 py-4 rounded-[1.5rem] transition-all shadow-lg active:scale-95">
+                    <span className="text-sm font-black text-white uppercase tracking-widest leading-none">Terminar Live</span>
                 </button>
-                <button className="flex items-center gap-2 bg-white/10 hover:bg-red-500/20 px-4 py-3 rounded-xl border border-white/10 transition-all transition-colors group/rec">
-                    <Circle className="w-3.5 h-3.5 text-red-500 fill-red-500 animate-pulse" />
-                    <span className="text-xs font-black text-white/80 uppercase tracking-widest">Grabar</span>
+                <button className="flex items-center gap-3 bg-white/10 hover:bg-white/20 px-6 py-4 rounded-[1.5rem] border border-white/10 transition-all group">
+                    <Circle className="w-4 h-4 text-rose-500 fill-rose-500 animate-pulse" />
+                    <span className="text-sm font-black text-white/80 uppercase tracking-widest leading-none">Grabar Clase</span>
                 </button>
             </div>
           </div>
 
-          {/* Floating Lower Toolbars (Icons from screenshot) */}
-          <div className="absolute bottom-24 left-1/2 -translate-x-1/2 flex items-center gap-2 p-1 bg-white/5 backdrop-blur-2xl border border-white/10 rounded-2xl opacity-0 group-hover/main:opacity-100 transition-all duration-500 translate-y-4 group-hover/main:translate-y-0">
+          {/* Floating Lower Toolbars - Cleaner Grid */}
+          <div className="absolute bottom-32 left-1/2 -translate-x-1/2 flex items-center gap-3 p-2 bg-black/60 backdrop-blur-md border border-white/10 rounded-[2rem] shadow-2xl">
              {[
-               { icon: Mic, label: 'Mic', color: 'bg-white/10 hover:bg-emerald-500' },
-               { icon: Video, label: 'Cámara', color: 'bg-white/10 hover:bg-emerald-500' },
-               { icon: Presentation, label: 'Slides', color: 'bg-white/10 hover:bg-pink-500' },
-               { icon: BookOpen, label: 'Lector PDF', color: 'bg-white/10 hover:bg-pink-500' },
-               { icon: Monitor, label: 'Pantalla', color: 'bg-white/10 hover:bg-blue-500' },
-               { icon: Layout, label: 'Punta Pro', color: 'bg-white/10 hover:bg-blue-500' },
-               { icon: Pencil, label: 'Anotar', color: 'bg-white/10 hover:bg-orange-500' },
-               { icon: Layers, label: 'Pizarra', color: 'bg-white/10 hover:bg-purple-500' },
-               { icon: Youtube, label: 'YouTube', color: 'bg-white/10 hover:bg-red-600' }
+               { icon: Mic, label: 'Audio', color: 'hover:bg-emerald-500' },
+               { icon: Video, label: 'Video', color: 'hover:bg-emerald-500' },
+               { icon: Presentation, label: 'Diapositivas', color: 'hover:bg-pink-500' },
+               { icon: BookOpen, label: 'Lector PDF', color: 'hover:bg-pink-500' },
+               { icon: Monitor, label: 'Pantalla', color: 'hover:bg-blue-500' },
+               { icon: Layout, label: 'Escena Pro', color: 'hover:bg-blue-500' },
+               { icon: Pencil, label: 'Punta Pro', color: 'hover:bg-orange-500' },
+               { icon: Layers, label: 'Pizarra', color: 'hover:bg-purple-500' },
+               { icon: Youtube, label: 'YouTube', color: 'hover:bg-red-600' }
              ].map((tool, idx) => (
                 <div key={idx} className="group/tool relative">
-                    <button className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all ${tool.color}`}>
-                        <tool.icon className="w-4 h-4 text-white" />
+                    <button className={`w-12 h-12 rounded-xl flex items-center justify-center transition-all bg-white/5 text-white/60 hover:text-white ${tool.color}`}>
+                        <tool.icon className="w-5 h-5" />
                     </button>
-                    <div className="hidden group-hover/tool:block absolute -top-10 left-1/2 -translate-x-1/2 bg-gray-900 border border-white/10 px-2 py-1 rounded text-[9px] font-black text-white uppercase tracking-widest whitespace-nowrap shadow-2xl">
+                    <div className="hidden group-hover/tool:block absolute -top-12 left-1/2 -translate-x-1/2 bg-gray-900 border border-white/10 px-3 py-1.5 rounded-lg text-[10px] font-black text-white uppercase tracking-widest whitespace-nowrap shadow-2xl">
                         {tool.label}
                     </div>
                 </div>
@@ -153,65 +133,71 @@ export function MasterclassSimulator() {
           </div>
         </div>
 
-        {/* Sidebar */}
-        <div className="w-80 bg-[#141414] border-l border-white/5 flex flex-col shrink-0">
+        {/* Sidebar - Clean & Modular */}
+        <div className="w-96 bg-[#1a1a1a] border-l border-white/5 flex flex-col shrink-0">
           {/* Sidebar Tabs */}
-          <div className="flex border-b border-white/5 p-1">
+          <div className="flex border-b border-white/5 p-1.5 bg-black/20">
              {[
-               { id: 'chat', icon: MessageSquare, label: 'Chat' },
-               { id: 'slides', icon: Presentation, label: 'Slides' },
-               { id: 'lector', icon: BookOpen, label: 'Lector' },
-               { id: 'personas', icon: Users, label: 'Personas' },
-               { id: 'youtube', icon: Youtube, label: 'YouTube' }
+               { id: 'chat', icon: MessageSquare, label: 'Comunicación' },
+               { id: 'slides', icon: Presentation, label: 'Contenido' },
+               { id: 'lector', icon: BookOpen, label: 'Documentos' },
+               { id: 'personas', icon: Users, label: 'Asistentes' },
+               { id: 'youtube', icon: Youtube, label: 'Multimedia' }
              ].map((tab) => (
                 <button 
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`flex-1 flex flex-col items-center py-2 transition-all ${activeTab === tab.id ? 'bg-white/5 border-b-2 border-pink-500' : 'opacity-40 hover:opacity-100 hover:bg-white/5'}`}
+                  className={`flex-1 flex flex-col items-center py-3 rounded-xl transition-all ${activeTab === tab.id ? 'bg-white/5 shadow-inner' : 'opacity-30 hover:opacity-100 hover:bg-white/5'}`}
                 >
-                  <tab.icon className={`w-3.5 h-3.5 mb-1 ${activeTab === tab.id ? 'text-pink-500' : 'text-white'}`} />
-                  <span className={`text-[9px] font-black uppercase tracking-tighter ${activeTab === tab.id ? 'text-white' : 'text-white/60'}`}>{tab.label}</span>
+                  <tab.icon className={`w-4 h-4 mb-1.5 ${activeTab === tab.id ? 'text-pink-500' : 'text-white'}`} />
+                  <span className={`text-[8px] font-black uppercase tracking-widest ${activeTab === tab.id ? 'text-white' : 'text-white/60'}`}>{tab.label.split(' ')[0]}</span>
                 </button>
              ))}
           </div>
 
-          {/* Sidebar Content (Chat Example) */}
-          <div className="flex-1 overflow-hidden flex flex-col p-4">
+          {/* Sidebar Content */}
+          <div className="flex-1 overflow-hidden flex flex-col p-6">
              {activeTab === 'chat' ? (
                 <>
-                  <div className="flex-1 flex flex-col justify-end gap-3 text-center opacity-40 py-20">
-                     <MessageSquare className="w-8 h-8 mx-auto mb-2" />
-                     <p className="text-xs font-bold text-white/80">No hay mensajes aún</p>
-                     <p className="text-[10px] text-white/40">Tus espectadores aparecerán aquí pronto</p>
+                  <div className="flex-1 flex flex-col justify-center items-center gap-4 text-center opacity-20">
+                     <div className="w-20 h-20 rounded-full border-2 border-dashed border-white flex items-center justify-center mb-2">
+                        <MessageSquare className="w-8 h-8" />
+                     </div>
+                     <h3 className="text-sm font-black text-white uppercase tracking-widest">Chat de Sesión</h3>
+                     <p className="text-[11px] text-white leading-relaxed max-w-[180px]">Aquí es donde interactúas con tus alumnos en tiempo real.</p>
                   </div>
                   
-                  {/* Fake Chat Box at bottom */}
-                  <div className="p-2 bg-white/5 rounded-2xl border border-white/5 space-y-3">
-                     <div className="flex items-center gap-2">
-                        <div className="w-6 h-6 rounded-full bg-pink-500 flex items-center justify-center text-[10px] font-black">A</div>
-                        <span className="text-[10px] font-black text-white/90">Alejandro Dorantes</span>
-                     </div>
-                     <div className="flex flex-wrap gap-2 px-1">
-                        {['😂', '❤️', '🔥', '👏', '🎉', '🤩', '👍', '🙌', '💖', '✨'].map((e, idx) => (
-                           <span key={idx} className="text-base cursor-pointer hover:scale-125 transition-transform">{e}</span>
-                        ))}
-                     </div>
-                     <div className="relative">
-                        <input 
-                           type="text" 
-                           placeholder="Enviar mensaje..." 
-                           disabled
-                           className="w-full bg-[#1a1a1a] border border-white/10 rounded-xl py-2.5 px-4 text-xs text-white/40 font-medium"
-                        />
+                  {/* Fake Chat Entry Box */}
+                  <div className="mt-auto pt-6 border-t border-white/5">
+                     <div className="bg-[#242424] border border-white/10 rounded-2xl p-4 flex flex-col gap-4 shadow-xl">
+                        <div className="flex items-center gap-3">
+                            <div className="w-8 h-8 rounded-full bg-gradient-to-br from-pink-500 to-purple-600 flex items-center justify-center text-[10px] font-black shadow-lg">AD</div>
+                            <span className="text-[11px] font-black text-white tracking-widest">Alejandro (Host)</span>
+                        </div>
+                        <div className="flex flex-wrap gap-2.5 opacity-60 hover:opacity-100 transition-opacity">
+                            {['😂', '❤️', '🔥', '👏', '🎉', '🤩', '👍', '🙌'].map((e, idx) => (
+                               <span key={idx} className="text-xl cursor-not-allowed hover:scale-125 transition-transform">{e}</span>
+                            ))}
+                        </div>
+                        <div className="relative">
+                            <input 
+                               type="text" 
+                               placeholder="Simular envío de mensaje..." 
+                               disabled
+                               className="w-full bg-black/30 border border-white/5 rounded-xl py-3 px-4 text-xs text-white/30 font-medium italic"
+                            />
+                        </div>
                      </div>
                   </div>
                 </>
              ) : (
-                <div className="flex-1 flex items-center justify-center text-center px-4">
-                   <div>
-                      <Info className="w-8 h-8 text-white/20 mx-auto mb-3" />
-                      <h4 className="text-xs font-black text-white/80 uppercase tracking-widest mb-1">Módulo en Reposo</h4>
-                      <p className="text-[10px] text-white/40 leading-relaxed">Este es un simulador visual. En el Studio funcional, aquí podrás gestionar tus {activeTab}.</p>
+                <div className="flex-1 flex items-center justify-center text-center p-8">
+                   <div className="space-y-4 opacity-30">
+                      <div className="w-16 h-16 rounded-3xl bg-white/5 border border-white/10 flex items-center justify-center mx-auto">
+                        <Info className="w-6 h-6" />
+                      </div>
+                      <h4 className="text-xs font-black text-white uppercase tracking-[0.2em]">Pestaña de {activeTab}</h4>
+                      <p className="text-[11px] text-white leading-relaxed font-medium">Este módulo está en modo simulación. En el Studio real, aquí cargarías tus archivos y gestionarías las dinámicas de clase.</p>
                    </div>
                 </div>
              )}

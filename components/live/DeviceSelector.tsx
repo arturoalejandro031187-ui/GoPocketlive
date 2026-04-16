@@ -1,10 +1,11 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { Camera, Mic, RefreshCw, MonitorSmartphone, Smartphone, Monitor } from 'lucide-react';
 import { useRoomContext, useTracks } from '@livekit/components-react';
 import { Track } from 'livekit-client';
-import { supabaseLiveBrowser } from '@/lib/supabase/client';
+import { supabase, supabaseLiveBrowser } from '@/lib/supabase/client';
+import { extractProfileUserIdFromLiveKitIdentity } from '@/lib/live/livekitIdentity';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // DeviceSelector — Pick camera & microphone + switch between LiveKit participants
@@ -29,6 +30,7 @@ export function DeviceSelector({ compact = false, sessionId, activeCameraId, onA
     const [selectedMic, setSelectedMic] = useState('');
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
+    const [cameraParticipantLabels, setCameraParticipantLabels] = useState<Record<string, string>>({});
 
     // LiveKit room context
     let room: any = null;
@@ -51,6 +53,64 @@ export function DeviceSelector({ compact = false, sessionId, activeCameraId, onA
             isLocal: t.participant.isLocal,
         }))
         .filter((p, i, arr) => arr.findIndex(x => x.identity === p.identity) === i);
+
+    const cameraProfileKey = useMemo(
+        () =>
+            cameraParticipants
+                .map((p) => {
+                    const uid = extractProfileUserIdFromLiveKitIdentity(p.identity);
+                    return uid ? `${p.identity}|${uid}` : p.identity;
+                })
+                .sort()
+                .join(';;'),
+        [cameraParticipants]
+    );
+
+    useEffect(() => {
+        if (cameraParticipants.length === 0) {
+            setCameraParticipantLabels({});
+            return;
+        }
+        let cancelled = false;
+        (async () => {
+            const uidByIdentity = new Map<string, string>();
+            cameraParticipants.forEach((p) => {
+                const uid = extractProfileUserIdFromLiveKitIdentity(p.identity);
+                if (uid) uidByIdentity.set(p.identity, uid);
+            });
+            const uids = [...new Set(uidByIdentity.values())];
+            const profileNames: Record<string, string> = {};
+            if (uids.length > 0) {
+                const { data } = await supabase.from('profiles').select('id, full_name, nickname').in('id', uids);
+                if (!cancelled && data) {
+                    for (const row of data as { id: string; full_name?: string | null; nickname?: string | null }[]) {
+                        const n = (row.nickname || row.full_name || '').trim();
+                        if (n) profileNames[row.id] = n;
+                    }
+                }
+            }
+            if (cancelled) return;
+            const next: Record<string, string> = {};
+            for (const p of cameraParticipants) {
+                const uid = uidByIdentity.get(p.identity);
+                const fromProfile = uid ? profileNames[uid] : '';
+                const base = fromProfile || p.name?.trim() || '';
+                if (p.identity.startsWith('cam2-') && fromProfile) {
+                    next[p.identity] = `${fromProfile} · cámara`;
+                } else if (base) {
+                    next[p.identity] = base;
+                } else if (p.identity.startsWith('cam2-')) {
+                    next[p.identity] = 'Cámara QR';
+                } else {
+                    next[p.identity] = p.name || p.identity;
+                }
+            }
+            setCameraParticipantLabels(next);
+        })();
+        return () => {
+            cancelled = true;
+        };
+    }, [cameraProfileKey]);
 
     // Enumerate local devices
     const enumerateDevices = async () => {
@@ -184,7 +244,9 @@ export function DeviceSelector({ compact = false, sessionId, activeCameraId, onA
                                         ? <Monitor className="w-3.5 h-3.5 flex-shrink-0" />
                                         : <Smartphone className="w-3.5 h-3.5 flex-shrink-0" />
                                     }
-                                    <span className="truncate">{p.isLocal ? '💻 Mi computadora' : `📱 ${p.name}`}</span>
+                                    <span className="truncate">
+                                        {p.isLocal ? '💻 Mi computadora' : `📱 ${cameraParticipantLabels[p.identity] || p.name}`}
+                                    </span>
                                     <div className={`w-2 h-2 rounded-full flex-shrink-0 ml-auto ${activeCameraId === p.identity || (!activeCameraId && p.isLocal) ? 'bg-pink-400 animate-pulse' : 'bg-gray-600'
                                         }`} />
                                 </div>

@@ -113,9 +113,13 @@ export default function LiveLandingPage() {
     const [search, setSearch] = useState('');
     const [mobileMenu, setMobileMenu] = useState(false);
 
-    // Auth states
-    const [user, setUser] = useState<any>(null);
-    const [profile, setProfile] = useState<any>(null);
+    // Auth states — restore from sessionStorage for instant render (no flash)
+    const [user, setUser] = useState<any>(() => {
+        try { const u = sessionStorage.getItem('gp_dash_user'); return u ? JSON.parse(u) : null; } catch { return null; }
+    });
+    const [profile, setProfile] = useState<any>(() => {
+        try { const p = sessionStorage.getItem('gp_dash_profile'); return p ? JSON.parse(p) : null; } catch { return null; }
+    });
     const [token, setToken] = useState<string | null>(null);
     const isLiveAdmin = useIsLiveAppAdmin(user?.id);
 
@@ -161,6 +165,8 @@ export default function LiveLandingPage() {
             } catch {
                 /* noop */
             }
+            // Persist profile so next render is instant (shared cache with /dashboard)
+            try { sessionStorage.setItem('gp_dash_profile', JSON.stringify(merged)); } catch { /* noop */ }
             setProfile(merged);
         };
 
@@ -168,10 +174,13 @@ export default function LiveLandingPage() {
             await supabase.auth.getUser();
             const { data } = await supabase.auth.getSession();
             if (data.session) {
+                // Persist user so next render is instant
+                try { sessionStorage.setItem('gp_dash_user', JSON.stringify(data.session.user)); } catch { /* noop */ }
                 setUser(data.session.user);
                 setToken(data.session.access_token);
                 await refreshProfile(data.session.user.id, data.session.access_token);
             } else {
+                try { sessionStorage.removeItem('gp_dash_user'); sessionStorage.removeItem('gp_dash_profile'); } catch { /* noop */ }
                 setUser(null);
                 setToken(null);
                 setProfile(null);

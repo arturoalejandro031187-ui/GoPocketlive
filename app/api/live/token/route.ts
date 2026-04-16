@@ -24,19 +24,26 @@ export async function GET(req: NextRequest) {
     }
 
     // For host: require auth — for viewer: allow anonymous
+    // NOTE: La identidad incluye el room para permitir múltiples salas simultáneas
+    // sin que LiveKit expulse al mismo usuario de una sala al conectarse a otra.
     let identity: string;
 
     if (isHost) {
         try {
             const auth = await requireAuth(req);
-            identity = auth.userId;
+            // Identidad única por sala: host-{userId}-{room-shortcode}
+            // Esto permite que el mismo usuario sea host de varias salas a la vez.
+            const shortRoom = room.slice(-8);
+            identity = `${auth.userId}-${shortRoom}`;
         } catch {
             return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
         }
     } else {
         try {
             const auth = await requireAuth(req);
-            identity = `viewer-${auth.userId}`;
+            // Viewer: viewer-{userId}-{room-shortcode} evita colisiones entre salas
+            const shortRoom = room.slice(-8);
+            identity = `viewer-${auth.userId}-${shortRoom}`;
         } catch {
             identity = `anon-${Math.random().toString(36).slice(2, 10)}-${Date.now()}`;
         }
@@ -48,7 +55,12 @@ export async function GET(req: NextRequest) {
         try {
             const adminLive = supabaseLiveDataAdmin();
             const authCentral = supabaseAuthAdmin();
-            const realUserId = isHost ? identity : identity.replace('viewer-', '');
+            // Extraer el userId real (sin el sufijo de room)
+            const rawIdentity = isHost ? identity : identity.replace('viewer-', '');
+            // El userId original es la identidad sin el sufijo de 8 chars del room
+            const realUserId = rawIdentity.includes('-') && rawIdentity.length > 36
+                ? rawIdentity.slice(0, 36)  // UUID estándar de 36 chars
+                : rawIdentity;
 
             // Usuarios viven en Auth del proyecto principal; Live solo espeja filas en profiles/wallets
             const { data: { user: authUser } } = await authCentral.auth.admin.getUserById(realUserId);
@@ -77,9 +89,14 @@ export async function GET(req: NextRequest) {
 
     // Determine event type
     const meetingTypes = ['masterclass', 'curso', 'servicio', 'despacho'];
+    /** Solo estas exigen approve_voice en live_access para publicar A/V (servicio/despacho siguen abiertos). */
+    const voiceGatedMeetingTypes = ['masterclass', 'curso'];
     let isMeetingType = false;
+    let isVoiceGatedMeeting = false;
     let isConcert = false;
     let isSpeaker = false;
+    /** Mic/cam en masterclass/curso solo con live_access = speaker. */
+    let meetingViewerCanPublish = false;
     let session: any = null;
 
     if (room) {
@@ -94,6 +111,7 @@ export async function GET(req: NextRequest) {
 
         if (session) {
             isMeetingType = meetingTypes.includes(session.event_type);
+            isVoiceGatedMeeting = voiceGatedMeetingTypes.includes(session.event_type);
             isConcert = session.event_type === 'concierto';
 
             // ═══════════════════════════════════════════════════════════════
@@ -120,9 +138,15 @@ export async function GET(req: NextRequest) {
                     .eq('user_id', userId)
                     .maybeSingle();
 
-                // Compat sin columna `role` en live_access:
-                // en sesiones públicas, approved tras request_voice implica speaker.
-                isSpeaker = session.access_type === 'public' && accessRecord?.status === 'approved';
+                // Compat: sesiones públicas no-reunión — `approved` / `speaker` en live_access.
+                isSpeaker =
+                    session.access_type === 'public' &&
+                    !isVoiceGatedMeeting &&
+                    (accessRecord?.status === 'approved' || accessRecord?.status === 'speaker');
+
+                if (isVoiceGatedMeeting && !isActualHost) {
+                    meetingViewerCanPublish = accessRecord?.status === 'speaker';
+                }
 
                 if (!isActualHost && accessType && accessType !== 'public') {
                     if (!accessRecord || accessRecord.status !== 'approved') {
@@ -146,12 +170,37 @@ export async function GET(req: NextRequest) {
         }
     }
 
+    // ── Crear sala en LiveKit con max_participants=0 (sin límite) ─────────
+    // FIRE & FORGET — no bloqueamos el token API esperando la respuesta de LiveKit.
+    // En móviles con conexión lenta, el await podría tardar 5-30s y dejar al viewer
+    // en pantalla de carga. Disparamos la creación en segundo plano y devolvemos el token de inmediato.
+    void (async () => {
+        try {
+            const { RoomServiceClient } = await import('livekit-server-sdk');
+            const svc = new RoomServiceClient(livekitUrl, apiKey, apiSecret);
+            await Promise.race([
+                svc.createRoom({ name: room, maxParticipants: 0, emptyTimeout: 5 * 60, departureTimeout: 30 }),
+                new Promise((_, rej) => setTimeout(() => rej(new Error('createRoom timeout')), 3000)),
+            ]);
+        } catch {
+            // Non-critical: el servidor puede ya tener la sala o no estar disponible.
+        }
+    })();
+
+
     const at = new AccessToken(apiKey, apiSecret, { 
         identity,
         ttl: 12 * 60 * 60, // 12 hours in seconds
     });
 
-    const canPublish = isHost || isMeetingType || isConcert || isSpeaker;
+
+    const canPublish =
+        isHost ||
+        isConcert ||
+        (isMeetingType &&
+            !isHost &&
+            (isVoiceGatedMeeting ? meetingViewerCanPublish : true)) ||
+        (!isHost && !isMeetingType && !isConcert && isSpeaker);
 
     const grant: any = {
         roomJoin: true,

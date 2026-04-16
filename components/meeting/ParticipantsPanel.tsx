@@ -126,8 +126,8 @@ export function ParticipantsPanel({
         const list = !q ? [...participants] : participants.filter((p) => p.name.toLowerCase().includes(q));
         list.sort((a, b) => {
             if (a.isHost !== b.isHost) return a.isHost ? -1 : 1;
-            const ap = a.isVoicePending ? 1 : 0;
-            const bp = b.isVoicePending ? 1 : 0;
+            const ap = a.isVoicePending || a.isHandRaised ? 1 : 0;
+            const bp = b.isVoicePending || b.isHandRaised ? 1 : 0;
             if (ap !== bp) return bp - ap;
             return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
         });
@@ -225,7 +225,7 @@ export function ParticipantsPanel({
                         <div
                             key={p.id}
                             className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 py-2.5 px-1 -mx-1 rounded-xl group ${
-                                p.isVoicePending ? 'bg-amber-500/10 ring-1 ring-amber-500/40' : ''
+                                p.isVoicePending || p.isHandRaised ? 'bg-amber-500/10 ring-1 ring-amber-500/40' : ''
                             }`}
                         >
                             <div className="flex items-center gap-3 min-w-0">
@@ -235,6 +235,15 @@ export function ParticipantsPanel({
                                     ) : (
                                         <div className="w-8 h-8 rounded-full bg-indigo-600 flex items-center justify-center text-xs font-bold uppercase">
                                             {p.name.charAt(0)}
+                                        </div>
+                                    )}
+                                    {!p.isHost && (p.isHandRaised || p.isVoicePending) && (
+                                        <div
+                                            className="absolute -left-1 -top-1 z-[1] flex h-5 w-5 items-center justify-center rounded-full bg-yellow-400 text-gray-900 shadow-md ring-2 ring-yellow-200/90"
+                                            title={p.isVoicePending ? 'Pide la palabra (pendiente de autorizar)' : 'Mano levantada'}
+                                            aria-hidden
+                                        >
+                                            <Hand className="h-3 w-3 shrink-0" strokeWidth={2.5} />
                                         </div>
                                     )}
                                     {p.isHost && (
@@ -264,10 +273,10 @@ export function ParticipantsPanel({
                                         className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold border ${
                                             p.isVoicePending
                                                 ? 'bg-amber-500/25 text-amber-100 border-amber-400/50 shadow-[0_0_12px_rgba(245,158,11,0.25)]'
-                                                : 'bg-yellow-500/20 text-yellow-400 border-yellow-500/35 animate-pulse'
+                                                : 'bg-yellow-500/25 text-yellow-300 border-yellow-400/60 shadow-[0_0_10px_rgba(250,204,21,0.35)] animate-pulse'
                                         }`}
                                     >
-                                        <Hand className="w-3.5 h-3.5 shrink-0" />
+                                        <Hand className="w-3.5 h-3.5 shrink-0 text-yellow-300" />
                                         {p.isVoicePending ? 'Esperando autorización' : 'Mano levantada'}
                                     </div>
                                 )}

@@ -563,7 +563,12 @@ export function MensajesThread({
 function AttachmentBubble({ att, mine }: { att: Att; mine: boolean }) {
     if (att.kind === 'image') {
         const isGift = att.meta?.is_gift || att.meta?.gift_id;
-        
+        const isPackSticker = typeof att.url === 'string' && att.url.includes('/emojis/');
+        const maxWClass = isPackSticker && !isGift ? 'max-w-[240px]' : 'max-w-xs';
+        const giftStickerImgClass = isPackSticker
+            ? 'w-48 h-48 sm:w-60 sm:h-60 select-none'
+            : 'w-64 h-64 sm:w-80 sm:h-80 select-none';
+
         return (
             <motion.a 
                 href={att.url} 
@@ -578,7 +583,7 @@ function AttachmentBubble({ att, mine }: { att: Att; mine: boolean }) {
                     repeat: Infinity,
                     ease: "easeInOut"
                 } : {}}
-                className={`block relative overflow-hidden max-w-xs ${isGift ? 'ring-0 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.4)] scale-125 my-12 ' : 'rounded-lg'}`}
+                className={`block relative overflow-hidden ${maxWClass} ${isGift ? 'ring-0 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.4)] scale-125 my-12 ' : 'rounded-lg'}`}
             >
                 {isGift && (
                     <>
@@ -605,7 +610,7 @@ function AttachmentBubble({ att, mine }: { att: Att; mine: boolean }) {
                 <img 
                     src={att.url} 
                     alt={isGift ? `Regalo: ${att.meta.gift_name}` : ""} 
-                    className={`${isGift ? 'w-64 h-64 sm:w-80 sm:h-80 select-none' : 'w-full h-auto'} object-contain filter drop-shadow-[0_15px_40px_rgba(0,0,0,0.3)]`} 
+                    className={`${isGift ? giftStickerImgClass : 'w-full h-auto'} object-contain filter drop-shadow-[0_15px_40px_rgba(0,0,0,0.3)]`} 
                 />
             </motion.a>
         );

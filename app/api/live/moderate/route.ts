@@ -68,17 +68,21 @@ export async function POST(req: NextRequest) {
 
         if (action === 'mute') {
             const participant = await roomService.getParticipant(room, identity);
-            const micTrack = participant.tracks?.find(
-                (t: { source?: number }) => t.source === TrackSource.MICROPHONE
-            );
-            if (micTrack?.sid) {
-                await roomService.mutePublishedTrack(room, identity, micTrack.sid, true);
-                return NextResponse.json({ ok: true, message: 'Micrófono silenciado' });
+            const micTracks =
+                participant.tracks?.filter(
+                    (t: { source?: number }) => t.source === TrackSource.MICROPHONE
+                ) ?? [];
+            for (const t of micTracks) {
+                if (t.sid) await roomService.mutePublishedTrack(room, identity, t.sid, true);
             }
-            return NextResponse.json(
-                { error: 'No se encontró pista de micrófono para este participante' },
-                { status: 404 }
-            );
+            if (micTracks.length === 0) {
+                return NextResponse.json({
+                    ok: true,
+                    noop: true,
+                    message: 'Sin micrófono publicado en este momento; no había audio que silenciar.',
+                });
+            }
+            return NextResponse.json({ ok: true, message: 'Micrófono silenciado' });
         }
 
         return NextResponse.json({ error: 'Acción no soportada' }, { status: 400 });

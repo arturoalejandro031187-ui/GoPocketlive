@@ -54,30 +54,43 @@ export function FeedLiveHlsEmbed({
     return (
         <div className={`relative aspect-video bg-black overflow-hidden ${className}`}>
             <FallbackStill sessionId={sessionId} posterUrl={posterUrl} />
-            <div className="absolute inset-0 bg-black/45" />
-            <div className="relative z-10 flex h-full flex-col items-center justify-center gap-3 px-4 text-center">
+            
+            {/* Gradientes sutiles para legibilidad sin oscurecer toda la imagen */}
+            <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/30" />
+            
+            {/* Play Button Central - Más elegante y traslúcido */}
+            <div className="absolute inset-0 flex items-center justify-center">
                 <Link
                     href={`/live/${sessionId}`}
-                    className="flex h-16 w-16 items-center justify-center rounded-full bg-red-600 shadow-2xl shadow-red-900/60 transition hover:bg-red-500 hover:scale-105 active:scale-95"
+                    className="group flex h-14 w-14 items-center justify-center rounded-full bg-red-600/90 text-white shadow-2xl backdrop-blur-sm transition-all hover:bg-red-600 hover:scale-110 active:scale-95"
                     aria-label="Entrar al live"
                 >
-                    <Play className="h-7 w-7 fill-white text-white ml-1" />
+                    <Play className="h-6 w-6 fill-white ml-1 transition-transform group-hover:scale-110" />
                 </Link>
+            </div>
+
+            {/* Información y botón en la parte inferior para no tapar el centro */}
+            <div className="absolute inset-x-0 bottom-0 z-10 flex flex-col items-center gap-2 pb-4 pt-10 px-4 text-center bg-gradient-to-t from-black/90 to-transparent">
                 {streamerName ? (
-                    <p className="text-sm font-semibold text-white/90 drop-shadow">
-                        {streamerName} está en vivo
+                    <p className="text-xs font-bold text-white/80 uppercase tracking-widest drop-shadow-md">
+                        {streamerName}
                     </p>
                 ) : null}
                 <Link
                     href={`/live/${sessionId}`}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-red-600 px-5 py-2 text-sm font-bold text-white shadow-lg transition hover:bg-red-500"
+                    className="inline-flex items-center gap-2 rounded-full bg-white/10 hover:bg-white/20 backdrop-blur-md px-4 py-1.5 text-xs font-black text-white border border-white/20 transition-all hover:scale-105"
                 >
-                    Ver transmisión
-                    <ExternalLink className="h-3.5 w-3.5 opacity-80" />
+                    VER TRANSMISIÓN
+                    <ExternalLink className="h-3 w-3 opacity-80" />
                 </Link>
             </div>
-            <div className="pointer-events-none absolute top-3 left-3 z-20 flex items-center gap-1.5 rounded-md bg-red-600 px-2.5 py-1 text-[10px] font-black uppercase tracking-wide text-white shadow-lg">
-                <Radio className="h-3.5 w-3.5" aria-hidden />
+
+            {/* Badges superiores */}
+            <div className="pointer-events-none absolute top-3 left-3 z-20 flex items-center gap-1.5 rounded-full bg-red-600 px-3 py-1 text-[9px] font-black uppercase tracking-wider text-white shadow-lg shadow-red-900/40">
+                <span className="relative flex h-2 w-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-75"></span>
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-white"></span>
+                </span>
                 En vivo
             </div>
             {viewerCount > 0 ? (

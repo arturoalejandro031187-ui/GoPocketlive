@@ -5,6 +5,7 @@ import {
     useTracks,
     VideoTrack,
     useLocalParticipant,
+    useMaybeRoomContext,
 } from '@livekit/components-react';
 import { Track } from 'livekit-client';
 import { Maximize2, Minimize2, Move, Pencil } from 'lucide-react';
@@ -75,14 +76,19 @@ export function MeetingVideoLayout({
     children
 }: MeetingVideoLayoutProps) {
     // Screen share tracks (from LiveKit) — detect remote screen shares
+    // IMPORTANTE: useMaybeRoomContext no lanza cuando no hay LiveKitRoom (retorna undefined).
+    // Pasamos room a useTracks explícitamente para evitar que llame useRoomContext() internamente
+    // y tire "No room provided" cuando el layout se renderiza en el path HLS-sin-token.
+    const room = useMaybeRoomContext();
+
     let screenTracks: any[] = [];
     try {
         screenTracks = useTracks(
             [Track.Source.ScreenShare],
-            { onlySubscribed: false }
+            { onlySubscribed: false, room }
         );
     } catch {
-        // Safe fallback
+        // Safe fallback — no room context available
     }
 
     const screenTrack = screenTracks.find(t =>
@@ -99,7 +105,12 @@ export function MeetingVideoLayout({
     }, [screenTrack]);
 
     // Show slides/PDF even when HLS — viewer renders them client-side (HLS stream is camera only)
-    const contentActive = (isScreenSharing || isWhiteboardOn || isSlideModeOn || isYouTubeOn || isPDFReaderOn || !!screenTrack) && (!isHLSActive || isSlideModeOn || isPDFReaderOn);
+    // contentActive: determina si el layout entra en modo PiP (contenido compartido en principal, cámara en esquina).
+    // YouTube, Slides, PDF y Whiteboard son SIEMPRE excepciones al modo HLS:
+    // estos contenidos se renderizan client-side vía Supabase broadcast, independientemente del stream de video.
+    // Solo los screen tracks de LiveKit se ignoran cuando HLS está activo (viewers de CDN no tienen WebRTC directo).
+    const contentActive = (isScreenSharing || isWhiteboardOn || isSlideModeOn || isYouTubeOn || isPDFReaderOn || !!screenTrack)
+        && (!isHLSActive || isSlideModeOn || isPDFReaderOn || isYouTubeOn || isWhiteboardOn);
     const [pipMinimized, setPipMinimized] = useState(false);
     const [internalAnnotations, setInternalAnnotations] = useState(false);
 
@@ -247,14 +258,12 @@ export function MeetingVideoLayout({
 
             </div>
 
-            {/* ── Annotation Overlay (not shown during YouTube) ──── */}
-            {!isYouTubeOn && (
-                <AnnotationOverlay
-                    isActive={annotationsActive}
-                    onClose={() => setAnnotationsActive(false)}
-                    isHost={isOwnStream}
-                />
-            )}
+            {/* ── Anotaciones sobre el contenido principal (YouTube, slides, pantalla, etc.) — debe montarse también con YouTube para que publishData/DataReceived sincronicen a espectadores. */}
+            <AnnotationOverlay
+                isActive={annotationsActive}
+                onClose={() => setAnnotationsActive(false)}
+                isHost={isOwnStream}
+            />
 
             {/* ── PiP Camera Overlay (Draggable) ─────────────────── */}
             <div

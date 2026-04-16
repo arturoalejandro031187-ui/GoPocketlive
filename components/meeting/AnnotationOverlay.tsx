@@ -6,7 +6,7 @@ import {
     Minus, Undo2, MousePointer2
 } from 'lucide-react';
 import { useRoomContext } from '@livekit/components-react';
-import { DataPacket_Kind, RoomEvent } from 'livekit-client';
+import { RoomEvent } from 'livekit-client';
 
 type Tool = 'pointer' | 'pencil' | 'circle' | 'rectangle' | 'arrow' | 'eraser';
 type DrawAction = {
@@ -65,7 +65,8 @@ export function AnnotationOverlay({ isActive, onClose, isHost }: AnnotationOverl
             try {
                 const data = JSON.stringify({ type: 'annotations', actions, current: currentAction });
                 const encoder = new TextEncoder();
-                room.localParticipant.publishData(encoder.encode(data), { reliable: false });
+                // reliable: true — con false muchos viewers (móvil/Wi‑Fi) perdían trazos; payload sigue acotado por throttle.
+                room.localParticipant.publishData(encoder.encode(data), { reliable: true });
                 lastBroadcastTime.current = Date.now();
                 if (broadcastTimeout.current) {
                     clearTimeout(broadcastTimeout.current);
@@ -88,7 +89,8 @@ export function AnnotationOverlay({ isActive, onClose, isHost }: AnnotationOverl
     useEffect(() => {
         if (!room) return;
 
-        const handleData = (payload: Uint8Array) => {
+        const handleData = (payload: Uint8Array, _participant?: unknown, _kind?: unknown) => {
+            if (!payload?.length) return;
             try {
                 const decoder = new TextDecoder();
                 const data = JSON.parse(decoder.decode(payload));

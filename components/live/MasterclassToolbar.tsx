@@ -3,7 +3,8 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import {
     Presentation, ChevronLeft, ChevronRight, Plus, Send, Pin,
-    CheckCircle, X, Download, Award, GraduationCap, Youtube, Pencil
+    CheckCircle, X, Download, Award, GraduationCap, Youtube, Pencil,
+    VolumeX, UserX, Ban, Video, Eye, EyeOff, Trash2,
 } from 'lucide-react';
 import { HostAccessPanel } from '@/components/meeting/HostAccessPanel';
 import { SimulcastPanel } from '@/components/meeting/SimulcastPanel';
@@ -16,6 +17,8 @@ import { DeviceSelector } from '@/components/live/DeviceSelector';
 import { LoginPromptModal } from '@/components/live/LoginPromptModal';
 import { ParticipantsPanelWithData } from '@/components/meeting/ParticipantsPanelWithData';
 import { supabase, supabaseLiveBrowser } from '@/lib/supabase/client';
+import { liveChatAvatarSrc, liveChatDisplayName } from '@/lib/live/liveChatProfileDisplay';
+import { moderateLiveChatMessage } from '@/lib/live/liveChatMessageModerate';
 
 interface Slide { id: number; title: string; imageUrl?: string; }
 interface Question { id: string; user: string; text: string; status: 'pending' | 'pinned' | 'answered'; reply?: string; }
@@ -64,6 +67,8 @@ interface MasterclassToolbarProps {
     onMixerYoutubeVolume?: (v: number) => void;
     onMixerYoutubeMuteToggle?: () => void;
     mode?: 'masterclass' | 'subastas';
+    /** Para moderación: no silenciar al anfitrión del live por error */
+    hostUserId?: string | null;
 }
 
 export function MasterclassToolbar({
@@ -73,6 +78,7 @@ export function MasterclassToolbar({
     mixerVoiceVolume = 100, mixerVoiceMuted = false, onMixerVoiceVolume, onMixerVoiceMuteToggle,
     mixerYoutubeVolume = 100, mixerYoutubeMuted = false, onMixerYoutubeVolume, onMixerYoutubeMuteToggle,
     mode = 'masterclass',
+    hostUserId = null,
 }: MasterclassToolbarProps) {
     const [localTab, setLocalTab] = useState<'chat' | 'slides' | 'qa' | 'encuestas' | 'recursos' | 'acceso' | 'simulcast' | 'camaras' | 'config' | 'youtube' | 'lector' | 'participants'>('chat');
 
@@ -92,6 +98,8 @@ export function MasterclassToolbar({
     // ── Auth Session (cached via listener) ──────────────────────────────────
     const [authSession, setAuthSession] = useState<any>(null);
     const [authUserName, setAuthUserName] = useState<string | null>(null);
+    const [authAvatarUrl, setAuthAvatarUrl] = useState<string | null>(null);
+    const chatReloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     useEffect(() => {
         // Load initial session
@@ -100,6 +108,8 @@ export function MasterclassToolbar({
             if (session?.user) {
                 const meta = session.user.user_metadata;
                 setAuthUserName(meta?.full_name || meta?.username || session.user.email?.split('@')[0] || null);
+                const pic = meta?.avatar_url || meta?.picture;
+                setAuthAvatarUrl(typeof pic === 'string' && pic.trim() ? pic.trim() : null);
             }
         });
         // Listen for auth changes (login, logout, token refresh)
@@ -108,8 +118,11 @@ export function MasterclassToolbar({
             if (session?.user) {
                 const meta = session.user.user_metadata;
                 setAuthUserName(meta?.full_name || meta?.username || session.user.email?.split('@')[0] || null);
+                const pic = meta?.avatar_url || meta?.picture;
+                setAuthAvatarUrl(typeof pic === 'string' && pic.trim() ? pic.trim() : null);
             } else {
                 setAuthUserName(null);
+                setAuthAvatarUrl(null);
             }
         });
         return () => subscription.unsubscribe();
@@ -117,11 +130,52 @@ export function MasterclassToolbar({
 
     const loadMessages = useCallback(async () => {
         try {
-            const res = await fetch(`/api/live/chat?session_id=${sessionId}`);
+            const headers: Record<string, string> = {};
+            if (authSession?.access_token) headers.Authorization = `Bearer ${authSession.access_token}`;
+            const res = await fetch(`/api/live/chat?session_id=${sessionId}`, { headers });
             const data = await res.json();
             if (data.messages) setMessages(data.messages);
         } catch { }
-    }, [sessionId]);
+    }, [sessionId, authSession?.access_token]);
+
+    const scheduleChatReloadFromApi = useCallback(() => {
+        if (chatReloadTimerRef.current) clearTimeout(chatReloadTimerRef.current);
+        chatReloadTimerRef.current = setTimeout(() => {
+            chatReloadTimerRef.current = null;
+            void loadMessages();
+        }, 400);
+    }, [loadMessages]);
+
+    const moderateChatUser = async (targetUserId: string, action: 'mute' | 'ban' | 'kick') => {
+        const token = authSession?.access_token;
+        if (!token) {
+            alert('Inicia sesión para moderar');
+            return;
+        }
+        try {
+            const res = await fetch('/api/live/chat/moderate', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({ session_id: sessionId, target_user_id: targetUserId, action }),
+            });
+            const data = await res.json();
+            alert((data as { message?: string }).message || (data as { error?: string }).error || 'Listo');
+        } catch {
+            alert('No se pudo aplicar la moderación');
+        }
+    };
+
+    const moderateChatMessageRow = async (messageId: string, action: 'hide' | 'show' | 'delete') => {
+        const token = authSession?.access_token;
+        if (!token) {
+            alert('Inicia sesión para moderar');
+            return;
+        }
+        if (action === 'delete' && !confirm('¿Eliminar este mensaje para todos?')) return;
+        const r = await moderateLiveChatMessage(sessionId, messageId, action, token);
+        if (!r.ok) alert(r.error || 'No se pudo completar');
+        void loadMessages();
+    };
 
     useEffect(() => {
         loadMessages();
@@ -132,19 +186,62 @@ export function MasterclassToolbar({
                 async (payload) => {
                     const msg = payload.new as any;
                     const body = String(msg?.message ?? msg?.content ?? '').trim();
-                    const { data: profile } = await supabaseLiveBrowser.from('profiles').select('id, full_name, nickname, avatar_url').eq('id', msg.user_id).maybeSingle();
-                    const newMessage = { id: msg.id, message: body, created_at: msg.created_at, user_id: msg.user_id, profiles: profile || null };
+                    let profile: any = null;
+                    if (msg.business_profile_id) {
+                        const { data: bp } = await supabaseLiveBrowser
+                            .from('business_profiles')
+                            .select('id, name, avatar_url, handle')
+                            .eq('id', msg.business_profile_id)
+                            .maybeSingle();
+                        if (bp) {
+                            profile = {
+                                id: msg.user_id,
+                                full_name: bp.name,
+                                avatar_url: bp.avatar_url,
+                                nickname: bp.handle,
+                                is_business: true,
+                            };
+                        }
+                    } else {
+                        const { data: p } = await supabaseLiveBrowser
+                            .from('profiles')
+                            .select('id, full_name, nickname, avatar_url')
+                            .eq('id', msg.user_id)
+                            .maybeSingle();
+                        profile = p;
+                    }
+                    if (!profile) scheduleChatReloadFromApi();
+                    const newMessage = {
+                        id: msg.id,
+                        message: body,
+                        created_at: msg.created_at,
+                        user_id: msg.user_id,
+                        business_profile_id: msg.business_profile_id ?? null,
+                        is_hidden: !!(msg as { is_hidden?: boolean }).is_hidden,
+                        deleted_at: (msg as { deleted_at?: string | null }).deleted_at ?? null,
+                        profiles: profile,
+                    };
                     setMessages(prev => {
                         if (prev.some(m => m.id === msg.id)) return prev;
-                        const filtered = prev.filter(m => !(m.id.startsWith?.('temp-') && m.message === body && m.user_id === msg.user_id));
+                        const filtered = prev.filter(m => !(String(m.id).startsWith('temp-') && m.message === body && m.user_id === msg.user_id));
                         return [...filtered, newMessage];
                     });
                 }
-            ).subscribe();
+            )
+            .on(
+                'postgres_changes',
+                { event: 'UPDATE', schema: 'public', table: 'live_chat_messages', filter: `session_id=eq.${sessionId}` },
+                () => { void loadMessages(); },
+            )
+            .subscribe();
         // Polling fallback every 5s (in case Realtime doesn't fire)
         const pollInterval = setInterval(loadMessages, 5000);
-        return () => { supabaseLiveBrowser.removeChannel(channel); clearInterval(pollInterval); };
-    }, [loadMessages, sessionId]);
+        return () => {
+            if (chatReloadTimerRef.current) clearTimeout(chatReloadTimerRef.current);
+            supabaseLiveBrowser.removeChannel(channel);
+            clearInterval(pollInterval);
+        };
+    }, [loadMessages, scheduleChatReloadFromApi, sessionId]);
 
     useEffect(() => { chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages]);
 
@@ -939,16 +1036,22 @@ export function MasterclassToolbar({
             <div className="flex border-b border-white/10 overflow-x-auto flex-shrink-0">
                 {tabs.map(t => (
                     <button key={t.id} onClick={() => setTab(t.id)}
-                        className={`flex-shrink-0 px-3 py-2.5 text-[10px] font-bold transition-all ${tab === t.id ? 'text-purple-400 border-b-2 border-purple-400' : 'text-gray-500 hover:text-gray-300'}`}>
+                        className={`flex-shrink-0 px-2.5 py-2 text-[10px] font-bold transition-all ${tab === t.id ? 'text-purple-400 border-b-2 border-purple-400' : 'text-gray-500 hover:text-gray-300'}`}>
                         {t.l}
                     </button>
                 ))}
             </div>
 
-            {/* Content */}
-            <div className="flex-1 overflow-y-auto p-3 space-y-3 live-scroll">
+            {/* Content — chat: scroll solo en mensajes, pie fijo; otras pestañas: scroll clásico */}
+            <div
+                className={
+                    tab === 'chat'
+                        ? 'flex min-h-0 flex-1 flex-col overflow-hidden p-3 pt-2'
+                        : 'live-scroll flex-1 space-y-3 overflow-y-auto p-3'
+                }
+            >
                 {tab === 'chat' ? (
-                    <div className="flex flex-col h-full -m-3">
+                    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
                         {showLoginForm && (
                             <LoginPromptModal
                                 sessionId={sessionId}
@@ -957,53 +1060,190 @@ export function MasterclassToolbar({
                                 message="Para chatear necesitas iniciar sesión o crear una cuenta"
                             />
                         )}
-                        <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
-                            {messages.length === 0 && <p className="text-gray-600 text-xs text-center py-8">No hay mensajes aún</p>}
-                            {messages.map(msg => (
-                                <div key={msg.id} className="flex items-start gap-2">
-                                    <div className="w-7 h-7 rounded-full bg-gradient-to-br from-purple-500 to-pink-500 flex items-center justify-center text-white text-[10px] font-bold flex-shrink-0">
-                                        {(msg.profiles?.nickname || msg.profiles?.full_name || '?')[0]?.toUpperCase()}
+                        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-0 py-1">
+                            {messages.length === 0 && <p className="text-gray-600 text-xs text-center py-6">No hay mensajes aún</p>}
+                            {messages.map((msg) => {
+                                const avatarUrl = liveChatAvatarSrc(msg.profiles);
+                                const displayName = liveChatDisplayName(msg.profiles);
+                                const uid = msg.user_id as string | undefined;
+                                const myId = authSession?.user?.id as string | undefined;
+                                const showMod =
+                                    isHost &&
+                                    uid &&
+                                    myId &&
+                                    uid !== myId &&
+                                    (!hostUserId || uid !== hostUserId);
+                                const showMsgMod = isHost && !String(msg.id).startsWith('temp-');
+                                return (
+                                    <div
+                                        key={msg.id}
+                                        className={`group flex items-start gap-2 ${(msg as { is_hidden?: boolean }).is_hidden ? 'rounded-lg border border-amber-500/25 bg-amber-500/5 px-1 py-0.5' : ''}`}
+                                    >
+                                        {avatarUrl ? (
+                                            // eslint-disable-next-line @next/next/no-img-element
+                                            <img
+                                                src={avatarUrl}
+                                                alt=""
+                                                className="mt-0.5 h-7 w-7 flex-shrink-0 rounded-full object-cover ring-1 ring-white/10"
+                                            />
+                                        ) : (
+                                            <div className="mt-0.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-purple-500 to-pink-500 text-[10px] font-bold text-white">
+                                                {displayName.charAt(0)?.toUpperCase() || '?'}
+                                            </div>
+                                        )}
+                                        <div className="min-w-0 flex-1">
+                                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                                <span className="text-[10px] font-bold text-purple-400">{displayName}</span>
+                                                {msg.profiles?.is_business && (
+                                                    <span className="rounded border border-blue-500/25 bg-blue-500/15 px-1 text-[8px] font-bold text-blue-300">
+                                                        Negocio
+                                                    </span>
+                                                )}
+                                                {(msg as { is_hidden?: boolean }).is_hidden && (
+                                                    <span className="rounded border border-amber-500/30 bg-amber-500/15 px-1 text-[8px] font-bold text-amber-200">
+                                                        Oculto
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <p className="text-xs text-white">{msg.message || (msg as { content?: string }).content || ''}</p>
+                                        </div>
+                                        {(showMsgMod || showMod) && (
+                                            <div className="flex shrink-0 flex-col items-end gap-1 self-start pt-0.5">
+                                                {showMsgMod && (
+                                                    <div className="flex items-center gap-0.5">
+                                                        {!(msg as { is_hidden?: boolean }).is_hidden ? (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => void moderateChatMessageRow(String(msg.id), 'hide')}
+                                                                className="rounded p-1 text-gray-500 transition-colors hover:bg-amber-500/15 hover:text-amber-300"
+                                                                title="Ocultar a espectadores"
+                                                            >
+                                                                <EyeOff className="h-3.5 w-3.5" />
+                                                            </button>
+                                                        ) : (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => void moderateChatMessageRow(String(msg.id), 'show')}
+                                                                className="rounded p-1 text-gray-500 transition-colors hover:bg-emerald-500/15 hover:text-emerald-300"
+                                                                title="Volver a mostrar"
+                                                            >
+                                                                <Eye className="h-3.5 w-3.5" />
+                                                            </button>
+                                                        )}
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => void moderateChatMessageRow(String(msg.id), 'delete')}
+                                                            className="rounded p-1 text-gray-500 transition-colors hover:bg-red-500/15 hover:text-red-400"
+                                                            title="Eliminar mensaje"
+                                                        >
+                                                            <Trash2 className="h-3.5 w-3.5" />
+                                                        </button>
+                                                    </div>
+                                                )}
+                                                {showMod && (
+                                                    <div className="flex items-center gap-0.5">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => void moderateChatUser(uid, 'mute')}
+                                                            className="rounded p-1 text-gray-500 transition-colors hover:bg-yellow-500/15 hover:text-yellow-400"
+                                                            title="Silenciar en el chat"
+                                                        >
+                                                            <VolumeX className="h-3.5 w-3.5" />
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => void moderateChatUser(uid, 'kick')}
+                                                            className="rounded p-1 text-gray-500 transition-colors hover:bg-orange-500/15 hover:text-orange-400"
+                                                            title="Expulsar (30 min)"
+                                                        >
+                                                            <UserX className="h-3.5 w-3.5" />
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => void moderateChatUser(uid, 'ban')}
+                                                            className="rounded p-1 text-gray-500 transition-colors hover:bg-red-500/15 hover:text-red-400"
+                                                            title="Bloquear del chat"
+                                                        >
+                                                            <Ban className="h-3.5 w-3.5" />
+                                                        </button>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
                                     </div>
-                                    <div>
-                                        <span className="text-[10px] font-bold text-purple-400">{msg.profiles?.nickname || msg.profiles?.full_name || 'Anónimo'}</span>
-                                        <p className="text-white text-xs">{msg.message || (msg as { content?: string }).content || ''}</p>
-                                    </div>
-                                </div>
-                            ))}
+                                );
+                            })}
                             <div ref={chatEndRef} />
                         </div>
-                        <div className="border-t border-white/10">
-                            {/* Logged-in user indicator */}
+                        <div className="flex-shrink-0 border-t border-white/10 bg-[#16171a]">
+                            {/* Logged-in user indicator — fila compacta */}
                             {authUserName ? (
-                                <div className="flex items-center gap-2 px-3 pt-2">
-                                    <div className="w-5 h-5 rounded-full bg-gradient-to-br from-green-400 to-emerald-500 flex items-center justify-center text-white text-[8px] font-bold flex-shrink-0">
-                                        {authUserName[0]?.toUpperCase()}
-                                    </div>
-                                    <span className="text-[10px] text-green-400 font-medium truncate">{authUserName}</span>
-                                    <button onClick={async () => { await supabase.auth.signOut(); setAuthSession(null); setAuthUserName(null); }}
-                                        className="ml-auto text-[9px] text-gray-500 hover:text-red-400 transition-colors">Cerrar sesión</button>
+                                <div className="flex items-center gap-1.5 px-2.5 pt-1.5 pb-0.5">
+                                    {authAvatarUrl ? (
+                                        // eslint-disable-next-line @next/next/no-img-element
+                                        <img
+                                            src={authAvatarUrl}
+                                            alt=""
+                                            className="h-4 w-4 flex-shrink-0 rounded-full object-cover ring-1 ring-white/15"
+                                        />
+                                    ) : (
+                                        <div className="flex h-4 w-4 flex-shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-green-400 to-emerald-500 text-[7px] font-bold text-white">
+                                            {authUserName[0]?.toUpperCase()}
+                                        </div>
+                                    )}
+                                    <span className="min-w-0 flex-1 truncate text-[10px] font-medium text-green-400">{authUserName}</span>
+                                    <button
+                                        type="button"
+                                        onClick={async () => {
+                                            await supabase.auth.signOut();
+                                            setAuthSession(null);
+                                            setAuthUserName(null);
+                                        }}
+                                        className="shrink-0 text-[9px] text-gray-500 transition-colors hover:text-red-400"
+                                    >
+                                        Cerrar sesión
+                                    </button>
                                 </div>
                             ) : (
-                                <button onClick={() => setShowLoginForm(true)}
-                                    className="flex items-center gap-2 px-3 pt-2 text-[10px] text-gray-500 hover:text-purple-400 transition-colors">
+                                <button
+                                    type="button"
+                                    onClick={() => setShowLoginForm(true)}
+                                    className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[10px] text-gray-500 transition-colors hover:text-purple-400"
+                                >
                                     🔑 Iniciar sesión para chatear
                                 </button>
                             )}
-                            {/* Quick Emojis */}
-                            <div className="flex items-center gap-1 px-3 pt-2 overflow-x-auto scrollbar-none">
-                                {QUICK_EMOJIS.map(e => (
-                                    <button key={e} onClick={() => setNewMsg(prev => prev + e)}
-                                        className="text-lg p-1 rounded-lg hover:bg-white/10 active:scale-125 transition-transform flex-shrink-0">{e}</button>
-                                ))}
-                            </div>
-                            <div className="flex gap-2 p-3">
-                                <input value={newMsg} onChange={e => setNewMsg(e.target.value)}
-                                    onKeyDown={e => e.key === 'Enter' && sendChatMessage()}
-                                    placeholder="Enviar mensaje..." maxLength={500}
-                                    className="flex-1 bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-purple-500" />
-                                <button onClick={sendChatMessage} disabled={!newMsg.trim() || sending}
-                                    className="p-2 text-purple-400 hover:bg-white/5 rounded-xl disabled:opacity-40">
-                                    <Send className="w-5 h-5" />
+                            {/* Emojis rápidos: host y espectadores con sesión */}
+                            {authUserName && (
+                                <div className="flex items-center gap-0.5 overflow-x-auto px-2.5 pb-0.5 pt-1 scrollbar-none">
+                                    {QUICK_EMOJIS.map((e) => (
+                                        <button
+                                            key={e}
+                                            type="button"
+                                            onClick={() => setNewMsg((prev) => prev + e)}
+                                            className="flex-shrink-0 rounded-md p-0.5 text-[15px] leading-none transition-transform hover:bg-white/10 active:scale-110"
+                                        >
+                                            {e}
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                            <div className="flex gap-1.5 px-2.5 pb-2 pt-1">
+                                <input
+                                    value={newMsg}
+                                    onChange={(e) => setNewMsg(e.target.value)}
+                                    onKeyDown={(e) => e.key === 'Enter' && sendChatMessage()}
+                                    placeholder="Enviar mensaje..."
+                                    maxLength={500}
+                                    className="min-w-0 flex-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-sm text-white placeholder-gray-500 focus:border-purple-500 focus:outline-none"
+                                />
+                                <button
+                                    type="button"
+                                    onClick={sendChatMessage}
+                                    disabled={!newMsg.trim() || sending}
+                                    className="shrink-0 rounded-lg p-1.5 text-purple-400 transition-colors hover:bg-white/5 disabled:opacity-40"
+                                >
+                                    <Send className="h-4 w-4" />
                                 </button>
                             </div>
                         </div>
@@ -1644,7 +1884,7 @@ export function MasterclassToolbar({
                 ) : tab === 'youtube' ? (
                     <>
                         <h4 className="text-xs font-bold text-gray-400 uppercase flex items-center gap-1">
-                            <VideoIcon className="w-3 h-3 text-red-500" /> Reproducir Video Externo
+                            <Video className="w-3 h-3 text-red-500" /> Reproducir Video Externo
                         </h4>
                         <p className="text-[10px] text-gray-500">Pega un link de video y todos los viewers lo verán sincronizado. Solo tú controlas el play/pause.</p>
                         <div className="flex gap-2">

@@ -41,8 +41,14 @@ interface LiveCard {
 
 export default function SocialFeedPage() {
     const { activeBusinessProfile } = useBusinessProfile();
-    const [user, setUser] = useState<any>(null);
-    const [profile, setProfile] = useState<any>(null);
+    // Restore cached profile from sessionStorage for instant render (no flash)
+    const [user, setUser] = useState<any>(() => {
+        try { const u = sessionStorage.getItem('gp_dash_user'); return u ? JSON.parse(u) : null; } catch { return null; }
+    });
+    const [profile, setProfile] = useState<any>(() => {
+        try { const p = sessionStorage.getItem('gp_dash_profile'); return p ? JSON.parse(p) : null; } catch { return null; }
+    });
+    const [profileLoading, setProfileLoading] = useState(true);
     const [token, setToken] = useState<string | null>(null);
     const [posts, setPosts] = useState<Post[]>([]);
     const [page, setPage] = useState(0);
@@ -58,6 +64,9 @@ export default function SocialFeedPage() {
             await supabase.auth.getUser();
             const { data } = await supabase.auth.getSession();
             if (!data.session) { window.location.href = '/login'; return; }
+
+            // Persist user so next render is instant
+            try { sessionStorage.setItem('gp_dash_user', JSON.stringify(data.session.user)); } catch { /* noop */ }
             setUser(data.session.user);
             setToken(data.session.access_token);
 
@@ -79,7 +88,11 @@ export default function SocialFeedPage() {
             } catch {
                 /* noop */
             }
+
+            // Persist profile so next render is instant (no more "Usuario" flash)
+            try { sessionStorage.setItem('gp_dash_profile', JSON.stringify(merged)); } catch { /* noop */ }
             setProfile(merged);
+            setProfileLoading(false);
             const m = merged as { cover_url?: string | null; cover_focal_x?: unknown; cover_focal_y?: unknown } | null;
             if (m?.cover_url) setCoverUrl(String(m.cover_url));
             setCoverFocalX(clampCoverFocal(m?.cover_focal_x));
@@ -173,11 +186,19 @@ export default function SocialFeedPage() {
         setPosts(p => p.filter(post => post.id !== id));
     };
 
-    const [coverUrl, setCoverUrl] = useState<string | null>(null);
-    const [coverFocalX, setCoverFocalX] = useState(0.5);
-    const [coverFocalY, setCoverFocalY] = useState(0.5);
+    // Restore cover from cache for instant render (no loading delay)
+    const [coverUrl, setCoverUrl] = useState<string | null>(() => {
+        try { const p = sessionStorage.getItem('gp_dash_profile'); if (p) { const prof = JSON.parse(p); return prof?.cover_url || null; } return null; } catch { return null; }
+    });
+    const [coverFocalX, setCoverFocalX] = useState<number>(() => {
+        try { const p = sessionStorage.getItem('gp_dash_profile'); if (p) { const prof = JSON.parse(p); const v = Number(prof?.cover_focal_x); return isNaN(v) ? 0.5 : Math.min(1, Math.max(0, v)); } return 0.5; } catch { return 0.5; }
+    });
+    const [coverFocalY, setCoverFocalY] = useState<number>(() => {
+        try { const p = sessionStorage.getItem('gp_dash_profile'); if (p) { const prof = JSON.parse(p); const v = Number(prof?.cover_focal_y); return isNaN(v) ? 0.5 : Math.min(1, Math.max(0, v)); } return 0.5; } catch { return 0.5; }
+    });
     const [coverUploading, setCoverUploading] = useState(false);
     const [showFocalSlider, setShowFocalSlider] = useState(false);
+
 
     const handleCoverUpload = async (file: File) => {
         if (!token || !user) return;
@@ -285,19 +306,29 @@ export default function SocialFeedPage() {
 
                 {/* ── LEFT: Mini Profile ─────────────────────────────────── */}
                 <aside className="hidden lg:flex flex-col gap-3 sticky top-4">
-                    {/* Own Profile Card */}
-                    <Link href={user ? `/perfil/${profile?.nickname?.replace(/^@+/, '') || user.id}` : '#'}
-                        className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 flex items-center gap-3 hover:shadow-md transition-shadow group">
-                        <div className="w-12 h-12 rounded-full bg-gradient-to-br from-red-400 to-pink-600 flex items-center justify-center text-white font-bold overflow-hidden ring-2 ring-white shadow">
-                            {profile?.avatar_url
-                                ? <img src={profile.avatar_url} alt="" className="w-full h-full object-cover" />
-                                : initial}
+                    {/* Own Profile Card – skeleton while profile loads */}
+                    {profileLoading && !profile ? (
+                        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 flex items-center gap-3">
+                            <div className="w-12 h-12 rounded-full bg-gray-200 animate-pulse flex-shrink-0" />
+                            <div className="flex-1 space-y-2">
+                                <div className="h-3 bg-gray-200 rounded animate-pulse w-3/4" />
+                                <div className="h-2 bg-gray-100 rounded animate-pulse w-1/2" />
+                            </div>
                         </div>
-                        <div className="min-w-0">
-                            <p className="font-semibold text-sm text-gray-900 group-hover:text-red-500 transition-colors truncate">{displayName}</p>
-                            <p className="text-[11px] text-gray-400">Ver mi perfil →</p>
-                        </div>
-                    </Link>
+                    ) : (
+                        <Link href={user ? `/perfil/${profile?.nickname?.replace(/^@+/, '') || user.id}` : '#'}
+                            className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 flex items-center gap-3 hover:shadow-md transition-shadow group">
+                            <div className="w-12 h-12 rounded-full bg-gradient-to-br from-red-400 to-pink-600 flex items-center justify-center text-white font-bold overflow-hidden ring-2 ring-white shadow">
+                                {profile?.avatar_url
+                                    ? <img src={profile.avatar_url} alt="" className="w-full h-full object-cover" />
+                                    : initial}
+                            </div>
+                            <div className="min-w-0">
+                                <p className="font-semibold text-sm text-gray-900 group-hover:text-red-500 transition-colors truncate">{displayName}</p>
+                                <p className="text-[11px] text-gray-400">Ver mi perfil →</p>
+                            </div>
+                        </Link>
+                    )}
 
                     {/* Quick links */}
                     <GlobalQuickLinks />

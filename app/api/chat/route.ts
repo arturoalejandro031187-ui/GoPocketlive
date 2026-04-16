@@ -2,6 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth/middleware';
 import { supabaseLiveDataAdmin } from '@/lib/supabase/multi-client';
 import { insertLiveChatMessage } from '@/lib/live/chat-messages-insert';
+import {
+    isMissingChatModerationColumnsError,
+    LIVE_CHAT_SELECT_BASE,
+    LIVE_CHAT_SELECT_WITH_MODERATION,
+} from '@/lib/live/liveChatMessagesColumns';
 
 export const dynamic = 'force-dynamic';
 const PODCAST_SHOUTOUT_PREFIX = '__POCKET_SHOUTOUT__|';
@@ -58,6 +63,15 @@ function moderateMessage(text: string): { blocked: boolean; reason?: string } {
     return { blocked: false };
 }
 
+async function getOptionalEffectiveUserId(req: NextRequest): Promise<string | null> {
+    try {
+        const a = await requireAuth(req);
+        return a.effectiveUserId;
+    } catch {
+        return null;
+    }
+}
+
 // GET: Obtener mensajes del chat con perfiles (sin FK join para evitar errores de schema cache)
 export async function GET(req: NextRequest) {
     try {
@@ -71,21 +85,65 @@ export async function GET(req: NextRequest) {
 
         const admin = supabaseLiveDataAdmin();
 
-        // 1. Obtener mensajes sin join de FK (evita error de schema cache)
-        const { data: rawMessages, error } = await admin
-            .from('live_chat_messages')
-            .select('*')
-            .eq('session_id', sessionId)
-            .order('created_at', { ascending: true })
-            .limit(200);
+        // 1. Mensajes (columnas de moderación opcionales hasta aplicar migración en Live DB)
+        let rawMessages: any[] | null = null;
+        let selErr: { message: string } | null = null;
+        const q = () =>
+            admin
+                .from('live_chat_messages')
+                .select(LIVE_CHAT_SELECT_WITH_MODERATION)
+                .eq('session_id', sessionId)
+                .order('created_at', { ascending: true })
+                .limit(200);
+        let res = await q();
+        rawMessages = res.data;
+        selErr = res.error;
+        if (selErr && isMissingChatModerationColumnsError(selErr.message)) {
+            res = await admin
+                .from('live_chat_messages')
+                .select(LIVE_CHAT_SELECT_BASE)
+                .eq('session_id', sessionId)
+                .order('created_at', { ascending: true })
+                .limit(200);
+            rawMessages = res.data;
+            selErr = res.error;
+        }
+        const error = selErr;
 
         if (error) return NextResponse.json({ error: error.message }, { status: 500 });
         if (!rawMessages || rawMessages.length === 0) return NextResponse.json({ messages: [] });
 
-        const messages = rawMessages.map((m: any) => ({
+        let messages = rawMessages.map((m: any) => ({
             ...m,
             message: m.message ?? m.content ?? '',
         }));
+
+        const viewerId = await getOptionalEffectiveUserId(req);
+        let canSeeHidden = false;
+        if (viewerId) {
+            const { data: sess } = await admin
+                .from('live_sessions')
+                .select('host_id')
+                .eq('id', sessionId)
+                .maybeSingle();
+            if (sess?.host_id === viewerId) canSeeHidden = true;
+            else {
+                const { data: prof } = await admin
+                    .from('profiles')
+                    .select('is_admin')
+                    .eq('id', viewerId)
+                    .maybeSingle();
+                if (prof?.is_admin) canSeeHidden = true;
+            }
+        }
+
+        messages = messages.filter((m: any) => {
+            if (m.deleted_at) return false;
+            if (!canSeeHidden && m.is_hidden) return false;
+            return true;
+        });
+
+        if (messages.length === 0) return NextResponse.json({ messages: [] });
 
         // 2. Obtener perfiles de los usuarios y perfiles de negocio únicos
         const userIds = [...new Set(messages.map(m => m.user_id).filter(Boolean))];
@@ -183,19 +241,35 @@ export async function POST(req: NextRequest) {
         if (!isHost) {
             const banRes = await admin
                 .from('live_chat_bans')
-                .select('id, action')
+                .select('id, action, session_id, expires_at')
                 .eq('user_id', auth.effectiveUserId)
                 .in('action', ['ban', 'mute'])
-                .eq('is_active', true)
-                .maybeSingle();
+                .eq('is_active', true);
             if (banRes.error) {
                 console.warn('[chat] live_chat_bans omitido:', banRes.error.message);
-            } else if (banRes.data) {
-                const ban = banRes.data;
-                const reason = ban.action === 'ban'
-                    ? 'Estás bloqueado y no puedes participar en el chat'
-                    : 'Estás silenciado y no puedes enviar mensajes';
-                return NextResponse.json({ error: reason }, { status: 403 });
+            } else {
+                const now = Date.now();
+                const rows = (banRes.data ?? []) as {
+                    action?: string;
+                    session_id?: string | null;
+                    expires_at?: string | null;
+                }[];
+                const ban = rows.find((b) => {
+                    if (b.expires_at) {
+                        const t = new Date(b.expires_at).getTime();
+                        if (Number.isFinite(t) && t <= now) return false;
+                    }
+                    const globalBan = b.session_id == null;
+                    const sessionBan = b.session_id === session_id;
+                    return globalBan || sessionBan;
+                });
+                if (ban) {
+                    const reason =
+                        ban.action === 'ban'
+                            ? 'Estás bloqueado y no puedes participar en el chat'
+                            : 'Estás silenciado y no puedes enviar mensajes';
+                    return NextResponse.json({ error: reason }, { status: 403 });
+                }
             }
         }
 

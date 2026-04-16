@@ -63,6 +63,37 @@ const PACK_CAPIBARAS: EmojiPack = {
 };
 
 const LOCAL_PACKS: EmojiPack[] = [
+    {
+        id: 'cat-pack-v1',
+        name: 'Caty Kawaii',
+        description: '¡Los gatitos más adorables han llegado! 16 expresiones Kawaii para derretir corazones en tus lives. 🐾✨',
+        category: 'stickers',
+        price_coins: 499,
+        preview_emoji: '🐱',
+        preview_image: '/emojis/cats/cat_happy.png',
+        is_new: true,
+        rarity: 'épico',
+        gradient: 'from-pink-400 via-rose-300 to-purple-500', // Más vibrante
+        tags: ['kawaii', 'gatos', 'cute', 'aesthetic', 'nuevo'],
+        reactions: [
+            { name: 'Gatito Feliz',     emoji: '😄', image: '/emojis/cats/cat_happy.png' },
+            { name: 'Gatito Risa',      emoji: '😂', image: '/emojis/cats/cat_laughing.png' },
+            { name: 'Gatito Triste',    emoji: '😢', image: '/emojis/cats/cat_sad.png' },
+            { name: 'Gatito Llanto',    emoji: '😭', image: '/emojis/cats/cat_crying.png' },
+            { name: 'Gatito Furia',     emoji: '😡', image: '/emojis/cats/cat_angry.png' },
+            { name: 'Gatito Amor',      emoji: '❤️', image: '/emojis/cats/cat_love.png' },
+            { name: 'Gatito Cool',      emoji: '😎', image: '/emojis/cats/cat_cool.png' },
+            { name: 'Gatito Sudor',     emoji: '😅', image: '/emojis/cats/cat_sweat.png' },
+            { name: 'Gatito Sonrojo',   emoji: '😊', image: '/emojis/cats/cat_blush.png' },
+            { name: 'Gatito Blank',     emoji: '😐', image: '/emojis/cats/cat_blank.png' },
+            { name: 'Gatito Guiño',     emoji: '😉', image: '/emojis/cats/cat_wink.png' },
+            { name: 'Gatito Preocupado', emoji: '😟', image: '/emojis/cats/cat_worried.png' },
+            { name: 'Gatito Shock',     emoji: '😱', image: '/emojis/cats/cat_shock.png' },
+            { name: 'Gatito Payaso',    emoji: '🤡', image: '/emojis/cats/cat_clown.png' },
+            { name: 'Gatito Fantasma',  emoji: '👻', image: '/emojis/cats/cat_ghost.png' },
+            { name: 'Gatito Fiesta',    emoji: '🎉', image: '/emojis/cats/cat_party.png' },
+        ],
+    },
     PACK_CAPIBARAS,
     {
         id: 'neon-vibes-v1',
@@ -128,26 +159,92 @@ const LOCAL_PACKS: EmojiPack[] = [
             { emoji: '🔥', name: 'Gato Fuego',        image: '/emojis/gatitos/gato_fuego.png' },
         ],
     },
+    {
+        id: 'pixel-pack-v1',
+        name: 'Pixel Retro',
+        description: '\u00a1Vuelve a lo retro! 16 reacciones en estilo pixel-art cl\u00e1sicas para tus lives. Alta nostalgia garantizada. \ud83c\udfae',
+        category: 'reacciones',
+        price_coins: 499,
+        preview_emoji: '\ud83d\udc7e',
+        preview_image: '/emojis/pixel/pixel_smile.png',
+        is_new: true,
+        rarity: '\u00e9pico',
+        gradient: 'from-green-500 via-emerald-500 to-blue-600',
+        tags: ['retro', 'pixel', 'arcade', 'gaming'],
+        reactions: [
+            { emoji: '\ud83d\ude42', name: 'Pixel Smile',      image: '/emojis/pixel/pixel_smile.png' },
+            { emoji: '\ud83d\ude04', name: 'Pixel Grin',       image: '/emojis/pixel/pixel_laughing.png' },
+            { emoji: '\u2639\ufe0f', name: 'Pixel Sad',        image: '/emojis/pixel/pixel_sad.png' },
+            { emoji: '\ud83d\ude22', name: 'Pixel Cry',        image: '/emojis/pixel/pixel_crying.png' },
+            { emoji: '\ud83d\ude21', name: 'Pixel Rage',       image: '/emojis/pixel/pixel_angry.png' },
+            { emoji: '\ud83d\ude0d', name: 'Pixel Love',       image: '/emojis/pixel/pixel_love.png' },
+            { emoji: '\ud83d\ude0e', name: 'Pixel Cool',       image: '/emojis/pixel/pixel_cool.png' },
+            { emoji: '\ud83d\ude05', name: 'Pixel Sweat',      image: '/emojis/pixel/pixel_sweating.png' },
+            { emoji: '\ud83d\ude0a', name: 'Pixel Blush',      image: '/emojis/pixel/pixel_blush.png' },
+            { emoji: '\ud83d\ude10', name: 'Pixel Blank',      image: '/emojis/pixel/pixel_blank.png' },
+            { emoji: '\ud83d\ude09', name: 'Pixel Wink',       image: '/emojis/pixel/pixel_wink.png' },
+            { emoji: '\ud83d\ude1f', name: 'Pixel Worried',    image: '/emojis/pixel/pixel_worried.png' },
+            { emoji: '\ud83d\ude02', name: 'Pixel LOL',        image: '/emojis/pixel/pixel_joy.png' },
+            { emoji: '\ud83e\udd21', name: 'Pixel Clown',      image: '/emojis/pixel/pixel_clown.png' },
+            { emoji: '\ud83d\udc7b', name: 'Pixel Ghost',      image: '/emojis/pixel/pixel_ghost.png' },
+            { emoji: '\ud83d\ude31', name: 'Pixel Shock',      image: '/emojis/pixel/pixel_shock.png' },
+        ],
+    },
+    {
+        id: 'kawaii-yellow-v1',
+        name: 'Kawaii Faces',
+        description: '18 expresiones adorables con estilo de pegatina. ¡Ideales para darle un toque tierno a tus publicaciones! ✨',
+        category: 'stickers',
+        price_coins: 499,
+        preview_emoji: '😊',
+        preview_image: '/emojis/kawaii-yellow/kawaii_happy.png',
+        is_new: true,
+        rarity: 'épico',
+        gradient: 'from-yellow-300 via-amber-200 to-orange-400',
+        tags: ['kawaii', 'sticker', 'yellow', 'cute', 'nuevo'],
+        reactions: [
+            { name: 'Feliz', image: '/emojis/kawaii-yellow/kawaii_happy.png', emoji: '😊' },
+            { name: 'Risa', image: '/emojis/kawaii-yellow/kawaii_laugh.png', emoji: '😂' },
+            { name: 'Lengua', image: '/emojis/kawaii-yellow/kawaii_wink_tongue.png', emoji: '😜' },
+            { name: 'Amor', image: '/emojis/kawaii-yellow/kawaii_love.png', emoji: '😍' },
+            { name: 'Shock', image: '/emojis/kawaii-yellow/kawaii_shock.png', emoji: '😱' },
+            { name: 'Triste', image: '/emojis/kawaii-yellow/kawaii_sad.png', emoji: '😢' },
+            { name: 'Sorpresa', image: '/emojis/kawaii-yellow/kawaii_surprise.png', emoji: '😮' },
+            { name: 'Llanto', image: '/emojis/kawaii-yellow/kawaii_crying.png', emoji: '😭' },
+            { name: 'Sueño', image: '/emojis/kawaii-yellow/kawaii_sleep.png', emoji: '😴' },
+            { name: 'Tímido', image: '/emojis/kawaii-yellow/kawaii_shy.png', emoji: '😊' },
+            { name: 'Beso', image: '/emojis/kawaii-yellow/kawaii_kiss.png', emoji: '😘' },
+            { name: 'Giggle', image: '/emojis/kawaii-yellow/kawaii_giggle.png', emoji: '🤭' },
+            { name: 'Confundido', image: '/emojis/kawaii-yellow/kawaii_confused.png', emoji: '😕' },
+            { name: 'Wink 2', image: '/emojis/kawaii-yellow/kawaii_wink_tongue_alt.png', emoji: '😉' },
+            { name: 'Estrellas', image: '/emojis/kawaii-yellow/kawaii_excited.png', emoji: '🤩' },
+            { name: 'Sonrojo', image: '/emojis/kawaii-yellow/kawaii_blush.png', emoji: '🥰' },
+            { name: 'Duda', image: '/emojis/kawaii-yellow/kawaii_doubt.png', emoji: '🤨' },
+            { name: 'Secreto', image: '/emojis/kawaii-yellow/kawaii_hidden_giggle.png', emoji: '🤭' },
+        ],
+    },
 ];
 
 /* Helper: renderiza imagen o emoji de fallback con estilo de sticker premium */
 function EmojiThumb({ reaction, size = 'md', animate = true }: { reaction: EmojiReaction; size?: 'sm' | 'md' | 'lg', animate?: boolean }) {
-    const dims = size === 'lg' ? 84 : size === 'md' ? 48 : 32;
+    const dims = size === 'lg' ? 63 : size === 'md' ? 36 : 24;
     const borderSize = size === 'lg' ? 'border-4' : 'border-2';
     
     if (reaction.image) {
+        const isSticker = reaction.image.includes('/emojis/');
         return (
-            <div className={`relative flex items-center justify-center rounded-full bg-white shadow-xl ${borderSize} border-white overflow-hidden shrink-0 ${animate ? 'hover:scale-115 transition-transform duration-200' : ''}`}
-                 style={{ width: dims, height: dims }}>
+            <div className={`relative flex items-center justify-center shrink-0 ${animate ? 'hover:scale-115 transition-transform duration-200' : ''}`}
+                 style={{ width: dims + (isSticker ? 10 : 0), height: dims + (isSticker ? 10 : 0) }}>
                 <Image
                     src={reaction.image}
                     alt={reaction.name}
-                    width={dims}
-                    height={dims}
-                    className="object-cover scale-110" // Escala ligera para asegurar que cubra bien el circulo
+                    width={dims + (isSticker ? 10 : 0)}
+                    height={dims + (isSticker ? 10 : 0)}
+                    className="object-contain"
                 />
-                {/* Overlay sutil de brillo (glossy) */}
-                <div className="absolute inset-0 bg-gradient-to-tr from-transparent via-white/10 to-white/30 pointer-events-none" />
+                {!isSticker && (
+                    <div className="absolute inset-0 bg-gradient-to-tr from-transparent via-white/10 to-white/30 pointer-events-none rounded-full" />
+                )}
             </div>
         );
     }
@@ -313,8 +410,8 @@ export default function TiendaEmojisPage() {
                             <Image
                                 src="/emojis/capibaras/capy_happy.png"
                                 alt="Pack Capibaras"
-                                width={120}
-                                height={120}
+                                width={90}
+                                height={90}
                                 className="object-contain"
                             />
                         </div>
@@ -402,12 +499,12 @@ export default function TiendaEmojisPage() {
                                         <Image
                                             src={pack.preview_image}
                                             alt={pack.name}
-                                            width={80}
-                                            height={80}
+                                            width={60}
+                                            height={60}
                                             className="object-contain drop-shadow-xl group-hover:scale-110 transition-transform duration-200"
                                         />
                                     ) : (
-                                        <span className="text-5xl drop-shadow-lg group-hover:scale-110 transition-transform duration-200 select-none">
+                                        <span className="text-[2.25rem] drop-shadow-lg group-hover:scale-110 transition-transform duration-200 select-none">
                                             {pack.preview_emoji}
                                         </span>
                                     )}
@@ -436,16 +533,16 @@ export default function TiendaEmojisPage() {
                                     {/* Reactions preview */}
                                     <div className="flex items-center gap-1 mb-3 overflow-hidden">
                                         {pack.reactions.slice(0, 6).map((r, i) => (
-                                            <div key={i} title={r.name} className="w-7 h-7 flex items-center justify-center bg-white/10 rounded-lg hover:bg-white/20 transition-colors shrink-0 overflow-hidden">
+                                            <div key={i} title={r.name} className="w-[21px] h-[21px] flex items-center justify-center bg-white/10 rounded-lg hover:bg-white/20 transition-colors shrink-0 overflow-hidden">
                                                 {r.image ? (
-                                                    <Image src={r.image} alt={r.name} width={24} height={24} className="object-contain" />
+                                                    <Image src={r.image} alt={r.name} width={18} height={18} className="object-contain" />
                                                 ) : (
-                                                    <span className="text-base">{r.emoji.charAt(0)}</span>
+                                                    <span className="text-xs">{r.emoji.charAt(0)}</span>
                                                 )}
                                             </div>
                                         ))}
                                         {pack.reactions.length > 6 && (
-                                            <div className="w-7 h-7 flex items-center justify-center text-[9px] font-bold text-white/50 bg-white/5 rounded-lg shrink-0">
+                                            <div className="w-[21px] h-[21px] flex items-center justify-center text-[9px] font-bold text-white/50 bg-white/5 rounded-lg shrink-0">
                                                 +{pack.reactions.length - 6}
                                             </div>
                                         )}
@@ -502,7 +599,7 @@ export default function TiendaEmojisPage() {
                     >
                         {/* Header */}
                         <div className={`bg-gradient-to-br ${selectedPack.gradient} p-8 flex flex-col items-center`}>
-                            <span className="text-7xl drop-shadow-2xl mb-3 select-none">{selectedPack.preview_emoji}</span>
+                            <span className="text-[54px] leading-none drop-shadow-2xl mb-3 select-none">{selectedPack.preview_emoji}</span>
                             <h2 className="text-2xl font-black text-white">{selectedPack.name}</h2>
                             <span className="text-white/80 text-xs mt-1 capitalize">{selectedPack.rarity} · {selectedPack.reactions.length} reacciones</span>
                         </div>

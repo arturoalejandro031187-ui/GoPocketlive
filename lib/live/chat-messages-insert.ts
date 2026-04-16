@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { LIVE_CHAT_SELECT_BASE } from '@/lib/live/liveChatMessagesColumns';
 
 type Admin = SupabaseClient;
 
@@ -13,6 +14,7 @@ export async function insertLiveChatMessage(
         session_id: string;
         user_id: string;
         message: string;
+        business_profile_id?: string | null;
         metadata?: Record<string, unknown>;
     }
 ): Promise<{ data: unknown; error: { message: string } | null }> {
@@ -28,7 +30,7 @@ export async function insertLiveChatMessage(
     let res = await admin
         .from('live_chat_messages')
         .insert({ ...base, content: text } as Record<string, unknown>)
-        .select('*')
+        .select(LIVE_CHAT_SELECT_BASE)
         .single();
 
     const errMsg = res.error?.message || '';
@@ -41,7 +43,7 @@ export async function insertLiveChatMessage(
         res = await admin
             .from('live_chat_messages')
             .insert(base)
-            .select('*')
+            .select(LIVE_CHAT_SELECT_BASE)
             .single();
     }
 
@@ -60,7 +62,7 @@ export async function insertLiveChatMessage(
         res = await admin
             .from('live_chat_messages')
             .insert(legacy as Record<string, unknown>)
-            .select('*')
+            .select(LIVE_CHAT_SELECT_BASE)
             .single();
     }
 

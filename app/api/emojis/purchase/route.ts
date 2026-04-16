@@ -12,6 +12,9 @@ const PACK_CATALOG: Record<string, { name: string; price_coins: number }> = {
     'neon-vibes-v1':      { name: 'Neon Vibes',        price_coins: 250 },
     'luxury-gold-v1':     { name: 'Luxury Gold',       price_coins: 500 },
     'gatitos-3d-v1':      { name: 'Gatitos 3D',        price_coins: 499 },
+    'pixel-pack-v1':      { name: 'Pixel Retro',       price_coins: 499 },
+    'cat-pack-v1':        { name: 'Caty Kawaii',       price_coins: 499 },
+    'kawaii-yellow-v1':   { name: 'Kawaii Faces',      price_coins: 499 },
 };
 
 /**

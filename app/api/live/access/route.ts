@@ -408,17 +408,21 @@ export async function PATCH(req: NextRequest) {
 
                 if (apiKey && apiSecret && livekitUrl) {
                     const { RoomServiceClient } = await import('livekit-server-sdk');
+                    const { resolveLiveKitIdentityForProfileUserId } = await import(
+                        '@/lib/live/resolveLiveKitParticipantIdentity'
+                    );
                     const roomService = new RoomServiceClient(livekitUrl, apiKey, apiSecret);
-                    
-                    // The identity for viewers is "viewer-{userId}" as defined in token/route.ts
-                    const targetIdentity = `viewer-${user_id}`;
-                    
-                    await roomService.updateParticipant(session_id, targetIdentity, undefined, {
+                    const resolved =
+                        (await resolveLiveKitIdentityForProfileUserId(roomService, session_id, user_id)) ??
+                        `viewer-${user_id}`;
+                    await roomService.updateParticipant(session_id, resolved, undefined, {
                         canPublish: action === 'approve_voice',
                         canSubscribe: true,
                         canPublishData: true,
                     });
-                    console.log(`[AccessAPI] LiveKit permissions updated for ${targetIdentity}: canPublish=${action === 'approve_voice'}`);
+                    console.log(
+                        `[AccessAPI] LiveKit permissions updated for ${resolved}: canPublish=${action === 'approve_voice'}`
+                    );
                 }
             } catch (lkErr: any) {
                 console.error('[AccessAPI] LiveKit sync failed (ignoring):', lkErr.message);

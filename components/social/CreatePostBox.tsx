@@ -17,6 +17,9 @@ import { extractFirstUnfurlUrl } from '@/lib/link-preview/extractFirstUnfurlUrl'
 import { LinkPreviewCard } from '@/components/social/LinkPreviewCard';
 import { PremiumEmojiPicker } from '@/components/social/PremiumEmojiPicker';
 
+/** Archivo subido o sticker premium (URL pública); no mezclar `file` en stickers. */
+type ComposerPostImage = { kind: 'file'; file: File; preview: string } | { kind: 'sticker'; preview: string };
+
 interface Props {
     token: string;
     userId: string;
@@ -76,7 +79,7 @@ export default function CreatePostBox({
     const inGroup = typeof communityId === 'string' && communityId.length > 0;
     const [body, setBody] = useState('');
     const [focused, setFocused] = useState(false);
-    const [images, setImages] = useState<{ file: File; preview: string }[]>([]);
+    const [images, setImages] = useState<ComposerPostImage[]>([]);
     const [uploading, setUploading] = useState(false);
     const [showEmojis, setShowEmojis] = useState(false);
     const [postAudience, setPostAudience] = useState<'public' | 'followers' | 'subscribers'>('public');
@@ -155,8 +158,6 @@ export default function CreatePostBox({
         insertMention
     } = useMentionAutocomplete(token, body, setBody, textareaRef);
 
-    const EMOJIS = ['😀', '😂', '😍', '😭', '🙏', '🔥', '❤️', '✨', '👍', '🎉', '😊', '🙌'];
-
     const placeholderFirstName = (finalDisplayName.split(/\s+/).filter(Boolean)[0] || finalDisplayName || 'Usuario').trim();
     const initial = (finalDisplayName[0] || 'U').toUpperCase();
     const isExpanded = focused || body.trim().length > 0 || images.length > 0;
@@ -164,15 +165,25 @@ export default function CreatePostBox({
     const composerRingVariant = finalRingColor !== undefined ? 'profile' : 'composerPlaceholder';
     const composerRingColorKey = normalizeAvatarRingColor(finalRingColor);
 
+    const toolbarActionClass =
+        'flex items-center gap-1.5 text-[13px] font-semibold text-gray-600 hover:bg-gray-50 px-3 py-2 rounded-full transition-colors disabled:opacity-40 whitespace-nowrap';
+    const toolbarIconClass = 'w-5 h-5 shrink-0 text-gray-500';
+    const quickBarActionClass =
+        'flex flex-1 min-w-0 items-center justify-center gap-2 text-[13px] font-semibold text-gray-600 hover:bg-gray-50 py-2 rounded-xl transition-colors';
+    /** Abre hacia arriba: evita recorte por ancestros con overflow o bordes de pantalla bajos. */
+    const emojiPopoverWrapClass =
+        'absolute left-1/2 bottom-full z-[120] mb-3 max-w-[min(100vw-1rem,340px)] -translate-x-1/2 animate-in slide-in-from-bottom-2 zoom-in-95 duration-100';
+
+
     const handleFiles = (files: FileList | null) => {
         if (!files) return;
         const remaining = 15 - images.length;
         const picked = Array.from(files);
         let firstReject: string | null = null;
         let rejectCount = 0;
-        const accepted: { file: File; preview: string }[] = [];
-        
-        let currentVideosCount = images.filter(x => isPostVideoFile(x.file)).length;
+        const accepted: ComposerPostImage[] = [];
+
+        let currentVideosCount = images.filter((x) => x.kind === 'file' && isPostVideoFile(x.file)).length;
 
         for (const file of picked) {
             const err = validatePostAttachmentFile(file);
@@ -189,7 +200,7 @@ export default function CreatePostBox({
                 }
                 currentVideosCount++;
             }
-            accepted.push({ file, preview: URL.createObjectURL(file) });
+            accepted.push({ kind: 'file', file, preview: URL.createObjectURL(file) });
         }
         if (firstReject) {
             alert(rejectCount > 1 ? `${firstReject} (${rejectCount} archivos rechazados).` : firstReject);
@@ -298,7 +309,10 @@ export default function CreatePostBox({
         if (images.length > 0) {
             try {
                 // Upload files individually or in small batches to prevent 413 Payload Too Large on Vercel
-                const uploadPromises = images.map(async ({ file }) => {
+                const uploadPromises = images.map(async (row) => {
+                    if (row.kind === 'sticker') return row.preview;
+
+                    const { file } = row;
                     if (isPostVideoFile(file)) {
                         return uploadPostVideoDirectToR2(file, authToken);
                     }
@@ -413,10 +427,8 @@ export default function CreatePostBox({
         setPostAudience('public');
     };
 
-    const handleEmojiClick = (e: React.MouseEvent, emoji: string) => {
-        e.preventDefault();
-        e.stopPropagation();
-        setBody(prev => prev + emoji);
+    const appendEmojiFromPicker = (emoji: string) => {
+        setBody((prev) => prev + emoji);
         setShowEmojis(false);
         setFocused(true);
         setTimeout(() => textareaRef.current?.focus(), 50);
@@ -448,7 +460,7 @@ export default function CreatePostBox({
     };
 
     return (
-        <div className="bg-white rounded-3xl shadow-sm border border-gray-100 px-4 pt-4 pb-3 z-10 relative">
+        <div className="relative z-20 overflow-visible rounded-3xl border border-gray-100 bg-white px-4 pb-3 pt-4 shadow-sm">
             <div className="flex items-start gap-3">
                 <Link
                     href={
@@ -577,20 +589,32 @@ export default function CreatePostBox({
                 <div className="pl-[52px] mt-3 space-y-3">
                     {/* Image previews */}
                     {images.length > 0 && (
-                        <div className={`grid gap-2 rounded-xl overflow-hidden ${images.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
-                            {images.map((img, i) => (
-                                <div key={i} className="relative aspect-video bg-gray-100 rounded-xl overflow-hidden">
-                                    {isPostVideoFile(img.file) ? (
-                                        <video src={img.preview} className="w-full h-full object-cover" muted playsInline controls preload="metadata" />
-                                    ) : (
-                                        <img src={img.preview} alt="" className="w-full h-full object-cover" />
-                                    )}
-                                    <button onClick={() => removeImage(i)}
-                                        className="absolute top-1.5 right-1.5 bg-black/60 text-white rounded-full w-6 h-6 flex items-center justify-center hover:bg-black/80 shadow">
-                                        <X className="w-3 h-3" />
-                                    </button>
-                                </div>
-                            ))}
+                        <div className={`grid gap-3 rounded-xl ${images.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
+                            {images.map((img, i) => {
+                                const isSticker = img.kind === 'sticker' || (img.kind === 'file' && img.preview.includes('/emojis/'));
+                                
+                                return (
+                                    <div key={i} className={`relative flex items-center justify-center rounded-2xl overflow-hidden transition-all ${
+                                        isSticker 
+                                            ? 'bg-transparent h-9 py-1 w-fit' 
+                                            : 'aspect-video bg-gray-100 rounded-xl'
+                                    }`}>
+                                        {img.kind === 'file' && isPostVideoFile(img.file) ? (
+                                            <video src={img.preview} className="w-full h-full object-cover" muted playsInline controls preload="metadata" />
+                                        ) : (
+                                            <img 
+                                                src={img.preview} 
+                                                alt="" 
+                                                className={isSticker ? 'h-full w-auto object-contain' : 'w-full h-full object-cover'} 
+                                            />
+                                        )}
+                                        <button onClick={() => removeImage(i)}
+                                            className="absolute top-1.5 right-1.5 bg-black/60 text-white rounded-full w-6 h-6 flex items-center justify-center hover:bg-black/80 shadow z-10 transition-colors">
+                                            <X className="w-3 h-3" />
+                                        </button>
+                                    </div>
+                                );
+                            })}
                         </div>
                     )}
 
@@ -605,8 +629,8 @@ export default function CreatePostBox({
                     ) : null}
 
                     {/* Action bar attached to bottom of expanding area */}
-                     <div className="flex flex-wrap items-center justify-between pt-1 gap-y-2">
-                        <div className="flex items-center gap-0.5 sm:gap-1 overflow-x-auto no-scrollbar">
+                     <div className="flex flex-wrap items-center justify-between gap-y-2 overflow-visible pt-1">
+                        <div className="flex min-w-0 flex-wrap items-center gap-0.5 sm:gap-1">
                              <input
                                 ref={galleryFileRef}
                                 type="file"
@@ -633,23 +657,33 @@ export default function CreatePostBox({
                                 type="button"
                                 onClick={openPhotoPicker}
                                 disabled={images.length >= 15}
-                                className="flex items-center gap-1.5 text-[13px] font-semibold text-green-600 hover:bg-green-50 px-3 py-2 rounded-full transition-colors disabled:opacity-40 whitespace-nowrap"
+                                className={toolbarActionClass}
                                 title="Foto / video">
-                                <ImageIcon className="w-5 h-5" />
+                                <ImageIcon className={toolbarIconClass} />
                                 <span className="hidden sm:inline">Foto / vídeo{images.length > 0 ? ` (${images.length}/15)` : ''}</span>
                             </button>
                             
-                            <div className="relative">
-                                <button onClick={(e) => { e.preventDefault(); setShowEmojis(!showEmojis); setFocused(true); }} className="flex items-center gap-1.5 text-[13px] font-semibold text-yellow-500 hover:bg-yellow-50 px-3 py-2 rounded-full transition-colors whitespace-nowrap" title="Sentimiento / Actividad">
-                                    <Smile className="w-5 h-5" />
-                                    <span className="hidden sm:inline">Sentimiento</span>
+                            <div className="relative z-[130] shrink-0">
+                                <button
+                                    type="button"
+                                    onClick={(e) => {
+                                        e.preventDefault();
+                                        setShowEmojis(!showEmojis);
+                                        setFocused(true);
+                                    }}
+                                    className={toolbarActionClass}
+                                    title="Emojis"
+                                    aria-expanded={showEmojis}
+                                >
+                                    <Smile className={toolbarIconClass} />
+                                    <span className="hidden sm:inline">Emojis</span>
                                 </button>
                                 {showEmojis && (
-                                    <div className="absolute bottom-full left-0 sm:left-1/2 sm:-translate-x-1/2 mb-2 z-50 animate-in zoom-in-95 duration-100">
-                                        <PremiumEmojiPicker 
-                                            onSelectEmoji={(em) => handleEmojiClick(null as any, em)}
+                                    <div className={emojiPopoverWrapClass}>
+                                        <PremiumEmojiPicker
+                                            onSelectEmoji={appendEmojiFromPicker}
                                             onSelectSticker={(url) => {
-                                                setImages(p => [...p, { preview: url, isSticker: true } as ImageObj]);
+                                                setImages((p) => [...p, { kind: 'sticker', preview: url }]);
                                                 setShowEmojis(false);
                                             }}
                                         />
@@ -657,13 +691,17 @@ export default function CreatePostBox({
                                 )}
                             </div>
 
-                            <button onClick={handleTagClick} className="flex items-center gap-1.5 text-[13px] font-semibold text-blue-500 hover:bg-blue-50 px-3 py-2 rounded-full transition-colors whitespace-nowrap" title="Etiquetar personas">
-                                <AtSign className="w-5 h-5" />
+                            <button type="button" onClick={handleTagClick} className={toolbarActionClass} title="Etiquetar personas">
+                                <AtSign className={toolbarIconClass} />
                                 <span className="hidden sm:inline">Etiquetar</span>
                             </button>
 
-                            <Link href="/live/preview" className="flex items-center gap-1.5 text-[13px] font-semibold text-red-500 hover:bg-red-50 px-3 py-2 rounded-full transition-colors whitespace-nowrap" title="Iniciar transmisión (estudio)">
-                                <Video className="w-5 h-5" />
+                            <Link
+                                href="/live/preview?event_type=venta_live"
+                                className={`${toolbarActionClass} no-underline`}
+                                title="Iniciar transmisión (estudio)"
+                            >
+                                <Video className={toolbarIconClass} />
                                 <span className="hidden sm:inline">En vivo</span>
                             </Link>
                         </div>
@@ -685,43 +723,53 @@ export default function CreatePostBox({
 
             {/* Bottom quick bar (when collapsed) */}
             {!isExpanded && (
-                <div className="pl-[52px] mt-1 pt-1 flex items-center gap-1">
+                <div className="relative z-[130] mt-1 flex items-center gap-1 overflow-visible pt-1 pl-[52px]">
                     <button
                         type="button"
                         onClick={() => {
                             setFocused(true);
                             setTimeout(() => openPhotoPicker(), 50);
                         }}
-                        className="flex flex-1 items-center justify-center gap-2 text-[13px] font-semibold text-gray-600 hover:bg-gray-50 py-2 rounded-xl transition-colors"
+                        className={quickBarActionClass}
                         title="Foto / video"
                     >
-                        <ImageIcon className="w-5 h-5 text-green-500" /> <span className="hidden sm:inline">Foto / video</span>
+                        <ImageIcon className={toolbarIconClass} /> <span className="hidden sm:inline">Foto / video</span>
                     </button>
 
-                    <div className="relative">
-                        <button onClick={(e) => { e.preventDefault(); setShowEmojis(!showEmojis); setFocused(true); }}
-                            className="flex w-full items-center justify-center gap-2 text-[13px] font-semibold text-gray-600 hover:bg-gray-50 py-2 rounded-xl transition-colors" title="Sentimiento / Actividad">
-                            <Smile className="w-5 h-5 text-yellow-500" /> <span className="hidden sm:inline">Actividad</span>
+                    <div className="relative z-[130] flex min-w-0 flex-1 justify-center overflow-visible">
+                        <button
+                            type="button"
+                            onClick={(e) => {
+                                e.preventDefault();
+                                setShowEmojis(!showEmojis);
+                                setFocused(true);
+                            }}
+                            className={quickBarActionClass}
+                            title="Emojis"
+                            aria-expanded={showEmojis}
+                        >
+                            <Smile className={toolbarIconClass} /> <span className="hidden sm:inline">Emojis</span>
                         </button>
                         {showEmojis && (
-                            <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 bg-white border border-gray-100 shadow-xl rounded-2xl p-2 grid grid-cols-4 gap-1 z-50 animate-in zoom-in-95 duration-100">
-                                {EMOJIS.map(em => (
-                                    <button key={em} onClick={(e) => handleEmojiClick(e, em)} className="w-8 h-8 flex items-center justify-center hover:bg-gray-100 rounded-xl text-lg transition-colors border border-transparent hover:border-gray-200">
-                                        {em}
-                                    </button>
-                                ))}
+                            <div className={emojiPopoverWrapClass}>
+                                <PremiumEmojiPicker
+                                    onSelectEmoji={appendEmojiFromPicker}
+                                    onSelectSticker={(url) => {
+                                        setImages((p) => [...p, { kind: 'sticker', preview: url }]);
+                                        setShowEmojis(false);
+                                        setFocused(true);
+                                    }}
+                                />
                             </div>
                         )}
                     </div>
 
-                    <button onClick={handleTagClick}
-                        className="flex flex-1 items-center justify-center gap-2 text-[13px] font-semibold text-gray-600 hover:bg-gray-50 py-2 rounded-xl transition-colors" title="Etiquetar">
-                        <AtSign className="w-5 h-5 text-blue-500" /> <span className="hidden sm:inline">Etiquetar</span>
+                    <button type="button" onClick={handleTagClick} className={quickBarActionClass} title="Etiquetar">
+                        <AtSign className={toolbarIconClass} /> <span className="hidden sm:inline">Etiquetar</span>
                     </button>
 
-                    <Link href="/live/preview"
-                        className="flex flex-1 items-center justify-center gap-2 text-[13px] font-semibold text-gray-600 hover:bg-gray-50 py-2 rounded-xl transition-colors" title="Iniciar transmisión (estudio)">
-                        <Video className="w-5 h-5 text-red-500" /> <span className="hidden sm:inline">En vivo</span>
+                    <Link href="/live/preview?event_type=venta_live" className={`${quickBarActionClass} no-underline`} title="Iniciar transmisión (estudio)">
+                        <Video className={toolbarIconClass} /> <span className="hidden sm:inline">En vivo</span>
                     </Link>
                 </div>
             )}

@@ -7,7 +7,7 @@ import {
     Send, ChevronRight, Radio, Clock, BarChart2,
     CheckCircle, Loader2, Circle, ChevronDown, ChevronUp, Settings,
     Disc, StopCircle, X, MonitorUp, Pencil, FileText,
-    SlidersHorizontal, Lock, Smile,
+    SlidersHorizontal, Lock, Smile, VolumeX, UserX, Ban, Eye, EyeOff, Trash2,
 } from 'lucide-react';
 import {
     LiveKitRoom,
@@ -27,6 +27,8 @@ import { HostAccessPanel } from '@/components/meeting/HostAccessPanel';
 import { QRCameraManager } from '@/components/studio/QRCameraManager';
 import { DeviceSelector } from '@/components/live/DeviceSelector';
 import { redirectToLivePreviewAfterEnd } from '@/lib/live/postEndRedirect';
+import { liveChatAvatarSrc } from '@/lib/live/liveChatProfileDisplay';
+import { moderateLiveChatMessage } from '@/lib/live/liveChatMessageModerate';
 
 const TEAL = '#00897B';
 const TEAL_LIGHT = '#26C6DA';
@@ -42,11 +44,14 @@ export interface ServicioChatRow {
     message: string;
     created_at: string;
     user_id: string;
+    is_hidden?: boolean;
     profiles?: {
         id?: string;
         full_name?: string | null;
         nickname?: string | null;
         avatar_url?: string | null;
+        store_logo_url?: string | null;
+        is_business?: boolean;
     } | null;
 }
 
@@ -551,34 +556,120 @@ function ServicioInner({
                             </p>
                         )}
                         {chatRows.map((m: ServicioChatRow) => {
+                            const profileLabel = m.profiles?.nickname?.trim() || m.profiles?.full_name?.trim() || '';
                             const label =
-                                m.profiles?.nickname?.trim()
-                                || m.profiles?.full_name?.trim()
+                                profileLabel
                                 || (session?.host_id && m.user_id === session.host_id ? hostName : null)
                                 || (currentUserId && m.user_id === currentUserId ? 'Tú' : null)
                                 || 'Usuario';
+                            const avatarUrl = liveChatAvatarSrc(m.profiles);
                             const initial = (label[0] || '?').toUpperCase();
                             const t = m.created_at
                                 ? new Date(m.created_at).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })
                                 : '';
+                            const showMod =
+                                isOwnStream &&
+                                m.user_id &&
+                                currentUserId &&
+                                m.user_id !== currentUserId &&
+                                (!session?.host_id || m.user_id !== session.host_id);
+                            const showMsgMod = isOwnStream && !String(m.id).startsWith('temp-');
                             return (
-                                <div key={m.id} className={`flex gap-2 ${String(m.id).startsWith('temp-') ? 'opacity-70' : ''}`}>
-                                    <div className="w-7 h-7 rounded-full flex-shrink-0 flex items-center justify-center text-xs font-bold text-white overflow-hidden"
-                                        style={{ background: TEAL }}>
-                                        {m.profiles?.avatar_url ? (
+                                <div
+                                    key={m.id}
+                                    className={`group flex gap-2 ${String(m.id).startsWith('temp-') ? 'opacity-70' : ''} ${m.is_hidden ? 'rounded-lg border border-amber-500/25 bg-amber-500/5 px-1 py-0.5' : ''}`}
+                                >
+                                    <div
+                                        className="flex h-7 w-7 flex-shrink-0 items-center justify-center overflow-hidden rounded-full text-xs font-bold text-white"
+                                        style={{ background: TEAL }}
+                                    >
+                                        {avatarUrl ? (
                                             // eslint-disable-next-line @next/next/no-img-element
-                                            <img src={m.profiles.avatar_url} alt="" className="w-full h-full object-cover" />
+                                            <img src={avatarUrl} alt="" className="h-full w-full object-cover" />
                                         ) : (
                                             initial
                                         )}
                                     </div>
-                                    <div className="flex-1 min-w-0">
-                                        <div className="flex items-center gap-2">
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex flex-wrap items-center gap-2">
                                             <span className="text-[10px] font-bold" style={{ color: TEAL_LIGHT }}>{label}</span>
+                                            {m.profiles?.is_business && (
+                                                <span className="rounded border border-blue-500/30 bg-blue-500/15 px-1 text-[8px] font-bold text-blue-200">
+                                                    Negocio
+                                                </span>
+                                            )}
                                             <span className="text-[9px] text-gray-600">{t}</span>
+                                            {m.is_hidden && (
+                                                <span className="rounded border border-amber-500/35 bg-amber-500/15 px-1 text-[8px] font-bold text-amber-200">
+                                                    Oculto
+                                                </span>
+                                            )}
                                         </div>
-                                        <p className="text-xs text-gray-300 mt-0.5 leading-tight whitespace-pre-wrap break-words">{m.message}</p>
+                                        <p className="mt-0.5 text-xs leading-tight text-gray-300 break-words whitespace-pre-wrap">{m.message}</p>
                                     </div>
+                                    {(showMsgMod || showMod) && (
+                                        <div className="flex shrink-0 flex-col items-end gap-1 self-start">
+                                            {showMsgMod && (
+                                                <div className="flex items-center gap-0.5">
+                                                    {!m.is_hidden ? (
+                                                        <button
+                                                            type="button"
+                                                            title="Ocultar a espectadores"
+                                                            onClick={() => void moderateServicioChatMessage(m.id, 'hide')}
+                                                            className="rounded p-1 text-gray-500 hover:bg-amber-500/15 hover:text-amber-300"
+                                                        >
+                                                            <EyeOff className="h-3.5 w-3.5" />
+                                                        </button>
+                                                    ) : (
+                                                        <button
+                                                            type="button"
+                                                            title="Volver a mostrar"
+                                                            onClick={() => void moderateServicioChatMessage(m.id, 'show')}
+                                                            className="rounded p-1 text-gray-500 hover:bg-emerald-500/15 hover:text-emerald-300"
+                                                        >
+                                                            <Eye className="h-3.5 w-3.5" />
+                                                        </button>
+                                                    )}
+                                                    <button
+                                                        type="button"
+                                                        title="Eliminar mensaje"
+                                                        onClick={() => void moderateServicioChatMessage(m.id, 'delete')}
+                                                        className="rounded p-1 text-gray-500 hover:bg-red-500/15 hover:text-red-300"
+                                                    >
+                                                        <Trash2 className="h-3.5 w-3.5" />
+                                                    </button>
+                                                </div>
+                                            )}
+                                            {showMod && (
+                                                <div className="flex items-center gap-0.5">
+                                                    <button
+                                                        type="button"
+                                                        title="Silenciar"
+                                                        onClick={() => void moderateServicioChatUser(m.user_id, 'mute')}
+                                                        className="rounded p-1 text-gray-500 hover:bg-yellow-500/15 hover:text-yellow-300"
+                                                    >
+                                                        <VolumeX className="h-3.5 w-3.5" />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        title="Expulsar (30 min)"
+                                                        onClick={() => void moderateServicioChatUser(m.user_id, 'kick')}
+                                                        className="rounded p-1 text-gray-500 hover:bg-orange-500/15 hover:text-orange-300"
+                                                    >
+                                                        <UserX className="h-3.5 w-3.5" />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        title="Bloquear"
+                                                        onClick={() => void moderateServicioChatUser(m.user_id, 'ban')}
+                                                        className="rounded p-1 text-gray-500 hover:bg-red-500/15 hover:text-red-300"
+                                                    >
+                                                        <Ban className="h-3.5 w-3.5" />
+                                                    </button>
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
                                 </div>
                             );
                         })}
@@ -1101,6 +1192,7 @@ export default function ServicioLiveRoom({
     const [qaItems, setQaItems] = useState<QAItem[]>([]);
     const pollVotes = { si: 0, no: 0 };
     const chatEndRef = useRef<HTMLDivElement>(null);
+    const chatReloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const isLive = session?.status === 'live';
 
     useEffect(() => { chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [chatRows]);
@@ -1116,7 +1208,10 @@ export default function ServicioLiveRoom({
         const activeSessionId = sessionId || session?.id;
         if (!activeSessionId) return;
         try {
-            const res = await fetch(`/api/live/chat?session_id=${encodeURIComponent(activeSessionId)}`);
+            const token = (await supabase.auth.getSession()).data.session?.access_token;
+            const headers: Record<string, string> = {};
+            if (token) headers.Authorization = `Bearer ${token}`;
+            const res = await fetch(`/api/live/chat?session_id=${encodeURIComponent(activeSessionId)}`, { headers });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) {
                 console.error('[Servicio chat] GET HTTP', res.status, data);
@@ -1130,6 +1225,7 @@ export default function ServicioLiveRoom({
                     message: String((m as Record<string, unknown>).message ?? (m as Record<string, unknown>).content ?? ''),
                     created_at: String((m as Record<string, unknown>).created_at ?? ''),
                     user_id: String((m as Record<string, unknown>).user_id ?? ''),
+                    is_hidden: !!(m as Record<string, unknown>).is_hidden,
                     profiles: ((m as Record<string, unknown>).profiles as ServicioChatRow['profiles']) ?? null,
                 }))
                 .filter((m) => m.message.trim() && !isPodcastShoutoutMarker(m.message));
@@ -1138,6 +1234,14 @@ export default function ServicioLiveRoom({
             console.error('[Servicio chat] load', e);
         }
     }, [sessionId, session?.id]);
+
+    const scheduleChatReloadFromApi = useCallback(() => {
+        if (chatReloadTimerRef.current) clearTimeout(chatReloadTimerRef.current);
+        chatReloadTimerRef.current = setTimeout(() => {
+            chatReloadTimerRef.current = null;
+            void loadChatMessages();
+        }, 400);
+    }, [loadChatMessages]);
 
     useEffect(() => {
         const activeSessionId = sessionId || session?.id;
@@ -1158,22 +1262,42 @@ export default function ServicioLiveRoom({
                     const body = String(msg?.message ?? msg?.content ?? '').trim();
                     if (!body || isPodcastShoutoutMarker(body)) return;
                     const uid = String(msg.user_id || '');
+                    const bpId = msg.business_profile_id as string | undefined;
                     let profile: ServicioChatRow['profiles'] = null;
                     try {
-                        const { data: p } = await supabaseLive
-                            .from('profiles')
-                            .select('id, full_name, nickname, avatar_url')
-                            .eq('id', uid)
-                            .maybeSingle();
-                        profile = p ?? null;
+                        if (bpId) {
+                            const { data: bp } = await supabaseLive
+                                .from('business_profiles')
+                                .select('id, name, avatar_url, handle')
+                                .eq('id', bpId)
+                                .maybeSingle();
+                            if (bp) {
+                                profile = {
+                                    id: uid,
+                                    full_name: bp.name,
+                                    avatar_url: bp.avatar_url,
+                                    nickname: bp.handle,
+                                    is_business: true,
+                                };
+                            }
+                        } else {
+                            const { data: p } = await supabaseLive
+                                .from('profiles')
+                                .select('id, full_name, nickname, avatar_url')
+                                .eq('id', uid)
+                                .maybeSingle();
+                            profile = p ?? null;
+                        }
                     } catch {
                         profile = null;
                     }
+                    if (!profile) scheduleChatReloadFromApi();
                     const newRow: ServicioChatRow = {
                         id: String(msg.id),
                         message: body,
                         created_at: String(msg.created_at || new Date().toISOString()),
                         user_id: uid,
+                        is_hidden: !!(msg as { is_hidden?: boolean }).is_hidden,
                         profiles: profile,
                     };
                     setChatRows((prev) => {
@@ -1190,11 +1314,22 @@ export default function ServicioLiveRoom({
                     });
                 },
             )
+            .on(
+                'postgres_changes',
+                {
+                    event: 'UPDATE',
+                    schema: 'public',
+                    table: 'live_chat_messages',
+                    filter: `session_id=eq.${activeSessionId}`,
+                },
+                () => { void loadChatMessages(); },
+            )
             .subscribe();
         return () => {
+            if (chatReloadTimerRef.current) clearTimeout(chatReloadTimerRef.current);
             supabaseLive.removeChannel(channel);
         };
-    }, [loadChatMessages, sessionId, session?.id]);
+    }, [loadChatMessages, scheduleChatReloadFromApi, sessionId, session?.id]);
 
     useEffect(() => {
         const id = setInterval(() => {
@@ -1202,6 +1337,41 @@ export default function ServicioLiveRoom({
         }, 4000);
         return () => clearInterval(id);
     }, [loadChatMessages]);
+
+    const moderateServicioChatMessage = async (messageId: string, action: 'hide' | 'show' | 'delete') => {
+        const activeSessionId = sessionId || session?.id;
+        if (!activeSessionId) return;
+        const token = (await supabase.auth.getSession()).data.session?.access_token;
+        if (!token) {
+            alert('Inicia sesión para moderar');
+            return;
+        }
+        if (action === 'delete' && !confirm('¿Eliminar este mensaje para todos?')) return;
+        const r = await moderateLiveChatMessage(activeSessionId, messageId, action, token);
+        if (!r.ok) alert(r.error || 'No se pudo completar');
+        void loadChatMessages();
+    };
+
+    const moderateServicioChatUser = async (targetUserId: string, action: 'mute' | 'ban' | 'kick') => {
+        const activeSessionId = sessionId || session?.id;
+        if (!activeSessionId) return;
+        const token = (await supabase.auth.getSession()).data.session?.access_token;
+        if (!token) {
+            alert('Inicia sesión para moderar');
+            return;
+        }
+        try {
+            const res = await fetch('/api/live/chat/moderate', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({ session_id: activeSessionId, target_user_id: targetUserId, action }),
+            });
+            const data = await res.json().catch(() => ({}));
+            alert((data as { message?: string }).message || (data as { error?: string }).error || 'Listo');
+        } catch {
+            alert('No se pudo aplicar la moderación');
+        }
+    };
 
     const sendChat = async () => {
         const text = chatInput.trim();

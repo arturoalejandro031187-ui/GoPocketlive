@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useCallback, useEffect, useState, useMemo } from 'react';
-import { useParticipants } from '@livekit/components-react';
+import { useMaybeRoomContext, useParticipants } from '@livekit/components-react';
+import { RoomEvent } from 'livekit-client';
 import { ParticipantsPanel } from './ParticipantsPanel';
 import { supabase } from '@/lib/supabase/client';
+import { extractProfileUserIdFromLiveKitIdentity } from '@/lib/live/livekitIdentity';
 
 interface ParticipantsPanelWithDataProps {
     isHost: boolean;
@@ -14,12 +16,7 @@ interface ParticipantsPanelWithDataProps {
     onApproveVoice?: (userId: string) => void;
 }
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-function userIdFromIdentity(identity: string): string | null {
-    if (UUID_REGEX.test(identity)) return identity;
-    if (identity.startsWith('viewer-')) return identity.slice(7);
-    return null;
-}
+const userIdFromIdentity = extractProfileUserIdFromLiveKitIdentity;
 
 /**
  * ParticipantsPanelWithData
@@ -45,6 +42,23 @@ export function ParticipantsPanelWithData({
         console.warn('[ParticipantsPanel] LiveKit hook failed (likely no RoomContext):', e);
     }
 
+    const room = useMaybeRoomContext();
+    const [participantUiEpoch, setParticipantUiEpoch] = useState(0);
+    useEffect(() => {
+        if (!room) return;
+        const bump = () => setParticipantUiEpoch((e) => e + 1);
+        room.on(RoomEvent.ParticipantMetadataChanged, bump);
+        room.on(RoomEvent.ParticipantConnected, bump);
+        room.on(RoomEvent.ParticipantDisconnected, bump);
+        room.on(RoomEvent.TrackPublished, bump);
+        return () => {
+            room.off(RoomEvent.ParticipantMetadataChanged, bump);
+            room.off(RoomEvent.ParticipantConnected, bump);
+            room.off(RoomEvent.ParticipantDisconnected, bump);
+            room.off(RoomEvent.TrackPublished, bump);
+        };
+    }, [room]);
+
     const [nameMap, setNameMap] = useState<Record<string, { name: string; avatar?: string }>>({});
     const [topDonorId, setTopDonorId] = useState<string | null>(null);
 
@@ -59,6 +73,16 @@ export function ParticipantsPanelWithData({
 
     const pendingVoiceUserIds = useMemo(
         () => new Set(voiceRequests.map((r: { user_id?: string }) => r.user_id).filter(Boolean) as string[]),
+        [voiceRequests]
+    );
+
+    const voiceRequestKey = useMemo(
+        () =>
+            voiceRequests
+                .map((r: { user_id?: string }) => r.user_id)
+                .filter(Boolean)
+                .sort()
+                .join(','),
         [voiceRequests]
     );
 
@@ -98,33 +122,50 @@ export function ParticipantsPanelWithData({
         return () => { cancelled = true; };
     }, [sessionId]);
 
-    const mappedParticipants = participants.map(p => {
-        let metadata = { handRaised: false, avatar: undefined };
-        try {
-            if (p.metadata) metadata = JSON.parse(p.metadata);
-        } catch { }
-        const uid = userIdFromIdentity(p.identity);
-        const resolved = uid ? nameMap[uid] : null;
-        const displayName = resolved?.name || (p.identity.startsWith('anon-') ? 'Invitado' : p.identity);
-        const avatar = resolved?.avatar || (metadata as any).avatar;
-        const isVoicePending = !!(uid && pendingVoiceUserIds.has(uid));
-        const handMeta = !!(metadata as any).handRaised;
+    const mappedParticipants = useMemo(() => {
+        return participants.map((p) => {
+            let metadata = { handRaised: false, avatar: undefined };
+            try {
+                if (p.metadata) metadata = JSON.parse(p.metadata);
+            } catch {
+                /* ignore */
+            }
+            const uid = userIdFromIdentity(p.identity);
+            const resolved = uid ? nameMap[uid] : null;
+            const isAnon = p.identity.startsWith('anon-');
+            const isQrCam = p.identity.startsWith('cam2-');
+            const metaName = (metadata as { displayName?: string }).displayName?.trim();
+            const lkName = typeof p.name === 'string' ? p.name.trim() : '';
+            let displayName =
+                (resolved?.name && String(resolved.name).trim()) ||
+                metaName ||
+                lkName ||
+                (isAnon ? 'Invitado' : '');
+            if (!displayName) {
+                displayName = isQrCam ? 'Cámara QR' : p.identity;
+            } else if (isQrCam && resolved?.name) {
+                displayName = `${resolved.name} · cámara`;
+            }
+            const avatar = resolved?.avatar || (metadata as { avatar?: string }).avatar;
+            const isVoicePending = !!(uid && pendingVoiceUserIds.has(uid));
+            const handMeta = !!(metadata as { handRaised?: boolean }).handRaised;
 
-        return {
-            id: p.identity,
-            userId: uid,
-            name: displayName,
-            avatar,
-            isHost: p.permissions?.canPublishData && p.permissions?.canPublish,
-            isMe: p.isLocal,
-            isMicOn: p.isMicrophoneEnabled,
-            isCamOn: p.isCameraEnabled,
-            /** Mano: metadata LiveKit y/o solicitud en live_access (levantar mano desde móvil sin metadata) */
-            isHandRaised: handMeta || isVoicePending,
-            isVoicePending,
-            badge: uid && topDonorId && uid === topDonorId ? { label: 'Top Donor', emoji: '🏆' } : null,
-        };
-    });
+            return {
+                id: p.identity,
+                userId: uid,
+                name: displayName,
+                avatar,
+                isHost: p.permissions?.canPublishData && p.permissions?.canPublish,
+                isMe: p.isLocal,
+                isMicOn: p.isMicrophoneEnabled,
+                isCamOn: p.isCameraEnabled,
+                /** Mano: metadata LiveKit y/o solicitud en live_access (levantar mano desde móvil sin metadata) */
+                isHandRaised: handMeta || isVoicePending,
+                isVoicePending,
+                badge: uid && topDonorId && uid === topDonorId ? { label: 'Top Donor', emoji: '🏆' } : null,
+            };
+        });
+    }, [participants, nameMap, pendingVoiceUserIds, topDonorId, participantUiEpoch, voiceRequestKey]);
 
     const getAuthHeaders = async (): Promise<HeadersInit> => {
         const { data: { session } } = await supabase.auth.getSession();

@@ -112,7 +112,16 @@ export function SyncedYouTubePlayer({ sessionId, isHost, videoId, onClose }: Syn
                         setPlayerReady(true);
                         setDuration(playerRef.current?.getDuration?.() || 0);
                         if (!isHost) {
+                            // Viewers: mute first (browsers allow muted autoplay), then request sync.
+                            // This ensures the video starts playing visually immediately on desktop PC.
                             playerRef.current?.mute?.();
+                            // Attempt muted autoplay — shows video even before user interacts
+                            try { playerRef.current?.playVideo?.(); } catch { /* noop */ }
+                            // Request current position/state from host immediately
+                            // (channel may already be subscribed when player becomes ready)
+                            if (channelRef.current) {
+                                channelRef.current.send({ type: 'broadcast', event: 'yt:request_state', payload: {} });
+                            }
                         } else {
                             setTimeout(() => ensureAudioEnabled(playerRef.current, volumeRef.current), 0);
                         }

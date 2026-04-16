@@ -175,7 +175,7 @@ function PostAudienceBadge({ audience }: { audience: string | null | undefined }
     if (a === 'followers') {
         return (
             <span
-                className="inline-flex items-center gap-0.5 rounded-md border border-amber-100 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900"
+                className="inline-flex items-center gap-0.5 rounded-md border border-gray-100 bg-gray-50 px-1.5 py-0.5 text-[10px] font-medium text-gray-700"
                 title="Solo quienes siguen al autor lo ven en su feed; no aparece en el muro global."
             >
                 <Lock className="h-3 w-3 shrink-0 opacity-90" aria-hidden />
@@ -186,7 +186,7 @@ function PostAudienceBadge({ audience }: { audience: string | null | undefined }
     if (a === 'subscribers') {
         return (
             <span
-                className="inline-flex items-center gap-0.5 rounded-md border border-pink-100 bg-pink-50 px-1.5 py-0.5 text-[10px] font-semibold text-pink-900"
+                className="inline-flex items-center gap-0.5 rounded-md border border-gray-100 bg-gray-50 px-1.5 py-0.5 text-[10px] font-medium text-gray-700"
                 title="Solo usuarios con suscripción activa y pagada al autor pueden ver esta publicación."
             >
                 <Star className="h-3 w-3 shrink-0 opacity-90" aria-hidden />
@@ -529,6 +529,9 @@ export default function PostCard({
     /** Perfil personal: UUID en la URL (misma ruta que «Perfil público» en el menú) para navegación directa. */
     const isBizAuthor = Boolean((localPost.profiles as { is_business?: boolean } | null)?.is_business);
     const profilePathId = isBizAuthor ? (rawNickname || '') : (localPost.user_id || rawNickname || '');
+    const authorProfileHref = isBizAuthor
+        ? `/negocio/${encodeURIComponent(rawNickname || '')}`
+        : `/perfil/${encodeURIComponent(profilePathId)}`;
     const authorRingColorKey = normalizeAvatarRingColor(localPost.profiles?.avatar_ring_color);
     const sharedAuthorRingColorKey = normalizeAvatarRingColor(localPost.shared_post?.profiles?.avatar_ring_color);
 
@@ -1121,15 +1124,27 @@ export default function PostCard({
                     </ProfileAvatarRingFrame>
                 </Link>
                 <div className="flex-1 min-w-0">
-                    <Link href={(localPost.profiles as any)?.is_business ? `/negocio/${encodeURIComponent(rawNickname || '')}` : `/perfil/${encodeURIComponent(profilePathId)}`} className="group block">
-                        <p className="font-semibold text-sm text-gray-900 group-hover:text-[#E91E63] transition-colors flex items-center gap-1.5 flex-wrap">
-                            <span>{displayName}</span>
-                            {showCreatorBadgeNextToAuthor ? <ContentCreatorBadgeIcon size="md" /> : null}
-                        </p>
-                        {localPost.profiles?.nickname && (
-                            <p className="text-[11px] text-gray-400 font-medium group-hover:underline">@{localPost.profiles.nickname.replace(/^@/, '')}</p>
-                        )}
-                    </Link>
+                    <p className="font-semibold text-sm text-gray-900 flex items-center gap-1.5 flex-wrap min-w-0">
+                        <Link href={authorProfileHref} className="hover:text-[#E91E63] transition-colors shrink-0">
+                            {displayName}
+                        </Link>
+                        {showCreatorBadgeNextToAuthor ? <ContentCreatorBadgeIcon size="md" /> : null}
+                        {!hideCommunityBadge && localPost.communities?.id && localPost.communities?.name ? (
+                            <Link
+                                href={`/comunidad/${localPost.communities.id}`}
+                                className="inline-flex items-center gap-0.5 rounded-md border border-gray-100 bg-gray-50 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-gray-700 hover:bg-gray-100 transition-colors max-w-[min(100%,12rem)] min-w-0"
+                                title={`Ver comunidad: ${localPost.communities.name}`}
+                            >
+                                <Users className="h-3 w-3 shrink-0 opacity-90" aria-hidden />
+                                <span className="truncate">En {localPost.communities.name}</span>
+                            </Link>
+                        ) : null}
+                    </p>
+                    {localPost.profiles?.nickname && (
+                        <Link href={authorProfileHref} className="mt-0 block text-[11px] text-gray-400 font-medium hover:underline">
+                            @{localPost.profiles.nickname.replace(/^@/, '')}
+                        </Link>
+                    )}
                     {(localPost.profiles as any)?.is_business && (
                         <p className="text-[10px] text-gray-400 font-medium leading-tight">Empresa</p>
                     )}
@@ -1140,16 +1155,6 @@ export default function PostCard({
                         </span>
                         <PostAudienceBadge audience={localPost.post_audience} />
                     </div>
-                    {!hideCommunityBadge && localPost.communities?.id && localPost.communities?.name && (
-                        <Link
-                            href={`/comunidad/${localPost.communities.id}`}
-                            className="inline-flex items-center gap-1 mt-1.5 text-[10px] font-bold uppercase tracking-wide text-pink-700 bg-pink-50 hover:bg-pink-100 px-2 py-0.5 rounded-md border border-pink-100 transition-colors max-w-full"
-                            title="Ver comunidad"
-                        >
-                            <Users className="w-3 h-3 flex-shrink-0" />
-                            <span className="truncate">En {localPost.communities.name}</span>
-                        </Link>
-                    )}
                 </div>
                 {canModeratePost ? (
                     <div className="relative">
@@ -1470,7 +1475,11 @@ export default function PostCard({
                                            <PostWallMediaUrl
                                                url={sharedValidImages[sharedImgIdx]}
                                                alt="contenido compartido"
-                                               className="w-full max-h-[350px] object-cover"
+                                               className={
+                                                   isStickerPackImageUrl(sharedValidImages[sharedImgIdx])
+                                                       ? 'w-full max-h-[263px] object-cover'
+                                                       : 'w-full max-h-[350px] object-cover'
+                                               }
                                            />
                                            {sharedValidImages.length > 1 ? (
                                                <>
@@ -1508,7 +1517,11 @@ export default function PostCard({
                     {/* Images (Sólo si NO es un Share anidado) */}
                     {!localPost.is_share && validImages.length > 0 && (
                         <div
-                            className="relative bg-black mt-1 overflow-hidden"
+                            className={`relative mt-1 overflow-hidden transition-all ${
+                                isStickerPackImageUrl(validImages[imgIdx]) 
+                                    ? 'bg-transparent px-4' 
+                                    : 'bg-black'
+                            }`}
                             onTouchStart={(e) => {
                                 sharedSwipeStartXRef.current = null;
                                 swipeStartXRef.current = e.touches[0]?.clientX ?? null;
@@ -1527,7 +1540,11 @@ export default function PostCard({
                             <PostWallMediaUrl
                                 url={validImages[imgIdx]}
                                 alt="publicación"
-                                className="w-full max-h-[480px] object-cover"
+                                className={
+                                    isStickerPackImageUrl(validImages[imgIdx])
+                                        ? 'h-[54px] w-auto object-contain py-1'
+                                        : 'w-full max-h-[480px] object-cover'
+                                }
                             />
                             {validImages.length > 1 && (
                                 <div className="absolute bottom-2 left-1/2 -translate-x-1/2 flex gap-1">
@@ -1841,8 +1858,8 @@ export default function PostCard({
                                                             alt=""
                                                             className={
                                                                 isPackSticker
-                                                                    ? 'max-h-32 w-auto object-contain'
-                                                                    : 'rounded-lg object-contain bg-gray-50 border border-gray-100 max-h-32 w-auto'
+                                                                    ? 'max-h-[36px] w-auto object-contain'
+                                                                    : 'rounded-lg object-contain bg-gray-50 border border-gray-100 max-h-24 w-auto'
                                                             }
                                                             loading="lazy"
                                                             decoding="async"
@@ -1901,8 +1918,8 @@ export default function PostCard({
                                                             decoding="async"
                                                             className={
                                                                 isPackSticker
-                                                                    ? 'mt-2 max-h-48 w-auto object-contain cursor-pointer hover:opacity-90 transition-opacity'
-                                                                    : 'mt-2 rounded-lg object-contain bg-gray-50 border border-gray-100 max-h-48 w-auto cursor-pointer hover:opacity-90 transition-opacity'
+                                                                    ? 'mt-2 max-h-[48px] w-auto object-contain cursor-pointer hover:opacity-90 transition-opacity'
+                                                                    : 'mt-2 rounded-lg object-contain bg-gray-50 border border-gray-100 max-h-36 w-auto cursor-pointer hover:opacity-90 transition-opacity'
                                                             }
                                                         />
                                                     </a>
@@ -2007,7 +2024,7 @@ export default function PostCard({
                                     <div
                                         className={
                                             commentImage.kind === 'sticker'
-                                                ? 'relative inline-block h-20 w-20 overflow-visible'
+                                                ? 'relative inline-block h-[32px] w-[32px] overflow-visible'
                                                 : 'relative inline-block h-20 w-20 overflow-hidden rounded-lg border border-gray-200 bg-gray-100'
                                         }
                                     >
