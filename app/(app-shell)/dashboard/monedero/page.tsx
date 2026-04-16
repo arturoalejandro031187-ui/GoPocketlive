@@ -260,42 +260,64 @@ export default function MonederoPage() {
 
             {/* Balance Card */}
             <div
-                className={`rounded-2xl p-6 text-white mb-6 shadow-lg transition-all duration-500 bg-gradient-to-br ${
-                    showMaster ? 'from-blue-600 to-indigo-700' : 'from-pink-600 to-rose-700'
-                }`}
+                className={`relative rounded-3xl p-6 text-white mb-6 shadow-2xl transition-all duration-500 bg-gradient-to-br ${
+                    showMaster ? 'from-indigo-600 to-violet-800' : 'from-pink-600 to-rose-700'
+                } overflow-hidden`}
             >
-                <p className="text-sm text-white/70 font-medium">
-                    {showMaster ? 'Administración General de Plataforma' : 'Balance total (PocketCash)'}
-                </p>
-                <div className="flex items-baseline gap-2 mt-1">
-                    <p className="text-4xl font-black">
-                        $
-                        {(showMaster ? masterWallet?.available_balance || 0 : balance).toLocaleString('es-MX', {
-                            minimumFractionDigits: 2,
-                        })}
+                {/* Decoration */}
+                <div className="absolute top-0 right-0 -mr-10 -mt-10 w-40 h-40 bg-white/10 rounded-full blur-3xl pointer-events-none" />
+                
+                <div className="relative z-10">
+                    <p className="text-[10px] sm:text-xs text-white/70 font-black uppercase tracking-[0.2em] mb-1">
+                        {showMaster ? 'Administración General' : 'Balance total acumulado'}
                     </p>
-                    <span className="text-xs font-bold bg-white/20 px-2 py-1 rounded-lg uppercase tracking-widest">Coins</span>
+                    <div className="flex items-baseline gap-2">
+                        <p className="text-4xl sm:text-5xl font-black tracking-tighter">
+                            $
+                            {(showMaster ? masterWallet?.available_balance || 0 : balance).toLocaleString('es-MX', {
+                                minimumFractionDigits: 2,
+                            })}
+                        </p>
+                        <span className="text-[11px] font-black bg-white/20 px-2 py-1 rounded-md uppercase tracking-widest backdrop-blur-sm">
+                            Pesos MXN
+                        </span>
+                    </div>
+                    {!showMaster && (
+                        <p className="text-[10px] text-white/60 font-medium mt-1 flex items-center gap-1">
+                             (Disponible + Retenido)
+                        </p>
+                    )}
                 </div>
 
+
                 {!showMaster ? (
-                    <div className="grid grid-cols-2 gap-4 mt-6">
-                        <div className="bg-white/15 rounded-xl p-4 border border-white/10 backdrop-blur-sm">
-                            <p className="text-xs text-white/70 flex items-center gap-1.5 uppercase font-bold tracking-wider">
-                                <CheckCircle className="w-3.5 h-3.5" /> Disponible
-                            </p>
-                            <p className="text-xl font-black mt-1">
-                                ${available.toLocaleString('es-MX', { minimumFractionDigits: 2 })}
-                            </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-8">
+                        {/* Disponible */}
+                        <div className="bg-white/10 rounded-2xl p-4 border border-white/10 backdrop-blur-md shadow-inner flex flex-col justify-between">
+                            <div>
+                                <p className="text-[9px] text-white/60 flex items-center gap-1.5 uppercase font-black tracking-widest">
+                                    <CheckCircle className="w-3.5 h-3.5 text-emerald-300" /> Saldo Disponible
+                                </p>
+                                <p className="text-2xl font-black mt-2">
+                                    ${available.toLocaleString('es-MX', { minimumFractionDigits: 2 })}
+                                </p>
+                            </div>
+                            <p className="text-[9px] text-white/40 mt-3 font-bold">Listos para usar o retirar</p>
                         </div>
-                        <div className="bg-white/15 rounded-xl p-4 border border-white/10 backdrop-blur-sm">
-                            <p className="text-xs text-white/70 flex items-center gap-1.5 uppercase font-bold tracking-wider">
-                                <span className="inline-flex items-center gap-1">
-                                    <GoCoinSVG size={14} className="opacity-95" /> GoCoins
-                                </span>
-                            </p>
-                            <p className="text-xl font-black mt-1 tabular-nums">
-                                {gocoinsBalance.toLocaleString('es-MX')} <span className="text-sm font-semibold text-white/80">GC</span>
-                            </p>
+
+                        {/* Retenido */}
+                        <div className={`rounded-2xl p-4 border backdrop-blur-md shadow-inner flex flex-col justify-between transition-all ${
+                            held > 0 ? 'bg-black/20 border-white/20' : 'bg-white/5 border-white/5 opacity-50'
+                        }`}>
+                            <div>
+                                <p className="text-[9px] text-white/60 flex items-center gap-1.5 uppercase font-black tracking-widest">
+                                    <Clock className="w-3.5 h-3.5 text-amber-300" /> Saldo en espera
+                                </p>
+                                <p className="text-2xl font-black mt-2">
+                                    ${held.toLocaleString('es-MX', { minimumFractionDigits: 2 })}
+                                </p>
+                            </div>
+                            <p className="text-[9px] text-white/40 mt-3 font-bold">Por regalos o ventas recientes</p>
                         </div>
                     </div>
                 ) : (
@@ -308,56 +330,72 @@ export default function MonederoPage() {
                         </div>
                     </div>
                 )}
+            </div>
 
-                {!showMaster && (
-                    <div className="mt-5 space-y-3 border-t border-white/15 pt-4">
-                        <p className="text-[11px] text-white/85 leading-relaxed">
-                            <strong>GoCoins</strong> son un saldo interno para la app (compras en Tienda GoCoins y donaciones en posts).
-                            El contador muestra el total acreditado <strong>sin descuentos</strong> en el momento del regalo o la compra.
-                            Comisiones, retenciones o impuestos que apliquen al pasar fondos a PocketCash o a retiros bancarios se muestran
-                            y calculan en el flujo de <strong>liberación o retiro</strong>, no aquí.
-                        </p>
-                        {held > 0 && (
-                            <p className="text-[10px] text-white/75 leading-relaxed rounded-lg bg-black/15 px-3 py-2 border border-white/10">
-                                <strong className="text-white/90">Regalos retenidos en PocketCash (MXN):</strong> ingresos históricos o en
-                                vivo que aún no pasan a Disponible:{' '}
-                                <span className="font-black text-white">${held.toLocaleString('es-MX', { minimumFractionDigits: 2 })}</span>.
-                                Las nuevas donaciones en publicaciones con GoCoins no suman a esta cifra; viven en tu saldo GoCoins.
+            {/* GoCoins Separated Section */}
+            {!showMaster && (
+                <div className="bg-gradient-to-r from-amber-500 to-orange-600 rounded-2xl p-4 sm:p-6 mb-6 text-white shadow-lg overflow-hidden relative">
+                    <div className="absolute right-0 top-0 -mr-4 -mt-4 opacity-10">
+                         <GoCoinSVG size={120} />
+                    </div>
+                    <div className="relative z-10 flex flex-col sm:flex-row items-center justify-between gap-4">
+                        <div className="flex items-center gap-4">
+                            <div className="w-12 h-12 rounded-full bg-white/20 flex items-center justify-center backdrop-blur-md border border-white/30">
+                                <GoCoinSVG size={28} />
+                            </div>
+                            <div>
+                                <h3 className="text-sm font-black uppercase tracking-widest text-white/90">Saldo GoCoins</h3>
+                                <p className="text-xs text-white/70 font-bold">Créditos virtuales para la comunidad</p>
+                            </div>
+                        </div>
+                        <div className="text-center sm:text-right">
+                            <p className="text-4xl font-black tabular-nums">
+                                {gocoinsBalance.toLocaleString('es-MX')} <span className="text-sm">GC</span>
                             </p>
-                        )}
-                        <p className="text-[11px] text-white/85 leading-relaxed">
-                            El dinero en <strong>PocketCash</strong> que recibes por algunos <strong>regalos en vivo</strong> o{' '}
-                            <strong>regalos de catálogo</strong> en publicaciones puede quedar retenido como arriba. Para moverlo a{' '}
-                            <strong>Disponible</strong> necesitas insignia de <strong>creador de contenido</strong> y al menos{' '}
-                            <strong>$1,000.00 MXN</strong> en esa bolsa retenida.
-                        </p>
-                        {canReleaseGifts && (
-                            <button
-                                type="button"
-                                onClick={() => void handleReleaseGiftsToAvailable()}
-                                disabled={releasingGifts}
-                                className="w-full sm:w-auto flex items-center justify-center gap-2 rounded-xl bg-white text-pink-700 font-bold text-sm px-5 py-3 shadow-md hover:bg-white/95 disabled:opacity-60 transition-colors"
-                            >
-                                {releasingGifts ? <Loader2 className="w-4 h-4 animate-spin" /> : <Gift className="w-4 h-4" />}
-                                Liberar regalos PocketCash a Disponible
-                            </button>
-                        )}
-                        {!canReleaseGifts && held > 0 && (
-                            <p className="text-[10px] text-white/65">
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {!showMaster && (
+                <div className="mb-6 space-y-3 px-2">
+                    <p className="text-[11px] text-gray-500 leading-relaxed italic">
+                        * El <strong>Balance Total</strong> en Pesos MXN refleja la suma de tu saldo <strong>Disponible</strong> (listo para retirar) y tu saldo <strong>En Espera</strong> (regalos o ventas recientes en proceso de liberación).
+                    </p>
+                    
+                    {canReleaseGifts && (
+                        <button
+                            type="button"
+                            onClick={() => void handleReleaseGiftsToAvailable()}
+                            disabled={releasingGifts}
+                            className="w-full flex items-center justify-center gap-2 rounded-2xl bg-pink-600 text-white font-black text-xs px-6 py-4 shadow-xl hover:bg-pink-500 active:scale-95 disabled:opacity-60 transition-all uppercase tracking-widest border-b-4 border-pink-800"
+                        >
+                            {releasingGifts ? <Loader2 className="w-4 h-4 animate-spin" /> : <Gift className="w-4 h-4" />}
+                            Liberar regalos PocketCash a Disponible
+                        </button>
+                    )}
+                    
+                    {!canReleaseGifts && held > 0 && (
+                        <div className="bg-amber-50 border border-amber-100 rounded-2xl p-4">
+                             <p className="text-[11px] text-amber-800 font-bold flex items-center gap-2">
+                                <AlertTriangle className="w-4 h-4" /> REQUISITOS PARA LIBERAR
+                            </p>
+                            <p className="text-[10px] text-amber-700/80 mt-1 leading-relaxed">
                                 {!isContentCreator && (
-                                    <span>Regístrate y obtén la insignia de creador de contenido para liberar esos fondos. </span>
+                                    <span>Para pasar tu saldo en espera a disponible, necesitas registrarte y obtener la insignia de <strong>creador de contenido</strong>. </span>
                                 )}
                                 {isContentCreator && held < 1000 && (
                                     <span>
-                                        Te faltan ${Math.max(0, 1000 - held).toLocaleString('es-MX', { minimumFractionDigits: 2 })}{' '}
-                                        para llegar a $1,000.00 en regalos retenidos PocketCash.
+                                        Te faltan <strong className="text-amber-900">${Math.max(0, 1000 - held).toLocaleString('es-MX', { minimumFractionDigits: 2 })}</strong>{' '}
+                                        en tu bolsa retenida para alcanzar el mínimo de liberación ($1,000.00 MXN).
                                     </span>
                                 )}
                             </p>
-                        )}
-                    </div>
-                )}
-            </div>
+                        </div>
+                    )}
+                </div>
+            )}
+
 
             {/* Recent Transactions */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">

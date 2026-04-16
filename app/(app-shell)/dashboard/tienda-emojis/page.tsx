@@ -102,41 +102,56 @@ const LOCAL_PACKS: EmojiPack[] = [
         ],
     },
     {
-        id: 'kawaii-cats-v1',
-        name: 'Kawaii Gatitos',
-        description: 'Los gatitos más adorables de internet ahora en tus reacciones.',
+        id: 'gatitos-3d-v1',
+        name: 'Gatitos 3D',
+        description: '12 gatos adorables en calidad 3D premium. Los m\u00e1s kawaii de la plataforma.',
         category: 'stickers',
-        price_coins: 200,
+        price_coins: 499,
         preview_emoji: '🐱',
-        rarity: 'común',
+        preview_image: '/emojis/gatitos/gato_feliz.png',
+        is_new: true,
+        rarity: '\u00e9pico',
         gradient: 'from-pink-400 via-rose-400 to-fuchsia-500',
-        tags: ['kawaii', 'gatos', 'cute'],
+        tags: ['kawaii', 'gatos', 'cute', '3d'],
         reactions: [
-            { emoji: '🐱😊', name: 'Kitty Happy' },
-            { emoji: '🐱😭', name: 'Kitty Sad' },
-            { emoji: '🐱😴', name: 'Kitty Sleep' },
-            { emoji: '🐱🔥', name: 'Kitty Fire' },
-            { emoji: '🐱❤️', name: 'Kitty Love' },
+            { emoji: '😄', name: 'Gato Feliz',      image: '/emojis/gatitos/gato_feliz.png' },
+            { emoji: '😂', name: 'Gato Risa',         image: '/emojis/gatitos/gato_risa.png' },
+            { emoji: '❤️', name: 'Gato Amor',         image: '/emojis/gatitos/gato_amor.png' },
+            { emoji: '😡', name: 'Gato Enojado',      image: '/emojis/gatitos/gato_enojado.png' },
+            { emoji: '😢', name: 'Gato Triste',       image: '/emojis/gatitos/gato_triste.png' },
+            { emoji: '😎', name: 'Gato Cool',         image: '/emojis/gatitos/gato_cool.png' },
+            { emoji: '😴', name: 'Gato Dormido',      image: '/emojis/gatitos/gato_dormido.png' },
+            { emoji: '😱', name: 'Gato Shock',        image: '/emojis/gatitos/gato_sorprendido.png' },
+            { emoji: '😉', name: 'Gato Gui\u00f1o',        image: '/emojis/gatitos/gato_guino.png' },
+            { emoji: '🤔', name: 'Gato Pensativo',    image: '/emojis/gatitos/gato_pensativo.png' },
+            { emoji: '🎉', name: 'Gato Fiesta',       image: '/emojis/gatitos/gato_fiesta.png' },
+            { emoji: '🔥', name: 'Gato Fuego',        image: '/emojis/gatitos/gato_fuego.png' },
         ],
     },
 ];
 
-/* Helper: renderiza imagen o emoji de fallback */
-function EmojiThumb({ reaction, size = 'md' }: { reaction: EmojiReaction; size?: 'sm' | 'md' | 'lg' }) {
-    const dims = size === 'lg' ? 64 : size === 'md' ? 40 : 28;
+/* Helper: renderiza imagen o emoji de fallback con estilo de sticker premium */
+function EmojiThumb({ reaction, size = 'md', animate = true }: { reaction: EmojiReaction; size?: 'sm' | 'md' | 'lg', animate?: boolean }) {
+    const dims = size === 'lg' ? 84 : size === 'md' ? 48 : 32;
+    const borderSize = size === 'lg' ? 'border-4' : 'border-2';
+    
     if (reaction.image) {
         return (
-            <Image
-                src={reaction.image}
-                alt={reaction.name}
-                width={dims}
-                height={dims}
-                className="object-contain"
-                style={{ width: dims, height: dims }}
-            />
+            <div className={`relative flex items-center justify-center rounded-full bg-white shadow-xl ${borderSize} border-white overflow-hidden shrink-0 ${animate ? 'hover:scale-115 transition-transform duration-200' : ''}`}
+                 style={{ width: dims, height: dims }}>
+                <Image
+                    src={reaction.image}
+                    alt={reaction.name}
+                    width={dims}
+                    height={dims}
+                    className="object-cover scale-110" // Escala ligera para asegurar que cubra bien el circulo
+                />
+                {/* Overlay sutil de brillo (glossy) */}
+                <div className="absolute inset-0 bg-gradient-to-tr from-transparent via-white/10 to-white/30 pointer-events-none" />
+            </div>
         );
     }
-    return <span style={{ fontSize: dims * 0.55 }}>{reaction.emoji.charAt(0)}</span>;
+    return <span style={{ fontSize: dims * 0.5 }}>{reaction.emoji.charAt(0)}</span>;
 }
 
 const RARITY_CONFIG = {
@@ -164,21 +179,35 @@ export default function TiendaEmojisPage() {
     const [purchasing, setPurchasing] = useState<string | null>(null);
     const [purchaseSuccess, setPurchaseSuccess] = useState<string | null>(null);
 
-    /* ── Auth & balance ─────────────────────────────────────────── */
+    /* ── Auth, balance y packs comprados ──────────────────────── */
     useEffect(() => {
         supabase.auth.getSession().then(({ data }) => {
             setSession(data.session);
-            if (data.session?.user) fetchBalance(data.session.access_token);
+            if (data.session?.access_token) {
+                const token = data.session.access_token;
+                fetchBalance(token);
+                fetchOwnedPacks(token);
+            }
         });
     }, []);
 
     const fetchBalance = async (token: string) => {
         try {
-            const res = await fetch('/api/pocketcash/balance', {
+            const res = await fetch('/api/wallet/gocoins', {
                 headers: { authorization: `Bearer ${token}` },
             });
             const data = await res.json();
             if (data.balance != null) setGocoins(Math.floor(data.balance));
+        } catch { /* silencioso */ }
+    };
+
+    const fetchOwnedPacks = async (token: string) => {
+        try {
+            const res = await fetch('/api/emojis/owned', {
+                headers: { authorization: `Bearer ${token}` },
+            });
+            const data = await res.json();
+            if (data.pack_ids) setOwnedPacks(new Set<string>(data.pack_ids));
         } catch { /* silencioso */ }
     };
 
@@ -190,23 +219,47 @@ export default function TiendaEmojisPage() {
         return matchCat && matchQ;
     });
 
-    /* ── Compra ─────────────────────────────────────────────────── */
+    /* ── Compra real con GoCoins ─────────────────────────────── */
     const handleBuy = async (pack: EmojiPack) => {
         if (!session?.access_token) {
             alert('Inicia sesión para comprar');
             return;
         }
         if (ownedPacks.has(pack.id)) return;
+        if (purchasing) return;
+
         setPurchasing(pack.id);
         try {
-            /* Por ahora: simulación local (integrar con API de compra cuando esté disponible) */
-            await new Promise(r => setTimeout(r, 1200));
+            const res = await fetch('/api/emojis/purchase', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'authorization': `Bearer ${session.access_token}`,
+                },
+                body: JSON.stringify({ pack_id: pack.id }),
+            });
+            const data = await res.json();
+
+            if (!res.ok) {
+                if (data.code === 'INSUFFICIENT_GOCOINS') {
+                    alert(`GoCoins insuficientes 🪙\nTienes ${data.balance ?? gocoins} GoCoins y el pack cuesta ${pack.price_coins}.`);
+                } else {
+                    alert(data.error || 'Error al procesar la compra');
+                }
+                return;
+            }
+
             setOwnedPacks(prev => new Set([...prev, pack.id]));
-            if (gocoins != null) setGocoins(c => (c ?? 0) - pack.price_coins);
+            if (data.new_balance != null) {
+                setGocoins(data.new_balance);
+            } else {
+                setGocoins(c => Math.max(0, (c ?? 0) - pack.price_coins));
+            }
             setPurchaseSuccess(pack.id);
             setTimeout(() => setPurchaseSuccess(null), 3000);
+
         } catch {
-            alert('Error al procesar la compra');
+            alert('Error de red. Verifica tu conexión e inténtalo de nuevo.');
         } finally {
             setPurchasing(null);
         }
@@ -271,13 +324,11 @@ export default function TiendaEmojisPage() {
                                 <span className="bg-white/25 text-white text-[10px] font-bold uppercase tracking-widest px-2 py-1 rounded-full">🆕 NUEVO</span>
                             </div>
                             <h2 className="text-3xl font-black text-white drop-shadow-sm mb-1">Pack Capibaras</h2>
-                            <p className="text-white/85 text-sm mb-4 max-w-md">12 emojis únicos de las criaturas más zen del planeta. ¡Úsalos como regalo en los lives!</p>
+                            <p className="text-white/85 text-sm mb-4 max-w-md">12 emojis 3D premium de las criaturas más zen del planeta. ¡Calidad Pixar para tus lives!</p>
                             {/* Preview de todos los emojis del pack */}
-                            <div className="flex flex-wrap gap-2 mb-4">
+                            <div className="flex flex-wrap gap-3 mb-6">
                                 {PACK_CAPIBARAS.reactions.map((r, i) => (
-                                    <div key={i} title={r.name} className="w-10 h-10 rounded-xl bg-white/20 border border-white/30 flex items-center justify-center backdrop-blur-sm hover:bg-white/35 transition-colors overflow-hidden">
-                                        <Image src={r.image!} alt={r.name} width={32} height={32} className="object-contain" />
-                                    </div>
+                                    <EmojiThumb key={i} reaction={r} size="sm" />
                                 ))}
                             </div>
                             <div className="flex items-center justify-center sm:justify-start gap-3 flex-wrap">
@@ -460,16 +511,12 @@ export default function TiendaEmojisPage() {
                         <div className="p-5">
                             <p className="text-white/60 text-sm mb-4 text-center">{selectedPack.description}</p>
 
-                            {/* Reactions grid — imágenes reales */}
-                            <div className="grid grid-cols-4 gap-2 mb-5">
+                            {/* Reactions grid — imágenes 3D estilo sticker */}
+                            <div className="grid grid-cols-4 gap-4 mb-6">
                                 {selectedPack.reactions.map((r, i) => (
-                                    <div key={i} title={r.name} className="aspect-square flex flex-col items-center justify-center gap-1 bg-white/6 rounded-xl hover:bg-white/15 transition-all hover:scale-105 cursor-default p-2">
-                                        {r.image ? (
-                                            <Image src={r.image} alt={r.name} width={48} height={48} className="object-contain" />
-                                        ) : (
-                                            <span className="text-3xl leading-none select-none">{r.emoji.charAt(0)}</span>
-                                        )}
-                                        <span className="text-[9px] text-white/50 font-medium text-center leading-tight truncate w-full text-center">{r.name.replace('Capi ', '')}</span>
+                                    <div key={i} className="flex flex-col items-center gap-2">
+                                        <EmojiThumb reaction={r} size="lg" />
+                                        <span className="text-[10px] text-white/50 font-bold uppercase tracking-tight text-center truncate w-full">{r.name.replace('Capi ', '')}</span>
                                     </div>
                                 ))}
                             </div>

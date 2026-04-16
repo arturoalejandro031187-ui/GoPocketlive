@@ -81,6 +81,18 @@ function PostWallMediaUrl({ url, alt, className }: { url: string; alt: string; c
     return <img src={url} alt={alt} className={className} />;
 }
 
+/** Stickers del catálogo premium (`/emojis/…`): sin recuadro gris al mostrarlos en comentarios. */
+function isStickerPackImageUrl(url: string | null | undefined): boolean {
+    if (!url || typeof url !== 'string') return false;
+    if (url.includes('/emojis/')) return true;
+    try {
+        const path = new URL(url).pathname;
+        return path.includes('/emojis/');
+    } catch {
+        return false;
+    }
+}
+
 interface Post {
     id: string;
     body: string | null;
@@ -353,7 +365,10 @@ export default function PostCard({
     const [commentCount, setCommentCount] = useState(localPost.comment_count);
     const [newComment, setNewComment] = useState('');
     const [loadingComments, setLoadingComments] = useState(false);
-    const [commentImage, setCommentImage] = useState<{ file: File; preview: string } | null>(null);
+    /** Foto adjunta (sube a R2) o sticker premium (URL pública, sin upload). */
+    const [commentImage, setCommentImage] = useState<
+        { kind: 'file'; file: File; preview: string } | { kind: 'sticker'; preview: string } | null
+    >(null);
     const [commentUploading, setCommentUploading] = useState(false);
     const [showEmojis, setShowEmojis] = useState(false);
     const commentFileRef = useRef<HTMLInputElement>(null);
@@ -669,42 +684,66 @@ export default function PostCard({
     const submitComment = async () => {
         if (!token || (!newComment.trim() && !commentImage) || commentUploading) return;
         setCommentUploading(true);
-        let uploadedUrl = null;
-        
-        if (commentImage) {
-            const formData = new FormData();
-            formData.append('files', commentImage.file);
-            const uploadRes = await fetch('/api/social/upload', {
-                method: 'POST',
-                headers: { authorization: `Bearer ${token}` },
-                body: formData
-            });
-            const data = await uploadRes.json();
-            if (data.urls && data.urls.length > 0) uploadedUrl = data.urls[0];
-        }
+        try {
+            let imageUrl: string | null = null;
 
-        const res = await fetch('/api/social/comments', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
-            body: JSON.stringify({
-                post_id: localPost.id,
-                body: newComment.trim(),
-                image_url: uploadedUrl,
-                business_profile_id: activeBusinessId,
-                ...(replyingTo?.id ? { parent_comment_id: replyingTo.id } : {}),
-            }),
-        });
-        const data = await res.json();
-        if (data.comment) {
-            setComments((p) => [...p, data.comment]);
-            setCommentCount((p) => p + 1);
-            setNewComment('');
-            setCommentImage(null);
-            setReplyingTo(null);
-        } else {
-            alert(data.error || 'Error publicando comentario');
+            if (commentImage?.kind === 'sticker') {
+                const raw = commentImage.preview.trim();
+                if (raw) {
+                    imageUrl =
+                        raw.startsWith('http://') || raw.startsWith('https://')
+                            ? raw
+                            : typeof window !== 'undefined'
+                              ? new URL(raw, window.location.origin).href
+                              : raw;
+                }
+            } else if (commentImage?.kind === 'file') {
+                const formData = new FormData();
+                formData.append('files', commentImage.file);
+                const uploadRes = await fetch('/api/social/upload', {
+                    method: 'POST',
+                    headers: { authorization: `Bearer ${token}` },
+                    body: formData,
+                });
+                const uploadJson = await uploadRes.json().catch(() => ({}));
+                if (uploadJson.urls && uploadJson.urls.length > 0) {
+                    imageUrl = uploadJson.urls[0];
+                } else {
+                    alert(
+                        (uploadJson as { error?: string }).error ||
+                            'No se pudo subir la imagen del comentario.'
+                    );
+                    return;
+                }
+            }
+
+            const res = await fetch('/api/social/comments', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
+                body: JSON.stringify({
+                    post_id: localPost.id,
+                    body: newComment.trim(),
+                    image_url: imageUrl,
+                    business_profile_id: activeBusinessId,
+                    ...(replyingTo?.id ? { parent_comment_id: replyingTo.id } : {}),
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (data.comment) {
+                setComments((p) => [...p, data.comment]);
+                setCommentCount((p) => p + 1);
+                setNewComment('');
+                if (commentImage?.kind === 'file' && commentImage.preview.startsWith('blob:')) {
+                    URL.revokeObjectURL(commentImage.preview);
+                }
+                setCommentImage(null);
+                setReplyingTo(null);
+            } else {
+                alert((data as { error?: string }).error || 'Error publicando comentario');
+            }
+        } finally {
+            setCommentUploading(false);
         }
-        setCommentUploading(false);
     };
 
     const deleteComment = async (commentId: string) => {
@@ -774,7 +813,10 @@ export default function PostCard({
 
     const handleCommentFile = (files: FileList | null) => {
         if (!files || files.length === 0) return;
-        setCommentImage({ file: files[0], preview: URL.createObjectURL(files[0]) });
+        setCommentImage((prev) => {
+            if (prev?.kind === 'file' && prev.preview.startsWith('blob:')) URL.revokeObjectURL(prev.preview);
+            return { kind: 'file', file: files[0], preview: URL.createObjectURL(files[0]) };
+        });
     };
 
     const handleEmojiClick = (e: MouseEvent | null, emoji: string) => {
@@ -1677,6 +1719,10 @@ export default function PostCard({
                             const isEditingThis = editingCommentId === c.id;
                             const hideGiftAttach =
                                 Boolean(c.image_url) && isAutoGiftCommentBody(c.body);
+                            const isPackSticker =
+                                !hideGiftAttach && Boolean(c.image_url && isStickerPackImageUrl(c.image_url));
+                            const stickerOnlyBubble =
+                                isPackSticker && !String(c.body ?? '').trim();
                             // Primer comentario raíz (tipo TikTok)
                             const isFirstRootComment = flatIdx === 0 && depth === 0;
                             return (
@@ -1712,7 +1758,13 @@ export default function PostCard({
                                         </ProfileAvatarRingFrame>
                                     </Link>
                                     <div className="min-w-0 flex-1 flex flex-col gap-1">
-                                    <div className="rounded-xl border border-gray-100 bg-white px-3 py-1.5 shadow-sm flex flex-col items-stretch overflow-visible">
+                                    <div
+                                        className={`rounded-xl flex flex-col items-stretch overflow-visible px-3 py-1.5 ${
+                                            stickerOnlyBubble
+                                                ? 'border-0 bg-transparent shadow-none'
+                                                : 'border border-gray-100 bg-white shadow-sm'
+                                        }`}
+                                    >
                                         <div className="flex items-start justify-between gap-2 min-w-0">
                                             <div className="min-w-0 flex flex-col items-start">
                                                 <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
@@ -1787,7 +1839,11 @@ export default function PostCard({
                                                         <img
                                                             src={c.image_url}
                                                             alt=""
-                                                            className="rounded-lg object-contain bg-gray-50 border border-gray-100 max-h-32 w-auto"
+                                                            className={
+                                                                isPackSticker
+                                                                    ? 'max-h-32 w-auto object-contain'
+                                                                    : 'rounded-lg object-contain bg-gray-50 border border-gray-100 max-h-32 w-auto'
+                                                            }
                                                             loading="lazy"
                                                             decoding="async"
                                                         />
@@ -1843,7 +1899,11 @@ export default function PostCard({
                                                             alt="Comentario"
                                                             loading="lazy"
                                                             decoding="async"
-                                                            className="mt-2 rounded-lg object-contain bg-gray-50 border border-gray-100 max-h-48 w-auto cursor-pointer hover:opacity-90 transition-opacity"
+                                                            className={
+                                                                isPackSticker
+                                                                    ? 'mt-2 max-h-48 w-auto object-contain cursor-pointer hover:opacity-90 transition-opacity'
+                                                                    : 'mt-2 rounded-lg object-contain bg-gray-50 border border-gray-100 max-h-48 w-auto cursor-pointer hover:opacity-90 transition-opacity'
+                                                            }
                                                         />
                                                     </a>
                                                 )}
@@ -1944,9 +2004,35 @@ export default function PostCard({
                                     </div>
                                 )}
                                 {commentImage && (
-                                    <div className="relative inline-block w-20 h-20 bg-gray-100 rounded-lg overflow-hidden border border-gray-200">
-                                        <img src={commentImage.preview} className="w-full h-full object-cover" alt="Preview preview" decoding="async" />
-                                        <button onClick={() => setCommentImage(null)} className="absolute top-1 right-1 bg-black/60 text-white rounded-full p-0.5 hover:bg-black/80 transition-colors">
+                                    <div
+                                        className={
+                                            commentImage.kind === 'sticker'
+                                                ? 'relative inline-block h-20 w-20 overflow-visible'
+                                                : 'relative inline-block h-20 w-20 overflow-hidden rounded-lg border border-gray-200 bg-gray-100'
+                                        }
+                                    >
+                                        <img
+                                            src={commentImage.preview}
+                                            className={
+                                                commentImage.kind === 'sticker'
+                                                    ? 'h-full w-full object-contain'
+                                                    : 'h-full w-full object-cover'
+                                            }
+                                            alt=""
+                                            decoding="async"
+                                        />
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setCommentImage((prev) => {
+                                                    if (prev?.kind === 'file' && prev.preview.startsWith('blob:')) {
+                                                        URL.revokeObjectURL(prev.preview);
+                                                    }
+                                                    return null;
+                                                });
+                                            }}
+                                            className="absolute top-1 right-1 bg-black/60 text-white rounded-full p-0.5 hover:bg-black/80 transition-colors"
+                                        >
                                             <X className="w-3 h-3" />
                                         </button>
                                     </div>
@@ -1987,7 +2073,12 @@ export default function PostCard({
                                                     <PremiumEmojiPicker
                                                         onSelectEmoji={(em) => handleEmojiClick(null, em)}
                                                         onSelectSticker={(url) => {
-                                                            setCommentImage({ file: null, preview: url, isSticker: true } as any);
+                                                            setCommentImage((prev) => {
+                                                                if (prev?.kind === 'file' && prev.preview.startsWith('blob:')) {
+                                                                    URL.revokeObjectURL(prev.preview);
+                                                                }
+                                                                return { kind: 'sticker', preview: url };
+                                                            });
                                                             setShowEmojis(false);
                                                         }}
                                                     />

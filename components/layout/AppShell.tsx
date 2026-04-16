@@ -55,6 +55,7 @@ import {
 import { CameraOBSPanel } from '@/components/CameraOBSPanel';
 import { DashboardCommunitiesRail } from '@/components/communities/DashboardCommunitiesRail';
 import { MessagesSidebarRail } from '@/components/dm/MessagesSidebarRail';
+import { useDmPresenceHeartbeat } from '@/components/dm/useDmPresenceHeartbeat';
 import { AdminCollapsibleMenu } from '@/components/admin/AdminCollapsibleMenu';
 import { isAdminSectionPath } from '@/components/admin/adminNavConfig';
 import { ContentCreatorBadgeIcon, hasContentCreatorBadge } from '@/components/social/ProfileCreatorBadge';
@@ -206,6 +207,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         setProfile(prof);
         setIsAdmin(Boolean((prof as any)?.is_admin || adminRow?.user_id));
     };
+
+    /** Mientras haya sesión en el shell, marcamos actividad para que en Mensajes se vea en línea/desconectado. */
+    useDmPresenceHeartbeat(Boolean(user?.id));
 
     useEffect(() => {
         const load = async () => {
@@ -429,22 +433,22 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 </main>
             </div>
 
-            {/* Móvil: menú lateral desplegable (overlay + slide). Desde md la barra queda fija a la izquierda. */}
+            {/* Móvil: menú lateral (overlay absoluto + panel con altura al contenido; evita flex+h-full que deja un bloque blanco vacío tapando la lista). */}
             <div
-                className={`md:hidden fixed inset-0 z-50 flex overflow-hidden transition-[visibility] duration-0 ${sidebarOpen ? 'visible pointer-events-auto' : 'invisible pointer-events-none'}`}
+                className={`md:hidden fixed inset-0 z-50 overflow-hidden transition-[visibility] duration-0 ${sidebarOpen ? 'visible pointer-events-auto' : 'invisible pointer-events-none'}`}
                 role="dialog"
                 aria-modal={sidebarOpen}
                 aria-hidden={!sidebarOpen}
             >
                 <button
                     type="button"
-                    className={`fixed inset-0 border-0 cursor-default bg-black/40 transition-opacity duration-200 ${sidebarOpen ? 'opacity-100' : 'opacity-0'}`}
+                    className={`absolute inset-0 z-0 border-0 cursor-default bg-black/40 transition-opacity duration-200 ${sidebarOpen ? 'opacity-100' : 'opacity-0'}`}
                     aria-label="Cerrar menú"
                     tabIndex={sidebarOpen ? 0 : -1}
                     onClick={() => setSidebarOpen(false)}
                 />
                 <aside
-                    className={`relative z-10 flex h-full min-h-0 max-h-[100dvh] w-[min(100%,17rem)] max-w-[90vw] flex-col overflow-y-auto overscroll-y-contain border-r border-gray-200 bg-white shadow-2xl scrollbar-hide touch-pan-y transition-transform duration-300 ease-out ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}
+                    className={`absolute left-0 top-0 z-10 flex h-auto max-h-[100dvh] min-h-0 w-[min(100%,17rem)] max-w-[90vw] flex-col overflow-y-auto overscroll-y-contain border-r border-gray-200 bg-white shadow-2xl scrollbar-hide touch-pan-y transition-transform duration-300 ease-out pb-[env(safe-area-inset-bottom,0px)] ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}
                 >
                     <div className="sticky top-0 z-10 flex shrink-0 items-center justify-between border-b border-gray-100 bg-white p-4">
                         <GoPocketLiveLogo size="sm" />

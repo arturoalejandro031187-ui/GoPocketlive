@@ -87,6 +87,7 @@ export function MensajesThread({
     const [text, setText] = useState('');
     const [pending, setPending] = useState<PendingAtt[]>([]);
     const [animatedMessages] = useState(() => new Set<string>()); // Para asegurar que la animación solo ocurra una vez por mensaje
+    const [peerOnline, setPeerOnline] = useState<boolean | null>(null);
     const bottomRef = useRef<HTMLDivElement>(null);
     const listRef = useRef<HTMLDivElement>(null);
 
@@ -117,6 +118,33 @@ export function MensajesThread({
                 else setMyProfile({ id: me, full_name: null, nickname: null, avatar_url: null });
             });
     }, [me]);
+
+    useEffect(() => {
+        const pid = peerProfile?.id;
+        if (!token || !pid) {
+            setPeerOnline(null);
+            return;
+        }
+        let cancelled = false;
+        const load = async () => {
+            try {
+                const res = await fetch(`/api/dm/presence?ids=${encodeURIComponent(pid)}`, {
+                    headers: { authorization: `Bearer ${token}` },
+                });
+                const data = await res.json().catch(() => ({}));
+                const on = Boolean(data.presence?.[pid]?.online);
+                if (!cancelled) setPeerOnline(on);
+            } catch {
+                if (!cancelled) setPeerOnline(false);
+            }
+        };
+        void load();
+        const iv = window.setInterval(() => void load(), 15000);
+        return () => {
+            cancelled = true;
+            window.clearInterval(iv);
+        };
+    }, [token, peerProfile?.id]);
 
     const loadInitial = useCallback(async () => {
         if (!token) return;
@@ -319,9 +347,46 @@ export function MensajesThread({
                 ) : (
                     <span className="w-9 shrink-0" aria-hidden />
                 )}
-                <div className="min-w-0 flex-1">
-                    <p className="font-bold text-gray-900 truncate">{peerLabel}</p>
-                    <p className="text-[11px] text-gray-500">Mensajes privados</p>
+                <div className="min-w-0 flex-1 flex items-center gap-2.5">
+                    {peerProfile?.id ? (
+                        <Link
+                            href={`/perfil/${encodeURIComponent(peerProfile.id)}`}
+                            className="relative shrink-0 block rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-pink-400"
+                            title="Ver perfil"
+                        >
+                            <div className="h-10 w-10 rounded-full overflow-hidden bg-gray-200 ring-1 ring-gray-100">
+                                {peerProfile.avatar_url ? (
+                                    <img src={peerProfile.avatar_url} alt="" className="h-full w-full object-cover" />
+                                ) : (
+                                    <div className="h-full w-full flex items-center justify-center text-sm font-bold text-gray-500">
+                                        {peerLabel[0]?.toUpperCase() ?? '?'}
+                                    </div>
+                                )}
+                            </div>
+                            {peerOnline !== null ? (
+                                <span
+                                    className={`absolute bottom-0 right-0 h-3 w-3 rounded-full ring-2 ring-white ${
+                                        peerOnline
+                                            ? 'bg-emerald-500 shadow-[0_0_0_2px_rgba(16,185,129,0.35)] animate-status-online'
+                                            : 'bg-gray-400'
+                                    }`}
+                                    aria-hidden
+                                />
+                            ) : null}
+                        </Link>
+                    ) : null}
+                    <div className="min-w-0 flex-1">
+                        <p className="font-bold text-gray-900 truncate">{peerLabel}</p>
+                        <p className="text-[11px] text-gray-500">
+                            {!peerProfile?.id
+                                ? 'Mensajes privados'
+                                : peerOnline === null
+                                  ? 'Comprobando estado…'
+                                  : peerOnline
+                                    ? 'En línea'
+                                    : 'Desconectado'}
+                        </p>
+                    </div>
                 </div>
                 {onCollapseList ? (
                     <button

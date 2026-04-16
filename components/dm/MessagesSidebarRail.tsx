@@ -4,7 +4,6 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { MessageCircle, ChevronRight, Loader2 } from 'lucide-react';
 import { supabase } from '@/lib/supabase/client';
-import { useDmPresenceHeartbeat } from '@/components/dm/useDmPresenceHeartbeat';
 import { formatDmTime } from '@/lib/dm/format';
 
 type Conv = {
@@ -30,8 +29,6 @@ export function MessagesSidebarRail() {
     const [list, setList] = useState<Conv[]>([]);
     const [presence, setPresence] = useState<Record<string, { online: boolean }>>({});
     const [loading, setLoading] = useState(true);
-
-    useDmPresenceHeartbeat(true);
 
     useEffect(() => {
         supabase.auth.getSession().then(({ data }) => setToken(data.session?.access_token ?? null));

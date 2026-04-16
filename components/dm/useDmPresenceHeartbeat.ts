@@ -3,7 +3,7 @@
 import { useEffect } from 'react';
 import { supabase } from '@/lib/supabase/client';
 
-/** Heartbeat vía API (service_role escribe dm_user_presence). */
+/** Heartbeat vía API (actualiza `dm_user_presence.last_active_at` para que otros vean “en línea”). */
 export function useDmPresenceHeartbeat(enabled: boolean, intervalMs = 45000) {
     useEffect(() => {
         if (!enabled) return;
@@ -24,6 +24,19 @@ export function useDmPresenceHeartbeat(enabled: boolean, intervalMs = 45000) {
 
         void ping();
         const t = setInterval(() => void ping(), intervalMs);
-        return () => clearInterval(t);
+
+        const pingIfVisible = () => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+                void ping();
+            }
+        };
+        document.addEventListener('visibilitychange', pingIfVisible);
+        window.addEventListener('focus', pingIfVisible);
+
+        return () => {
+            clearInterval(t);
+            document.removeEventListener('visibilitychange', pingIfVisible);
+            window.removeEventListener('focus', pingIfVisible);
+        };
     }, [enabled, intervalMs]);
 }

@@ -6,7 +6,6 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase/client';
 import { ChevronRight, MessageCircle, Plus, Search, Loader2, X } from 'lucide-react';
 import { MensajesThread } from '@/components/dm/MensajesThread';
-import { useDmPresenceHeartbeat } from '@/components/dm/useDmPresenceHeartbeat';
 import { formatDmTime } from '@/lib/dm/format';
 
 type Conv = {
@@ -59,8 +58,6 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
     const [peerBootstrap, setPeerBootstrap] = useState(false);
     /** Escritorio: oculta la columna de conversaciones para ampliar el hilo (se reabre con la pestaña). */
     const [listCollapsed, setListCollapsed] = useState(false);
-
-    useDmPresenceHeartbeat(true);
 
     useEffect(() => {
         if (!conversationId) setListCollapsed(false);
@@ -117,7 +114,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
             });
             const data = await res.json().catch(() => ({}));
             if (!cancelled && data.presence) setPresence(data.presence);
-        }, 30000);
+        }, 20000);
         return () => {
             cancelled = true;
             clearInterval(t);

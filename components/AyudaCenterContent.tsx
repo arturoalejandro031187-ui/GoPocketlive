@@ -12,8 +12,10 @@ import {
     Layout as LayoutIcon, Smartphone as PhoneIcon, Monitor as ScreenIcon,
     AlertTriangle as AlertIcon, Wallet as WalletIcon, Ticket as TicketIcon,
     CheckCircle as CheckIcon, Info as InfoIcon, Music as MusicIcon,
-    Pencil as PencilIcon, Presentation as PresentIcon, Video as VideoIcon
+    Pencil as PencilIcon, Presentation as PresentIcon, Video as VideoIcon,
+    GraduationCap as GradIcon
 } from 'lucide-react';
+import { MasterclassSimulator } from './ayuda/MasterclassSimulator';
 
 const SECTIONS = [
     {
@@ -125,6 +127,22 @@ const SECTIONS = [
                 a: 'Si eres el host, puedes ir a la pestaña "Participantes", buscar al usuario conflictivo y hacer clic en "Expulsar". Ese usuario no podrá volver a entrar a esa sesión. Si la infracción es grave, repórtalo para que sea baneado de toda la plataforma.'
             }
         ]
+    },
+    {
+        id: 'masterclass-studio-pro',
+        title: 'Módulo de Masterclass: El Studio Pedagógico',
+        isSimulator: true,
+        description: 'Explora el panel especializado para educación. Herramientas diseñadas para una enseñanza fluida y profesional.',
+        content: [
+            {
+                q: '¿Qué hace diferente al modo Masterclass?',
+                a: 'A diferencia de los eventos de venta, el Studio de Masterclass prioriza las herramientas de exposición. Tienes acceso directo a:\n\n• Lector de Documentos: Para proyectar PDFs y presentaciones sin perder calidad.\n• Pizarra Digital Interactiva: Un lienzo infinito para diagramas y anotaciones.\n• Integración con YouTube: Comparte videos educativos con sincronización perfecta para todos los alumnos.'
+            },
+            {
+                q: 'Uso de la Pizarra y el Lector',
+                a: 'Puedes alternar entre tu cámara y los materiales educativos con un solo clic. El Lector de PDF permite a tus alumnos seguir el ritmo de la clase, mientras que la pizarra es ideal para resolver dudas en tiempo real con la función de "Anotaciones Pro".'
+            }
+        ]
     }
 ];
 
@@ -154,7 +172,8 @@ export function AyudaCenterContent() {
                              idx === 1 ? <LayoutIcon className="w-6 h-6 text-pink-500 group-hover:text-white" /> :
                              idx === 2 ? <SmileIcon className="w-6 h-6 text-pink-500 group-hover:text-white" /> :
                              idx === 3 ? <BagIcon className="w-6 h-6 text-pink-500 group-hover:text-white" /> :
-                             <ShieldIcon className="w-6 h-6 text-pink-500 group-hover:text-white" />}
+                             idx === 4 ? <ShieldIcon className="w-6 h-6 text-pink-500 group-hover:text-white" /> :
+                             <GradIcon className="w-6 h-6 text-pink-500 group-hover:text-white" />}
                         </div>
                         <span className="text-[10px] font-black text-gray-400 uppercase tracking-widest">{`Módulo 0${idx+1}`}</span>
                         <span className="text-xs font-bold text-gray-800 mt-1 whitespace-nowrap overflow-hidden text-ellipsis w-full text-center">
@@ -168,7 +187,7 @@ export function AyudaCenterContent() {
                 {SECTIONS.map((section, sIdx) => (
                     <section key={section.id} id={section.id} className="scroll-mt-32">
                         <div className="grid lg:grid-cols-12 gap-20 items-start">
-                            {/* Columna de Título e Imagen */}
+                            {/* Columna de Título e Imagen/Simulador */}
                             <div className={`lg:col-span-5 ${sIdx % 2 === 1 ? 'lg:order-2 text-right' : ''}`}>
                                 <div className="sticky top-40">
                                     <div className="inline-flex items-center gap-2 px-5 py-2 rounded-full bg-pink-500/10 text-pink-600 text-xs font-black uppercase tracking-widest mb-8 border border-pink-500/10 shadow-sm">
@@ -180,69 +199,129 @@ export function AyudaCenterContent() {
                                     <p className="text-gray-600 text-xl leading-relaxed mb-12 font-medium">
                                         {section.description}
                                     </p>
-                                    <div className="relative group">
-                                        <div className="aspect-square rounded-[4rem] overflow-hidden shadow-2xl border-8 border-white group-hover:scale-[1.03] transition-transform duration-700 ring-1 ring-gray-100">
-                                            <img src={section.image} alt={section.title} className="w-full h-full object-cover" />
+                                    
+                                    {(section as any).isSimulator ? (
+                                        <div className="bg-pink-50 border border-pink-100 rounded-[2rem] p-8 text-left">
+                                            <div className="flex items-center gap-4 mb-4">
+                                                <div className="w-10 h-10 rounded-full bg-pink-500 flex items-center justify-center text-white font-black">!</div>
+                                                <span className="text-xs font-black text-pink-700 uppercase tracking-widest">Vista Previa Pro</span>
+                                            </div>
+                                            <p className="text-sm font-medium text-pink-600 leading-relaxed italic">
+                                                "A la derecha puedes ver el simulador del Studio de Masterclass. Este diseño está optimizado para la enseñanza, permitiendo el uso de herramientas pedagógicas paralelas a tu video."
+                                            </p>
                                         </div>
-                                        <div className={`absolute -bottom-10 -right-10 w-48 h-48 bg-pink-500/10 rounded-full blur-[80px] -z-10 animate-pulse-slow ${sIdx % 2 === 1 ? '-left-10 right-auto bg-purple-500/10' : ''}`} />
-                                    </div>
+                                    ) : (
+                                        <div className="relative group">
+                                            <div className="aspect-square rounded-[4rem] overflow-hidden shadow-2xl border-8 border-white group-hover:scale-[1.03] transition-transform duration-700 ring-1 ring-gray-100">
+                                                <img src={section.image} alt={section.title} className="w-full h-full object-cover" />
+                                            </div>
+                                            <div className={`absolute -bottom-10 -right-10 w-48 h-48 bg-pink-500/10 rounded-full blur-[80px] -z-10 animate-pulse-slow ${sIdx % 2 === 1 ? '-left-10 right-auto bg-purple-500/10' : ''}`} />
+                                        </div>
+                                    )}
                                 </div>
                             </div>
 
-                            {/* Columna de Detalle Explícito */}
+                            {/* Columna de Detalle / Simulador Grande */}
                             <div className={`lg:col-span-7 space-y-8 ${sIdx % 2 === 1 ? 'lg:order-1' : ''}`}>
-                                <h3 className="text-sm font-black text-gray-400 uppercase tracking-[0.4em] mb-12 border-b border-gray-100 pb-4 inline-block w-full">
-                                    Documentación Técnica Detallada
-                                </h3>
-                                
-                                <div className="space-y-6">
-                                    {section.content.map((item, iIdx) => {
-                                        const uniqueId = `${sIdx}-${iIdx}`;
-                                        const isOpen = openIdx === uniqueId;
-                                        return (
-                                            <div key={iIdx} 
-                                                 className={`group transition-all duration-500 rounded-[3rem] p-1 ${isOpen ? 'bg-gradient-to-r from-pink-500 to-purple-600 shadow-2xl shadow-pink-500/20' : 'bg-gray-100 hover:bg-gray-200'}`}>
-                                                <article className="bg-white rounded-[2.9rem] overflow-hidden">
-                                                    <button
-                                                        onClick={() => setOpenIdx(isOpen ? null : uniqueId)}
-                                                        className="w-full flex items-center justify-between px-10 py-10 text-left transition-all group-hover:bg-gray-50/50"
-                                                    >
-                                                        <div className="flex items-start gap-6 pr-6">
-                                                            <div className={`mt-1.5 w-3 h-3 rounded-full transition-all duration-500 ${isOpen ? 'bg-pink-500 scale-150 ring-4 ring-pink-500/20' : 'bg-gray-300'}`} />
-                                                            <h4 className={`text-xl font-black transition-colors duration-500 ${isOpen ? 'text-gray-900 underline decoration-pink-500/30 decoration-8 underline-offset-4' : 'text-gray-500 group-hover:text-gray-700'}`}>
-                                                                {item.q}
-                                                            </h4>
-                                                        </div>
-                                                        <div className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-all duration-500 ${isOpen ? 'bg-pink-500 text-white rotate-180' : 'bg-gray-50 text-gray-400'}`}>
-                                                            {isOpen ? <UpIcon className="w-6 h-6" /> : <DownIcon className="w-6 h-6" />}
-                                                        </div>
-                                                    </button>
-                                                    
-                                                    {isOpen && (
-                                                        <div className="px-12 pb-12 animate-in fade-in slide-in-from-top-6 duration-700 ease-out">
-                                                            <div className="pt-8 border-t border-gray-50">
-                                                                <div className="prose prose-pink prose-lg max-w-none">
-                                                                    <div className="text-[17px] text-gray-600 leading-[1.8] font-medium whitespace-pre-line text-justify selection:bg-pink-100 selection:text-pink-900">
-                                                                        {item.a}
+                                {(section as any).isSimulator ? (
+                                    <div className="w-full space-y-12">
+                                         <MasterclassSimulator />
+                                         <div className="space-y-6">
+                                            {section.content.map((item, iIdx) => {
+                                                const uniqueId = `${sIdx}-${iIdx}`;
+                                                const isOpen = openIdx === uniqueId;
+                                                return (
+                                                    <div key={iIdx} 
+                                                        className={`group transition-all duration-500 rounded-[3rem] p-1 ${isOpen ? 'bg-gradient-to-r from-pink-500 to-purple-600 shadow-2xl shadow-pink-500/20' : 'bg-gray-100 hover:bg-gray-200'}`}>
+                                                        <article className="bg-white rounded-[2.9rem] overflow-hidden">
+                                                            <button
+                                                                onClick={() => setOpenIdx(isOpen ? null : uniqueId)}
+                                                                className="w-full flex items-center justify-between px-10 py-10 text-left transition-all group-hover:bg-gray-50/50"
+                                                            >
+                                                                <div className="flex items-start gap-6 pr-6">
+                                                                    <div className={`mt-1.5 w-3 h-3 rounded-full transition-all duration-500 ${isOpen ? 'bg-pink-500 scale-150 ring-4 ring-pink-500/20' : 'bg-gray-300'}`} />
+                                                                    <h4 className={`text-xl font-black transition-colors duration-500 ${isOpen ? 'text-gray-900 underline decoration-pink-500/30 decoration-8 underline-offset-4' : 'text-gray-500 group-hover:text-gray-700'}`}>
+                                                                        {item.q}
+                                                                    </h4>
+                                                                </div>
+                                                                <div className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-all duration-500 ${isOpen ? 'bg-pink-500 text-white rotate-180' : 'bg-gray-50 text-gray-400'}`}>
+                                                                    {isOpen ? <UpIcon className="w-6 h-6" /> : <DownIcon className="w-6 h-6" />}
+                                                                </div>
+                                                            </button>
+                                                            
+                                                            {isOpen && (
+                                                                <div className="px-12 pb-12 animate-in fade-in slide-in-from-top-6 duration-700 ease-out">
+                                                                    <div className="pt-8 border-t border-gray-50">
+                                                                        <div className="prose prose-pink prose-lg max-w-none">
+                                                                            <div className="text-[17px] text-gray-600 leading-[1.8] font-medium whitespace-pre-line text-justify selection:bg-pink-100 selection:text-pink-900">
+                                                                                {item.a}
+                                                                            </div>
+                                                                        </div>
                                                                     </div>
                                                                 </div>
-                                                                
-                                                                <div className="mt-10 p-6 rounded-3xl bg-pink-50 border border-pink-100 flex items-center gap-4 group/tip">
-                                                                    <div className="w-10 h-10 rounded-2xl bg-white border border-pink-200 flex items-center justify-center shadow-sm group-hover/tip:scale-110 transition-transform">
-                                                                        <InfoIcon className="w-5 h-5 text-pink-500" />
-                                                                    </div>
-                                                                    <p className="text-xs font-bold text-pink-700 uppercase tracking-widest leading-relaxed">
-                                                                        Verificado por Expertos: Información técnica 100% precisa.
-                                                                    </p>
+                                                            )}
+                                                        </article>
+                                                    </div>
+                                                );
+                                            })}
+                                         </div>
+                                    </div>
+                                ) : (
+                                    <>
+                                        <h3 className="text-sm font-black text-gray-400 uppercase tracking-[0.4em] mb-12 border-b border-gray-100 pb-4 inline-block w-full">
+                                            Documentación Técnica Detallada
+                                        </h3>
+                                        
+                                        <div className="space-y-6">
+                                            {section.content.map((item, iIdx) => {
+                                                const uniqueId = `${sIdx}-${iIdx}`;
+                                                const isOpen = openIdx === uniqueId;
+                                                return (
+                                                    <div key={iIdx} 
+                                                        className={`group transition-all duration-500 rounded-[3rem] p-1 ${isOpen ? 'bg-gradient-to-r from-pink-500 to-purple-600 shadow-2xl shadow-pink-500/20' : 'bg-gray-100 hover:bg-gray-200'}`}>
+                                                        <article className="bg-white rounded-[2.9rem] overflow-hidden">
+                                                            <button
+                                                                onClick={() => setOpenIdx(isOpen ? null : uniqueId)}
+                                                                className="w-full flex items-center justify-between px-10 py-10 text-left transition-all group-hover:bg-gray-50/50"
+                                                            >
+                                                                <div className="flex items-start gap-6 pr-6">
+                                                                    <div className={`mt-1.5 w-3 h-3 rounded-full transition-all duration-500 ${isOpen ? 'bg-pink-500 scale-150 ring-4 ring-pink-500/20' : 'bg-gray-300'}`} />
+                                                                    <h4 className={`text-xl font-black transition-colors duration-500 ${isOpen ? 'text-gray-900 underline decoration-pink-500/30 decoration-8 underline-offset-4' : 'text-gray-500 group-hover:text-gray-700'}`}>
+                                                                        {item.q}
+                                                                    </h4>
                                                                 </div>
-                                                            </div>
-                                                        </div>
-                                                    )}
-                                                </article>
-                                            </div>
-                                        );
-                                    })}
-                                </div>
+                                                                <div className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-all duration-500 ${isOpen ? 'bg-pink-500 text-white rotate-180' : 'bg-gray-50 text-gray-400'}`}>
+                                                                    {isOpen ? <UpIcon className="w-6 h-6" /> : <DownIcon className="w-6 h-6" />}
+                                                                </div>
+                                                            </button>
+                                                            
+                                                            {isOpen && (
+                                                                <div className="px-12 pb-12 animate-in fade-in slide-in-from-top-6 duration-700 ease-out">
+                                                                    <div className="pt-8 border-t border-gray-50">
+                                                                        <div className="prose prose-pink prose-lg max-w-none">
+                                                                            <div className="text-[17px] text-gray-600 leading-[1.8] font-medium whitespace-pre-line text-justify selection:bg-pink-100 selection:text-pink-900">
+                                                                                {item.a}
+                                                                            </div>
+                                                                        </div>
+                                                                        
+                                                                        <div className="mt-10 p-6 rounded-3xl bg-pink-50 border border-pink-100 flex items-center gap-4 group/tip">
+                                                                            <div className="w-10 h-10 rounded-2xl bg-white border border-pink-200 flex items-center justify-center shadow-sm group-hover/tip:scale-110 transition-transform">
+                                                                                <InfoIcon className="w-5 h-5 text-pink-500" />
+                                                                            </div>
+                                                                            <p className="text-xs font-bold text-pink-700 uppercase tracking-widest leading-relaxed">
+                                                                                Verificado por Expertos: Información técnica 100% precisa.
+                                                                            </p>
+                                                                        </div>
+                                                                    </div>
+                                                                </div>
+                                                            )}
+                                                        </article>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </>
+                                )}
                             </div>
                         </div>
                         {sIdx < SECTIONS.length - 1 && (
