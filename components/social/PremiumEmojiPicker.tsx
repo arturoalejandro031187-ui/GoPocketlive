@@ -68,40 +68,42 @@ export function PremiumEmojiPicker({
                 <div className="flex justify-center p-2">
                     <Loader2 className="w-4 h-4 text-gray-300 animate-spin" />
                 </div>
-            ) : ownedReactions.length > 0 ? (
+            ) : ownedPackIds.some(pid => PACK_IMAGES[pid]) ? (
                 <div className="pt-2 border-t border-gray-100">
                     <p className="text-[10px] font-extrabold text-orange-500 uppercase tracking-widest mb-2 px-1">
                         ✨ Mis Emojis Premium
                     </p>
                     <div className="grid grid-cols-4 gap-2">
-                        {ownedPackIds.flatMap(packId => (PACK_IMAGES[packId]?.reactions ?? []).map((r, i) => (
-                            <button
-                                key={`${packId}-${i}`}
-                                onClick={(e) => { 
-                                    e.preventDefault(); 
-                                    if (onSelectPremiumShortcode) {
-                                        onSelectPremiumShortcode(formatPremiumEmojiShortcode(packId, r.name));
-                                    } else {
-                                        onSelectSticker(r.image); 
-                                    }
-                                }}
-                                className="aspect-square flex flex-col items-center justify-center gap-1 bg-orange-50 rounded-xl hover:bg-orange-100 hover:scale-105 transition-all p-1.5 outline-none focus:ring-2 focus:ring-orange-300"
-                                title={r.name}
-                            >
-                                <div className="relative w-[30px] h-[30px] rounded-full bg-white shadow-md border-2 border-white overflow-hidden">
-                                    <Image
-                                        src={r.image}
-                                        alt={r.name}
-                                        width={30}
-                                        height={30}
-                                        className="object-cover scale-110"
-                                    />
-                                </div>
-                                <span className="text-[8px] text-gray-500 font-medium truncate w-full text-center leading-tight">
-                                    {r.name.replace('Capi ', '')}
-                                </span>
-                            </button>
-                        ))}
+                        {ownedPackIds.flatMap(packId => 
+                            (PACK_IMAGES[packId]?.reactions ?? []).map((r, i) => (
+                                <button
+                                    key={`${packId}-${i}`}
+                                    onClick={(e) => { 
+                                        e.preventDefault(); 
+                                        if (onSelectPremiumShortcode) {
+                                            onSelectPremiumShortcode(formatPremiumEmojiShortcode(packId, r.name));
+                                        } else {
+                                            onSelectSticker(r.image); 
+                                        }
+                                    }}
+                                    className="aspect-square flex flex-col items-center justify-center gap-1 bg-orange-50 rounded-xl hover:bg-orange-100 hover:scale-105 transition-all p-1.5 outline-none focus:ring-2 focus:ring-orange-300"
+                                    title={r.name}
+                                >
+                                    <div className="relative w-[30px] h-[30px] rounded-full bg-white shadow-md border-2 border-white overflow-hidden">
+                                        <Image
+                                            src={r.image}
+                                            alt={r.name}
+                                            width={30}
+                                            height={30}
+                                            className="object-cover scale-110"
+                                        />
+                                    </div>
+                                    <span className="text-[8px] text-gray-500 font-medium truncate w-full text-center leading-tight">
+                                        {r.name.replace('Capi ', '')}
+                                    </span>
+                                </button>
+                            ))
+                        )}
                     </div>
                 </div>
             ) : (
