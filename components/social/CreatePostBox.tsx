@@ -447,25 +447,6 @@ export default function CreatePostBox({
         setFocused(true);
     };
 
-    const appendPremiumShortcode = (shortcode: string) => {
-        const textarea = textareaRef.current;
-        const insertText = `${shortcode} `;
-        if (!textarea) {
-            setBody((prev) => prev + insertText);
-        } else {
-            const start = textarea.selectionStart;
-            const end = textarea.selectionEnd;
-            const newBody = body.substring(0, start) + insertText + body.substring(end);
-            setBody(newBody);
-            const newPos = start + insertText.length;
-            setTimeout(() => {
-                textarea.focus();
-                textarea.setSelectionRange(newPos, newPos);
-            }, 10);
-        }
-        setShowEmojis(false);
-        setFocused(true);
-    };
 
     const handleTagClick = (e: React.MouseEvent) => {
         e.preventDefault();
@@ -606,20 +587,6 @@ export default function CreatePostBox({
                             </div>
                         )}
 
-                        {isExpanded && body.trim() && (body.includes('[s:') || body.includes('@')) && (
-                            <div className="mt-3 p-3 bg-white/60 border border-gray-200/50 rounded-2xl shadow-[inset_0_1px_3px_rgba(0,0,0,0.02)] animate-in fade-in slide-in-from-top-1 duration-300">
-                                <div className="flex items-center gap-1.5 mb-2 opacity-30">
-                                    <div className="h-[1px] flex-1 bg-gray-300" />
-                                    <span className="text-[9px] font-black uppercase tracking-[0.2em] text-gray-500">Vista Previa</span>
-                                    <div className="h-[1px] flex-1 bg-gray-300" />
-                                </div>
-                                <FormattedText 
-                                    text={body} 
-                                    className="text-[15px] leading-relaxed text-gray-800" 
-                                    emojiSize="2.2em" 
-                                />
-                            </div>
-                        )}
                         
                         <MentionDropdown 
                             showMenu={showMentionMenu} 
@@ -730,7 +697,6 @@ export default function CreatePostBox({
                                     <div className={emojiPopoverWrapClass}>
                                         <PremiumEmojiPicker
                                             onSelectEmoji={appendEmojiFromPicker}
-                                            onSelectPremiumShortcode={appendPremiumShortcode}
                                             onSelectSticker={(url) => {
                                                 setImages((p) => [...p, { kind: 'sticker', preview: url }]);
                                                 setShowEmojis(false);
@@ -803,7 +769,6 @@ export default function CreatePostBox({
                             <div className={emojiPopoverWrapClass}>
                                 <PremiumEmojiPicker
                                     onSelectEmoji={appendEmojiFromPicker}
-                                    onSelectPremiumShortcode={appendPremiumShortcode}
                                     onSelectSticker={(url) => {
                                         setImages((p) => [...p, { kind: 'sticker', preview: url }]);
                                         setShowEmojis(false);

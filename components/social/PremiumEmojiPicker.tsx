@@ -80,11 +80,7 @@ export function PremiumEmojiPicker({
                                     key={`${packId}-${i}`}
                                     onClick={(e) => { 
                                         e.preventDefault(); 
-                                        if (onSelectPremiumShortcode) {
-                                            onSelectPremiumShortcode(formatPremiumEmojiShortcode(packId, r.name));
-                                        } else {
-                                            onSelectSticker(r.image); 
-                                        }
+                                        onSelectSticker(r.image); 
                                     }}
                                     className="aspect-square flex flex-col items-center justify-center gap-1 bg-orange-50 rounded-xl hover:bg-orange-100 hover:scale-105 transition-all p-1.5 outline-none focus:ring-2 focus:ring-orange-300"
                                     title={r.name}

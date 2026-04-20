@@ -945,24 +945,6 @@ export default function PostCard({
         setShowEmojis(false);
     };
 
-    const handleCommentPremiumEmoji = (shortcode: string) => {
-        const input = commentInputRef.current;
-        const insertText = `${shortcode} `;
-        if (!input) {
-            setNewComment((prev) => prev + insertText);
-        } else {
-            const start = input.selectionStart || 0;
-            const end = input.selectionEnd || 0;
-            const newVal = newComment.substring(0, start) + insertText + newComment.substring(end);
-            setNewComment(newVal);
-            const newPos = start + insertText.length;
-            setTimeout(() => {
-                input.focus();
-                input.setSelectionRange(newPos, newPos);
-            }, 10);
-        }
-        setShowEmojis(false);
-    };
 
     /** Cierra el panel de emojis al hacer clic fuera o Escape; permite elegir varios seguidos. */
     useEffect(() => {
@@ -1725,9 +1707,9 @@ export default function PostCard({
                                            <PostWallMediaUrl
                                                url={sharedValidImages[sharedImgIdx]}
                                                alt="contenido compartido"
-                                               className={
+                                                className={
                                                    isStickerPackImageUrl(sharedValidImages[sharedImgIdx])
-                                                       ? 'w-full max-h-[263px] object-cover'
+                                                       ? 'w-full h-[200px] object-contain py-2'
                                                        : 'w-full max-h-[350px] object-cover'
                                                }
                                                metrics={videoMetricsForUrl(localPost, sharedValidImages[sharedImgIdx])}
@@ -1792,10 +1774,9 @@ export default function PostCard({
 
                     {/* Images (Sólo si NO es un Share anidado) */}
                     {!localPost.is_share && validImages.length > 0 && (
-                        <div
                             className={`relative mt-1 overflow-hidden transition-all cursor-pointer ${
                                 isStickerPackImageUrl(validImages[imgIdx]) 
-                                    ? 'bg-transparent px-4' 
+                                    ? 'bg-transparent px-4 flex justify-center' 
                                     : 'bg-black'
                             }`}
                             title={
@@ -1830,7 +1811,7 @@ export default function PostCard({
                                 alt="publicación"
                                 className={
                                     isStickerPackImageUrl(validImages[imgIdx])
-                                        ? 'h-[54px] w-auto object-contain py-1'
+                                        ? 'h-[250px] w-auto object-contain py-4'
                                         : 'w-full max-h-[480px] object-cover'
                                 }
                                 metrics={videoMetricsForUrl(localPost, validImages[imgIdx])}
@@ -2396,14 +2377,6 @@ export default function PostCard({
                                         </button>
                                     </div>
                                 )}
-                                {newComment.trim() && (newComment.includes('[s:') || newComment.includes('@')) && (
-                                    <div className="mb-2 p-2 bg-gray-50 border border-gray-100 rounded-xl animate-in fade-in slide-in-from-bottom-1 duration-200">
-                                        <div className="flex items-center gap-1 opacity-30 mb-1">
-                                            <span className="text-[8px] font-black uppercase text-gray-500 tracking-wider">Vista Previa</span>
-                                        </div>
-                                        <FormattedText text={newComment} className="text-[12px] text-gray-700" emojiSize="1.8em" />
-                                    </div>
-                                )}
                                 <div className="flex items-center gap-2">
                                     <div className="flex-1 flex items-center bg-gray-100 border border-transparent rounded-[20px] px-1 focus-within:bg-white focus-within:border-gray-200 focus-within:shadow-sm focus-within:ring-2 focus-within:ring-red-100 transition-all">
                                         <input ref={commentInputRef} 
@@ -2439,7 +2412,6 @@ export default function PostCard({
                                                 <div className="absolute bottom-full right-0 mb-2 z-50 animate-in zoom-in-95 duration-100">
                                                     <PremiumEmojiPicker
                                                         onSelectEmoji={(em) => handleEmojiClick(null, em)}
-                                                        onSelectPremiumShortcode={handleCommentPremiumEmoji}
                                                         onSelectSticker={(url) => {
                                                             setCommentImage((prev) => {
                                                                 if (prev?.kind === 'file' && prev.preview.startsWith('blob:')) {
