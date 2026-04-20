@@ -24,7 +24,7 @@ export async function POST(req: NextRequest) {
         // Verify session belongs to user
         const { data: session, error: findErr } = await admin
             .from('live_sessions')
-            .select('id, host_id, status')
+            .select('id, host_id, status, broadcast_mode')
             .eq('id', session_id)
             .single();
 
@@ -38,10 +38,14 @@ export async function POST(req: NextRequest) {
 
         const updatePayload: Record<string, unknown> = {
             status: 'live',
+            started_at: new Date().toISOString(),
         };
-        // Columnas opcionales (si existen en el esquema)
-        updatePayload.started_at = new Date().toISOString();
-        updatePayload.broadcast_mode = 'browser';
+        // No pisar broadcast_mode: el estudio ya puede haber guardado 'obs' o 'browser-hls'.
+        // Antes forzábamos siempre 'browser' y al activar el live se borraba OBS en todas las salas.
+        const bm = (session as { broadcast_mode?: string | null }).broadcast_mode;
+        if (bm == null || String(bm).trim() === '') {
+            updatePayload.broadcast_mode = 'browser';
+        }
 
         const { error } = await admin
             .from('live_sessions')

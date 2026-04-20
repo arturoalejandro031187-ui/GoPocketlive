@@ -10,6 +10,7 @@
     "deploy": "node scripts/deploy-vercel.mjs",
     "deploy:preview": "node scripts/deploy-vercel.mjs --preview",
     "migrate:live": "node scripts/migrate-live.mjs",
+    "migrate:canal-cover": "node scripts/migrate-canal-cover.mjs",
     "migrate:business-subscriptions-live": "node scripts/apply-migration-business-subscriptions-live.mjs"
   },
   "dependencies": {

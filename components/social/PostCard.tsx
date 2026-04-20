@@ -43,6 +43,7 @@ import {
     Globe,
     Lock,
     Star,
+    Download,
 } from 'lucide-react';
 import PostGiftPanel from './PostGiftPanel';
 import { PostGiftRanking, type PostGiftRankingEntry } from './PostGiftRanking';
@@ -69,14 +70,38 @@ import {
     POST_MEDIA_FILE_ACCEPT,
     validatePostAttachmentFile,
 } from '@/lib/social/postAttachmentMedia';
+import { downloadMediaUrl, filenameFromUrl } from '@/lib/social/downloadUserMedia';
 import { FeedAutoplayVideo } from '@/components/social/FeedAutoplayVideo';
+import { normalizePublicVideoUrl } from '@/lib/storage/normalizeVideoPublicUrl';
 import ReportPostModal from '@/components/social/ReportPostModal';
 import { LinkPreviewCard } from '@/components/social/LinkPreviewCard';
 import type { LinkPreviewRecord } from '@/lib/link-preview/types';
 
-function PostWallMediaUrl({ url, alt, className }: { url: string; alt: string; className: string }) {
+function PostWallMediaUrl({
+    url,
+    alt,
+    className,
+    metrics,
+    onStatsUpdate,
+}: {
+    url: string;
+    alt: string;
+    className: string;
+    metrics?: { view_count: number; play_count: number } | null;
+    onStatsUpdate?: (counts: { view_count: number; play_count: number }) => void;
+}) {
     if (isPostVideoUrl(url)) {
-        return <FeedAutoplayVideo url={url} alt={alt} className={className} />;
+        return (
+            <div className="w-full min-w-0">
+                <FeedAutoplayVideo url={url} alt={alt} className={className} onStatsUpdate={onStatsUpdate} />
+                {metrics != null ? (
+                    <p className="text-[10px] text-gray-400 mt-1 px-0.5">
+                        {metrics.view_count.toLocaleString('es-MX')} vistas ·{' '}
+                        {metrics.play_count.toLocaleString('es-MX')} reproducciones
+                    </p>
+                ) : null}
+            </div>
+        );
     }
     return <img src={url} alt={alt} className={className} />;
 }
@@ -137,6 +162,31 @@ interface Post {
     live_session_viewer_count?: number | null;
     /** Quién puede ver la publicación (muro de perfil / negocio). */
     post_audience?: 'public' | 'followers' | 'subscribers' | string | null;
+    /** Métricas de vídeos del almacén (URLs que coinciden con `user_video_files`). */
+    video_storage_metrics?: Array<{ url: string; view_count: number; play_count: number }>;
+}
+
+function mergeVideoStorageMetrics(
+    prev: Post['video_storage_metrics'],
+    url: string,
+    counts: { view_count: number; play_count: number },
+): Post['video_storage_metrics'] {
+    const key = normalizePublicVideoUrl(url);
+    const list = Array.isArray(prev) ? [...prev] : [];
+    const idx = list.findIndex((x) => normalizePublicVideoUrl(x.url) === key);
+    const row = { url, view_count: counts.view_count, play_count: counts.play_count };
+    if (idx >= 0) list[idx] = row;
+    else list.push(row);
+    return list;
+}
+
+function videoMetricsForUrl(post: Post, url: string | undefined): { view_count: number; play_count: number } | null {
+    if (!url) return null;
+    const m = post.video_storage_metrics;
+    if (!Array.isArray(m)) return null;
+    const key = normalizePublicVideoUrl(url);
+    const hit = m.find((x) => normalizePublicVideoUrl(x.url) === key);
+    return hit ? { view_count: hit.view_count, play_count: hit.play_count } : null;
 }
 
 interface Props {
@@ -359,8 +409,8 @@ export default function PostCard({
         setLiked(initialPost.liked_by_me);
         setLikeCount(initialPost.reaction_count);
     }, [initialPost.id, initialPost.liked_by_me, initialPost.reaction_count, activeBusinessId]);
-    /** En posts ligados a un live, abrir comentarios por defecto (campo “Escribe un comentario…” visible). */
-    const [showComments, setShowComments] = useState(() => Boolean(initialPost.live_session_id));
+    /** Comentarios plegados por defecto (incl. LIVE); el usuario los despliega con el ícono de comentarios o el chevron. */
+    const [showComments, setShowComments] = useState(false);
     const [comments, setComments] = useState<any[]>([]);
     const [commentCount, setCommentCount] = useState(localPost.comment_count);
     const [newComment, setNewComment] = useState('');
@@ -412,6 +462,27 @@ export default function PostCard({
         }
     }, [sharedImgIdx, sharedValidImages.length]);
 
+    const handleDownloadPostMedia = useCallback(
+        async (url: string, indexZeroBased: number) => {
+            const trimmed = (url || '').trim();
+            if (!trimmed) return;
+            const base = `gopocket-post-${localPost.id}-${indexZeroBased + 1}`;
+            await downloadMediaUrl(trimmed, filenameFromUrl(trimmed, base));
+        },
+        [localPost.id]
+    );
+
+    const handleDownloadSharedMedia = useCallback(
+        async (url: string, indexZeroBased: number) => {
+            const trimmed = (url || '').trim();
+            if (!trimmed) return;
+            const sid = localPost.shared_post?.id ? String(localPost.shared_post.id) : 'shared';
+            const base = `gopocket-shared-${sid}-${indexZeroBased + 1}`;
+            await downloadMediaUrl(trimmed, filenameFromUrl(trimmed, base));
+        },
+        [localPost.shared_post?.id]
+    );
+
     /** Estado “en vivo” desde la API (service role); el padre solo aporta fallback (p. ej. perfil con cliente de base de datos). */
     const embedLiveSessionActive =
         typeof localPost.live_session_is_live === 'boolean'
@@ -431,8 +502,15 @@ export default function PostCard({
             : validImages[0] ?? null;
 
     const [menuOpen, setMenuOpen] = useState(false);
+    const [expandBody, setExpandBody] = useState(false);
+    const MAX_COLLAPSED_CHARS = 300;
     const [showShare, setShowShare] = useState(false);
     const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+    /** Destino del modal: muro personal o grupo de comunidad */
+    const [shareModalMode, setShareModalMode] = useState<'profile' | 'community'>('profile');
+    const [shareCommunities, setShareCommunities] = useState<Array<{ id: string; name: string }>>([]);
+    const [shareCommunitiesLoading, setShareCommunitiesLoading] = useState(false);
+    const [selectedShareCommunityId, setSelectedShareCommunityId] = useState('');
     const [shareQuoteText, setShareQuoteText] = useState('');
     const [isSharingPost, setIsSharingPost] = useState(false);
     const [showGiftPanel, setShowGiftPanel] = useState(false);
@@ -476,6 +554,30 @@ export default function PostCard({
     useEffect(() => {
         void loadPostGifts();
     }, [loadPostGifts]);
+
+    useEffect(() => {
+        if (!isShareModalOpen || !token) return;
+        let cancelled = false;
+        setShareCommunitiesLoading(true);
+        void fetch('/api/communities?mine=1', {
+            headers: { authorization: `Bearer ${token}` },
+        })
+            .then((r) => r.json())
+            .then((data: { communities?: Array<{ id: string; name: string }> }) => {
+                if (cancelled) return;
+                const list = Array.isArray(data.communities) ? data.communities : [];
+                setShareCommunities(list.map((c) => ({ id: c.id, name: c.name })));
+            })
+            .catch(() => {
+                if (!cancelled) setShareCommunities([]);
+            })
+            .finally(() => {
+                if (!cancelled) setShareCommunitiesLoading(false);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [isShareModalOpen, token]);
 
     const [commentMenu, setCommentMenu] = useState<{ id: string; top: number; left: number } | null>(null);
     const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
@@ -969,40 +1071,72 @@ export default function PostCard({
         setShowShare(false);
     };
 
-    const openShareModal = () => {
+    const openShareModal = (mode: 'profile' | 'community' = 'profile') => {
         if (!token) {
             alert('Aún no has iniciado sesión.');
             return;
         }
         setShowShare(false);
+        setShareModalMode(mode);
+        setSelectedShareCommunityId('');
         setIsShareModalOpen(true);
         setShareQuoteText('');
     };
 
-    const shareToProfile = async () => {
+    const submitShareModal = async () => {
+        if (!token) return;
+        const resolvedShareId =
+            localPost.is_share && localPost.shared_post ? localPost.shared_post.id : localPost.id;
+        const bodyText = shareQuoteText.trim() || null;
+
+        if (shareModalMode === 'community') {
+            if (!selectedShareCommunityId) {
+                alert('Elige un grupo de comunidad.');
+                return;
+            }
+        }
+
         setIsSharingPost(true);
         try {
-            const resolvedShareId = localPost.is_share && localPost.shared_post ? localPost.shared_post.id : localPost.id;
-            const bodyText = shareQuoteText.trim() || null;
-            
-            const res = await fetch('/api/social/posts', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
-                body: JSON.stringify({
-                    body: bodyText,
-                    images: [],
-                    shared_post_id: resolvedShareId,
-                    profile_wall_only: true
-                }),
-            });
-            const data = await res.json();
-            if (res.ok && data.post) {
-                alert('¡Publicación compartida en tu Perfil con éxito!');
-                setIsShareModalOpen(false);
+            if (shareModalMode === 'community') {
+                const res = await fetch('/api/social/posts', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
+                    body: JSON.stringify({
+                        body: bodyText,
+                        images: [],
+                        shared_post_id: resolvedShareId,
+                        community_id: selectedShareCommunityId,
+                    }),
+                });
+                const data = await res.json();
+                if (res.ok && data.post) {
+                    const cn = shareCommunities.find((c) => c.id === selectedShareCommunityId)?.name || 'la comunidad';
+                    alert(`¡Publicación compartida en «${cn}»!`);
+                    setIsShareModalOpen(false);
+                } else {
+                    alert(data.error || 'Error al compartir en la comunidad.');
+                }
             } else {
-                alert(data.error || 'Error al compartir la publicación.');
+                const res = await fetch('/api/social/posts', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
+                    body: JSON.stringify({
+                        body: bodyText,
+                        images: [],
+                        shared_post_id: resolvedShareId,
+                        profile_wall_only: true,
+                    }),
+                });
+                const data = await res.json();
+                if (res.ok && data.post) {
+                    alert('¡Publicación compartida en tu Perfil con éxito!');
+                    setIsShareModalOpen(false);
+                } else {
+                    alert(data.error || 'Error al compartir la publicación.');
+                }
             }
-        } catch (e) {
+        } catch {
             alert('Ocurrió un error al intentar compartir.');
         } finally {
             setIsSharingPost(false);
@@ -1253,6 +1387,71 @@ export default function PostCard({
 
                         {/* Cuerpo (Scrollable) */}
                         <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                            <div className="flex rounded-xl border border-gray-200 p-1 bg-gray-50/80">
+                                <button
+                                    type="button"
+                                    disabled={isSharingPost}
+                                    onClick={() => setShareModalMode('profile')}
+                                    className={`flex-1 rounded-lg py-2 text-xs font-bold transition-colors ${
+                                        shareModalMode === 'profile'
+                                            ? 'bg-white text-gray-900 shadow-sm'
+                                            : 'text-gray-500 hover:text-gray-800'
+                                    }`}
+                                >
+                                    Mi perfil
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={isSharingPost}
+                                    onClick={() => setShareModalMode('community')}
+                                    className={`flex-1 rounded-lg py-2 text-xs font-bold transition-colors ${
+                                        shareModalMode === 'community'
+                                            ? 'bg-white text-gray-900 shadow-sm'
+                                            : 'text-gray-500 hover:text-gray-800'
+                                    }`}
+                                >
+                                    Comunidad
+                                </button>
+                            </div>
+
+                            {shareModalMode === 'community' && (
+                                <div className="space-y-2">
+                                    <label className="block text-[11px] font-bold uppercase tracking-wide text-gray-500">
+                                        Grupo
+                                    </label>
+                                    {shareCommunitiesLoading ? (
+                                        <p className="text-sm text-gray-400 flex items-center gap-2">
+                                            <Loader2 className="w-4 h-4 animate-spin" /> Cargando tus grupos…
+                                        </p>
+                                    ) : shareCommunities.length === 0 ? (
+                                        <p className="text-sm text-gray-600 leading-snug">
+                                            No perteneces a ningún grupo aún.{' '}
+                                            <Link href="/dashboard/comunidades/crear" className="text-pink-600 font-semibold hover:underline">
+                                                Crear comunidad
+                                            </Link>
+                                            {' · '}
+                                            <Link href="/comunidades/crear" className="text-pink-600 font-semibold hover:underline">
+                                                Ver comunidades
+                                            </Link>
+                                        </p>
+                                    ) : (
+                                        <select
+                                            className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm font-medium text-gray-900 outline-none focus:ring-2 focus:ring-pink-100"
+                                            value={selectedShareCommunityId}
+                                            onChange={(e) => setSelectedShareCommunityId(e.target.value)}
+                                            disabled={isSharingPost}
+                                        >
+                                            <option value="">Elige un grupo…</option>
+                                            {shareCommunities.map((c) => (
+                                                <option key={c.id} value={c.id}>
+                                                    {c.name}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    )}
+                                </div>
+                            )}
+
                             {/* Área de texto del usuario (Opcional) */}
                             <textarea
                                 placeholder="Escribe algo sobre esto... (opcional)"
@@ -1286,6 +1485,17 @@ export default function PostCard({
                                             url={validImages[0]}
                                             alt="vista previa"
                                             className="w-full h-full object-cover"
+                                            metrics={videoMetricsForUrl(localPost, validImages[0])}
+                                            onStatsUpdate={(c) =>
+                                                setLocalPost((p) => ({
+                                                    ...p,
+                                                    video_storage_metrics: mergeVideoStorageMetrics(
+                                                        p.video_storage_metrics,
+                                                        validImages[0],
+                                                        c,
+                                                    ),
+                                                }))
+                                            }
                                         />
                                         {validImages.length > 1 && (
                                             <div className="absolute right-2 bottom-2 bg-black/60 backdrop-blur text-white text-xs font-bold px-2 py-1 rounded-lg">
@@ -1300,14 +1510,20 @@ export default function PostCard({
                         {/* Footer - Botón */}
                         <div className="p-4 border-t border-gray-100 bg-gray-50 rounded-b-2xl flex justify-end">
                             <button
-                                onClick={shareToProfile}
-                                disabled={isSharingPost}
+                                onClick={() => void submitShareModal()}
+                                disabled={
+                                    isSharingPost ||
+                                    (shareModalMode === 'community' &&
+                                        (!selectedShareCommunityId || shareCommunities.length === 0))
+                                }
                                 className="w-full sm:w-auto bg-[#E91E63] hover:bg-[#D81B60] active:scale-95 disabled:bg-red-300 disabled:scale-100 text-white font-bold px-8 py-2.5 rounded-xl transition-all shadow-md flex items-center justify-center gap-2"
                             >
                                 {isSharingPost ? (
                                     <><div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> Publicando...</>
+                                ) : shareModalMode === 'community' ? (
+                                    'Compartir en el grupo'
                                 ) : (
-                                    'Compartir ahora'
+                                    'Compartir en mi perfil'
                                 )}
                             </button>
                         </div>
@@ -1374,16 +1590,33 @@ export default function PostCard({
                 </div>
             ) : (
                 <>
-                    {/* Text */}
-                    {localPost.body && (
-                        <div className="px-4 py-2 text-sm text-gray-800 leading-relaxed whitespace-pre-wrap">
-                            {renderText(localPost.body)}
-                            {renderEmbeds(localPost.body)}
-                            {localPost.link_preview ? (
-                                <LinkPreviewCard preview={localPost.link_preview} className="mt-3" />
-                            ) : null}
-                        </div>
-                    )}
+                    {/* Text — colapsa textos largos con "Seguir Leyendo..." */}
+                    {localPost.body && (() => {
+                        const isLong = localPost.body.length > MAX_COLLAPSED_CHARS;
+                        const displayBody = isLong && !expandBody
+                            ? localPost.body.slice(0, MAX_COLLAPSED_CHARS).trimEnd()
+                            : localPost.body;
+                        return (
+                            <div className="px-4 py-2 text-sm text-gray-800 leading-relaxed whitespace-pre-wrap">
+                                {renderText(displayBody)}
+                                {isLong && !expandBody && (
+                                    <span>
+                                        {'… '}
+                                        <button
+                                            onClick={() => setExpandBody(true)}
+                                            className="text-[#E91E63] font-semibold hover:underline focus:outline-none"
+                                        >
+                                            Seguir Leyendo
+                                        </button>
+                                    </span>
+                                )}
+                                {(!isLong || expandBody) && renderEmbeds(localPost.body)}
+                                {(!isLong || expandBody) && localPost.link_preview ? (
+                                    <LinkPreviewCard preview={localPost.link_preview} className="mt-3" />
+                                ) : null}
+                            </div>
+                        );
+                    })()}
 
                     {localPost.live_session_id && embedLiveSessionActive && !localPost.is_share ? (
                         <FeedLiveHlsEmbed
@@ -1456,7 +1689,19 @@ export default function PostCard({
                                    {/* Imagenes anidadas */}
                                    {sharedValidImages.length > 0 && (
                                        <div
-                                           className="relative w-full bg-black mt-1 overflow-hidden"
+                                           className="relative w-full bg-black mt-1 overflow-hidden cursor-pointer"
+                                           title={
+                                               isPostVideoUrl(sharedValidImages[sharedImgIdx])
+                                                   ? 'Vídeo: usa el botón descargar'
+                                                   : 'Clic en la imagen para descargar'
+                                           }
+                                           onClick={(e) => {
+                                               if ((e.target as HTMLElement).closest('button')) return;
+                                               const u = sharedValidImages[sharedImgIdx];
+                                               if (!u) return;
+                                               if (isPostVideoUrl(u)) return;
+                                               void handleDownloadSharedMedia(u, sharedImgIdx);
+                                           }}
                                            onTouchStart={(e) => {
                                                swipeStartXRef.current = null;
                                                sharedSwipeStartXRef.current = e.touches[0]?.clientX ?? null;
@@ -1480,7 +1725,33 @@ export default function PostCard({
                                                        ? 'w-full max-h-[263px] object-cover'
                                                        : 'w-full max-h-[350px] object-cover'
                                                }
+                                               metrics={videoMetricsForUrl(localPost, sharedValidImages[sharedImgIdx])}
+                                               onStatsUpdate={(c) =>
+                                                   setLocalPost((p) => ({
+                                                       ...p,
+                                                       video_storage_metrics: mergeVideoStorageMetrics(
+                                                           p.video_storage_metrics,
+                                                           sharedValidImages[sharedImgIdx],
+                                                           c,
+                                                       ),
+                                                   }))
+                                               }
                                            />
+                                           {isPostVideoUrl(sharedValidImages[sharedImgIdx]) ? (
+                                               <button
+                                                   type="button"
+                                                   className="absolute top-11 right-2 z-20 flex h-9 w-9 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 shadow-md"
+                                                   title="Descargar vídeo"
+                                                   aria-label="Descargar vídeo"
+                                                   onClick={(e) => {
+                                                       e.stopPropagation();
+                                                       const u = sharedValidImages[sharedImgIdx];
+                                                       if (u) void handleDownloadSharedMedia(u, sharedImgIdx);
+                                                   }}
+                                               >
+                                                   <Download className="h-4 w-4" />
+                                               </button>
+                                           ) : null}
                                            {sharedValidImages.length > 1 ? (
                                                <>
                                                    <div className="absolute top-2 right-2 bg-black/60 text-white text-[11px] font-semibold px-2 py-1 rounded-full">
@@ -1517,11 +1788,23 @@ export default function PostCard({
                     {/* Images (Sólo si NO es un Share anidado) */}
                     {!localPost.is_share && validImages.length > 0 && (
                         <div
-                            className={`relative mt-1 overflow-hidden transition-all ${
+                            className={`relative mt-1 overflow-hidden transition-all cursor-pointer ${
                                 isStickerPackImageUrl(validImages[imgIdx]) 
                                     ? 'bg-transparent px-4' 
                                     : 'bg-black'
                             }`}
+                            title={
+                                isPostVideoUrl(validImages[imgIdx])
+                                    ? 'Vídeo: usa el botón descargar'
+                                    : 'Clic en la imagen para descargar'
+                            }
+                            onClick={(e) => {
+                                if ((e.target as HTMLElement).closest('button')) return;
+                                const u = validImages[imgIdx];
+                                if (!u) return;
+                                if (isPostVideoUrl(u)) return;
+                                void handleDownloadPostMedia(u, imgIdx);
+                            }}
                             onTouchStart={(e) => {
                                 sharedSwipeStartXRef.current = null;
                                 swipeStartXRef.current = e.touches[0]?.clientX ?? null;
@@ -1545,7 +1828,33 @@ export default function PostCard({
                                         ? 'h-[54px] w-auto object-contain py-1'
                                         : 'w-full max-h-[480px] object-cover'
                                 }
+                                metrics={videoMetricsForUrl(localPost, validImages[imgIdx])}
+                                onStatsUpdate={(c) =>
+                                    setLocalPost((p) => ({
+                                        ...p,
+                                        video_storage_metrics: mergeVideoStorageMetrics(
+                                            p.video_storage_metrics,
+                                            validImages[imgIdx],
+                                            c,
+                                        ),
+                                    }))
+                                }
                             />
+                            {isPostVideoUrl(validImages[imgIdx]) ? (
+                                <button
+                                    type="button"
+                                    className="absolute top-11 right-2 z-20 flex h-9 w-9 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 shadow-md"
+                                    title="Descargar vídeo"
+                                    aria-label="Descargar vídeo"
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        const u = validImages[imgIdx];
+                                        if (u) void handleDownloadPostMedia(u, imgIdx);
+                                    }}
+                                >
+                                    <Download className="h-4 w-4" />
+                                </button>
+                            ) : null}
                             {validImages.length > 1 && (
                                 <div className="absolute bottom-2 left-1/2 -translate-x-1/2 flex gap-1">
                                     {validImages.map((_, i) => (
@@ -1634,7 +1943,7 @@ export default function PostCard({
                     {showShare && (
                         <>
                         <div className="fixed inset-0 z-40" onClick={() => setShowShare(false)} />
-                        <div className="absolute bottom-full mb-2 left-0 sm:left-auto bg-white rounded-2xl shadow-[0_4px_24px_rgba(0,0,0,0.12)] border border-gray-100 w-60 p-2 z-50 animate-in zoom-in-95 duration-100 flex flex-col gap-1 text-gray-700">
+                        <div className="absolute bottom-full mb-2 left-0 sm:left-auto bg-white rounded-2xl shadow-[0_4px_24px_rgba(0,0,0,0.12)] border border-gray-100 w-[17rem] sm:w-64 p-2 z-50 animate-in zoom-in-95 duration-100 flex flex-col gap-1 text-gray-700">
                             <p className="text-[10px] uppercase font-extrabold text-gray-400 px-3 pt-1 pb-2">Compartir en</p>
                             <button onClick={shareNative} className="flex items-center gap-3 w-full text-left px-3 py-2 rounded-xl hover:bg-gray-50 transition-colors group">
                                 <div className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center flex-shrink-0 group-hover:bg-blue-50 transition-colors"><ForwardIcon className="w-4 h-4 text-gray-600 group-hover:text-blue-600" /></div>
@@ -1648,9 +1957,25 @@ export default function PostCard({
                                 <div className="w-8 h-8 rounded-full bg-green-100 flex items-center justify-center flex-shrink-0 group-hover:bg-green-500 transition-colors"><MessageSquare className="w-4 h-4 text-green-600 group-hover:text-white" /></div>
                                 <span className="text-sm font-semibold text-green-600">WhatsApp</span>
                             </button>
-                            <button onClick={openShareModal} className="flex items-center gap-3 w-full text-left px-3 py-2 rounded-xl hover:bg-red-50 transition-colors group">
-                                <div className="w-8 h-8 rounded-full bg-red-100 flex items-center justify-center flex-shrink-0 group-hover:bg-red-600 transition-colors"><User className="w-4 h-4 text-red-600 group-hover:text-white" /></div>
+                            <button
+                                type="button"
+                                onClick={() => openShareModal('profile')}
+                                className="flex items-center gap-3 w-full text-left px-3 py-2 rounded-xl hover:bg-red-50 transition-colors group"
+                            >
+                                <div className="w-8 h-8 rounded-full bg-red-100 flex items-center justify-center flex-shrink-0 group-hover:bg-red-600 transition-colors">
+                                    <User className="w-4 h-4 text-red-600 group-hover:text-white" />
+                                </div>
                                 <span className="text-sm font-semibold text-red-600">En tu Perfil</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => openShareModal('community')}
+                                className="flex items-center gap-3 w-full text-left px-3 py-2 rounded-xl hover:bg-violet-50 transition-colors group"
+                            >
+                                <div className="w-8 h-8 rounded-full bg-violet-100 flex items-center justify-center flex-shrink-0 group-hover:bg-violet-600 transition-colors">
+                                    <Users className="w-4 h-4 text-violet-700 group-hover:text-white" />
+                                </div>
+                                <span className="text-sm font-semibold text-violet-800">En una Comunidad</span>
                             </button>
                         </div>
                         </>
@@ -1658,7 +1983,19 @@ export default function PostCard({
                 </div>
 
                 <div className="flex-1" />
-                {showComments ? <ChevronUp className="w-4 h-4 text-gray-300 cursor-pointer" onClick={toggleComments} /> : null}
+                {showComments ? (
+                    <ChevronUp
+                        className="w-4 h-4 text-gray-300 cursor-pointer"
+                        onClick={toggleComments}
+                        aria-label="Ocultar comentarios"
+                    />
+                ) : (
+                    <ChevronDown
+                        className="w-4 h-4 text-gray-300 cursor-pointer"
+                        onClick={toggleComments}
+                        aria-label="Ver comentarios"
+                    />
+                )}
             </div>
 
             {/* Comments */}

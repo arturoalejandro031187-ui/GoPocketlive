@@ -14,6 +14,7 @@ import { AudioEqualizer } from '@/components/studio/AudioEqualizer';
 import { VideoFilters } from '@/components/studio/VideoFilters';
 import { StreamHealthBar } from '@/components/studio/StreamHealthBar';
 import { OBSPanel } from '@/components/studio/OBSPanel';
+import HLSPlayer from '@/components/HLSPlayer';
 import { QRCameraManager } from '@/components/studio/QRCameraManager';
 import { GoPocketLiveBrand } from '@/components/live/GoPocketLiveBrand';
 import { accessFieldsForSession, generateLiveAccessCode } from '@/lib/live/session-access';
@@ -142,6 +143,25 @@ function StudioContent() {
 
     // ── UI State ─────────────────────────────────────────────────────────────
     const [activeTab, setActiveTab] = useState<'studio' | 'obs'>('studio');
+    /** Si la sesión ya es OBS, mostrar de entrada la pestaña (embed dashboard / vuelta desde INICIAR LIVE con OBS). */
+    useEffect(() => {
+        if (!sessionId) return;
+        let c = false;
+        (async () => {
+            try {
+                const { data, error } = await supabaseLiveBrowser
+                    .from('live_sessions')
+                    .select('broadcast_mode')
+                    .eq('id', sessionId)
+                    .maybeSingle();
+                if (c || error) return;
+                if (data?.broadcast_mode === 'obs') setActiveTab('obs');
+            } catch {
+                /* noop */
+            }
+        })();
+        return () => { c = true; };
+    }, [sessionId]);
     const [videoFilter, setVideoFilterState] = useState(() => {
         if (typeof window !== 'undefined') {
             return sessionStorage.getItem('gopocket_studio_videoFilter') || 'none';
@@ -520,7 +540,25 @@ function StudioContent() {
             let resolvedAccessCodeForGate = '';
 
             if (existingSessionId) {
-                // Activate existing session — update status to 'live'
+                liveSessionId = existingSessionId;
+
+                // 1) Modo de emisión y acceso ANTES de /activate — si activábamos primero, la API ponía
+                //    broadcast_mode='browser' y /live podía leer la sesión sin OBS hasta el update (carrera).
+                const accessUpdate: Record<string, unknown> = { access_type: selectedAccessType };
+                if (selectedAccessType === 'code') {
+                    accessUpdate.access_code = generateLiveAccessCode();
+                }
+                accessUpdate.broadcast_mode =
+                    activeTab === 'obs' ? 'obs' : cinemaMode ? 'browser-hls' : 'browser';
+
+                const { data: upd } = await supabaseLiveBrowser
+                    .from('live_sessions')
+                    .update(accessUpdate as never)
+                    .eq('id', existingSessionId)
+                    .select('access_code')
+                    .maybeSingle();
+
+                // 2) Marcar sesión como live (ya no pisa broadcast_mode si es 'obs' — ver /api/events/activate)
                 const activateRes = await fetch('/api/events/activate', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
@@ -528,24 +566,6 @@ function StudioContent() {
                 });
                 const activateData = await activateRes.json();
                 if (!activateRes.ok) throw new Error(activateData.error || 'Error activando sesión');
-                liveSessionId = existingSessionId;
-
-                // Set access type on pre-created session
-                const accessUpdate: any = { access_type: selectedAccessType };
-                if (selectedAccessType === 'code') {
-                    accessUpdate.access_code = generateLiveAccessCode();
-                }
-                if (activeTab === 'obs') {
-                    accessUpdate.broadcast_mode = 'obs';
-                } else {
-                    accessUpdate.broadcast_mode = cinemaMode ? 'browser-hls' : 'browser';
-                }
-                const { data: upd } = await supabaseLiveBrowser
-                    .from('live_sessions')
-                    .update(accessUpdate)
-                    .eq('id', existingSessionId)
-                    .select('access_code')
-                    .maybeSingle();
                 if (upd?.access_code) setRevealedAccessCode(String(upd.access_code));
                 else if (selectedAccessType === 'code' && accessUpdate.access_code)
                     setRevealedAccessCode(String(accessUpdate.access_code));
@@ -639,7 +659,7 @@ function StudioContent() {
                 return;
             }
 
-            router.push(`/live/${liveSessionId}`);
+            router.push(`/live/${liveSessionId}${activeTab === 'obs' ? '?obs=1' : ''}`);
         } catch (e: any) {
             alert(e.message || 'Error al iniciar el live');
         } finally {
@@ -687,7 +707,7 @@ function StudioContent() {
 
     const continueToLiveRoom = useCallback(() => {
         if (!accessCodeGate) return;
-        router.push(`/live/${accessCodeGate.sessionId}`);
+        router.push(`/live/${accessCodeGate.sessionId}${activeTab === 'obs' ? '?obs=1' : ''}`);
         setAccessCodeGate(null);
     }, [accessCodeGate, router]);
 
@@ -731,6 +751,9 @@ function StudioContent() {
     ) : null;
 
     const thumbDisplaySrc = thumbServerUrl || thumbLocalPreview;
+
+    /** Misma URL que la sala en vivo (`page.tsx`): MediaMTX → HLS para vista previa real de OBS. */
+    const obsHlsPreviewUrl = sessionId ? `https://livekit.gopocket.com.mx/hls/${sessionId}.m3u8` : null;
 
     const liveThumbnailSection = (compact: boolean) => (
         <div className={compact ? 'rounded-xl border border-gray-200 bg-white p-3 space-y-2 shadow-sm' : 'border-t border-gray-200 pt-4 mt-2 space-y-2'}>
@@ -894,7 +917,7 @@ function StudioContent() {
                 {conflictSessionId && (
                     <ConflictOverlay
                         sessionId={conflictSessionId}
-                        onResume={() => router.push(`/live/${conflictSessionId}`)}
+                        onResume={() => router.push(`/live/${conflictSessionId}${activeTab === 'obs' ? '?obs=1' : ''}`)}
                         onTerminate={terminateExisting}
                         terminating={terminatingConflict}
                     />
@@ -939,48 +962,76 @@ function StudioContent() {
                 {/* ── Left: Camera Preview ──────────────────────────────────── */}
                 <div className={`flex-1 relative bg-gray-100 flex items-center justify-center border-r border-gray-200 ${isEmbedded ? 'p-0' : 'p-4'}`}>
                     <div className={`relative w-full h-full max-h-full flex items-center justify-center overflow-hidden border-gray-300 shadow-inner bg-black ${isEmbedded ? '' : 'rounded-xl border'}`}>
-                    <video ref={videoRef} autoPlay playsInline muted
-                        className="max-w-full max-h-full object-contain"
-                        style={{ filter: videoFilter !== 'none' ? videoFilter : undefined, transform: 'scaleX(-1)' }} />
-
-                    {!cameraOn && (
-                        <div className="absolute inset-0 flex flex-col items-center justify-center bg-gray-950/90">
-                            <CameraOff className="w-20 h-20 text-gray-500 mb-4" />
-                            <p className="text-gray-400 text-lg font-semibold">Cámara apagada</p>
+                    {activeTab === 'obs' && obsHlsPreviewUrl ? (
+                        <>
+                            <div className="absolute inset-0 min-h-0 min-w-0">
+                                <HLSPlayer
+                                    src={obsHlsPreviewUrl}
+                                    className="w-full h-full"
+                                    autoPlay
+                                    muted
+                                    videoObjectFit="contain"
+                                />
+                            </div>
+                            <div className="pointer-events-none absolute top-4 left-4 z-10 max-w-[min(100%,20rem)] rounded-xl border border-purple-200 bg-purple-50/95 px-3 py-2 shadow-md backdrop-blur-sm">
+                                <p className="text-xs font-bold text-purple-900">Vista previa OBS (HLS)</p>
+                                <p className="text-[10px] text-purple-800/90">Señal que recibe el servidor. Si está negra, pulsa «Iniciar transmisión» en OBS.</p>
+                            </div>
+                        </>
+                    ) : activeTab === 'obs' && !sessionId ? (
+                        <div className="flex flex-col items-center justify-center gap-3 px-6 text-center">
+                            <Monitor className="h-14 w-14 text-purple-400" />
+                            <p className="text-sm font-bold text-white">Aún no hay sesión para OBS</p>
+                            <p className="text-xs text-white/60 max-w-sm">
+                                En el panel derecho, pulsa «Generar Clave de Transmisión» (o crea la sesión). Después verás aquí la misma señal que verán los espectadores.
+                            </p>
                         </div>
+                    ) : (
+                        <>
+                            <video ref={videoRef} autoPlay playsInline muted
+                                className="max-w-full max-h-full object-contain"
+                                style={{ filter: videoFilter !== 'none' ? videoFilter : undefined, transform: 'scaleX(-1)' }} />
+
+                            {!cameraOn && (
+                                <div className="absolute inset-0 flex flex-col items-center justify-center bg-gray-950/90">
+                                    <CameraOff className="w-20 h-20 text-gray-500 mb-4" />
+                                    <p className="text-gray-400 text-lg font-semibold">Cámara apagada</p>
+                                </div>
+                            )}
+
+                            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-3 bg-white/95 backdrop-blur-md rounded-2xl px-4 py-2.5 border border-gray-200 shadow-lg">
+                                <button type="button" onClick={toggleMic}
+                                    className={`p-2.5 rounded-xl transition-all border ${micOn ? 'bg-gray-50 border-gray-200 text-gray-800 hover:bg-gray-100' : 'bg-red-600 border-red-600 text-white'}`}>
+                                    {micOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+                                </button>
+                                <button type="button" onClick={toggleCamera}
+                                    className={`p-2.5 rounded-xl transition-all border ${cameraOn ? 'bg-gray-50 border-gray-200 text-gray-800 hover:bg-gray-100' : 'bg-red-600 border-red-600 text-white'}`}>
+                                    {cameraOn ? <Camera className="w-4 h-4" /> : <CameraOff className="w-4 h-4" />}
+                                </button>
+                                <div className="w-px h-6 bg-gray-200" />
+                                <div className="relative">
+                                    <select value={selectedCamera} onChange={e => setSelectedCamera(e.target.value)}
+                                        className="bg-gray-50 text-gray-800 text-[10px] rounded-lg px-2 py-1.5 outline-none border border-gray-200 max-w-[120px] appearance-none cursor-pointer">
+                                        {cameras.map(c => <option key={c.deviceId} value={c.deviceId}>{c.label}</option>)}
+                                    </select>
+                                </div>
+                                <div className="relative">
+                                    <select value={selectedMic} onChange={e => setSelectedMic(e.target.value)}
+                                        className="bg-gray-50 text-gray-800 text-[10px] rounded-lg px-2 py-1.5 outline-none border border-gray-200 max-w-[120px] appearance-none cursor-pointer">
+                                        {microphones.map(m => <option key={m.deviceId} value={m.deviceId}>{m.label}</option>)}
+                                    </select>
+                                </div>
+                            </div>
+                        </>
                     )}
 
-                    {/* Bottom video controls */}
-                    <div className="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-3 bg-white/95 backdrop-blur-md rounded-2xl px-4 py-2.5 border border-gray-200 shadow-lg">
-                        <button type="button" onClick={toggleMic}
-                            className={`p-2.5 rounded-xl transition-all border ${micOn ? 'bg-gray-50 border-gray-200 text-gray-800 hover:bg-gray-100' : 'bg-red-600 border-red-600 text-white'}`}>
-                            {micOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
-                        </button>
-                        <button type="button" onClick={toggleCamera}
-                            className={`p-2.5 rounded-xl transition-all border ${cameraOn ? 'bg-gray-50 border-gray-200 text-gray-800 hover:bg-gray-100' : 'bg-red-600 border-red-600 text-white'}`}>
-                            {cameraOn ? <Camera className="w-4 h-4" /> : <CameraOff className="w-4 h-4" />}
-                        </button>
-                        <div className="w-px h-6 bg-gray-200" />
-                        {/* Device selectors */}
-                        <div className="relative">
-                            <select value={selectedCamera} onChange={e => setSelectedCamera(e.target.value)}
-                                className="bg-gray-50 text-gray-800 text-[10px] rounded-lg px-2 py-1.5 outline-none border border-gray-200 max-w-[120px] appearance-none cursor-pointer">
-                                {cameras.map(c => <option key={c.deviceId} value={c.deviceId}>{c.label}</option>)}
-                            </select>
+                    {/* Title overlay — estudio web u OBS con sesión */}
+                    {!(activeTab === 'obs' && obsHlsPreviewUrl) && (
+                        <div className="absolute top-4 left-4 bg-white/95 backdrop-blur-sm rounded-xl px-3 py-2 border border-gray-200 shadow-md max-w-[min(100%,20rem)]">
+                            <p className="text-gray-900 text-sm font-bold truncate">{title}</p>
+                            <p className="text-gray-500 text-[10px] truncate">{hostName} · {eventType}</p>
                         </div>
-                        <div className="relative">
-                            <select value={selectedMic} onChange={e => setSelectedMic(e.target.value)}
-                                className="bg-gray-50 text-gray-800 text-[10px] rounded-lg px-2 py-1.5 outline-none border border-gray-200 max-w-[120px] appearance-none cursor-pointer">
-                                {microphones.map(m => <option key={m.deviceId} value={m.deviceId}>{m.label}</option>)}
-                            </select>
-                        </div>
-                    </div>
-
-                    {/* Title overlay */}
-                    <div className="absolute top-4 left-4 bg-white/95 backdrop-blur-sm rounded-xl px-3 py-2 border border-gray-200 shadow-md max-w-[min(100%,20rem)]">
-                        <p className="text-gray-900 text-sm font-bold truncate">{title}</p>
-                        <p className="text-gray-500 text-[10px] truncate">{hostName} · {eventType}</p>
-                    </div>
+                    )}
                     </div>
                 </div>
 
@@ -1139,7 +1190,7 @@ function StudioContent() {
                 {conflictSessionId && (
                     <ConflictOverlay
                         sessionId={conflictSessionId}
-                        onResume={() => router.push(`/live/${conflictSessionId}`)}
+                        onResume={() => router.push(`/live/${conflictSessionId}${activeTab === 'obs' ? '?obs=1' : ''}`)}
                         onTerminate={terminateExisting}
                         terminating={terminatingConflict}
                     />

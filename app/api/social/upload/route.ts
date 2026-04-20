@@ -49,8 +49,11 @@ export async function POST(req: NextRequest) {
     const files = formData.getAll('files') as File[];
     const purpose = (formData.get('purpose') as string | null)?.trim().toLowerCase() || 'post';
     const isInePurpose = purpose === 'ine_front' || purpose === 'ine_back';
+    /** Portada de un canal concreto (`creator_channels`): solo sube a R2; no escribe en `profiles.cover_url`. */
+    const isChannelCoverPurpose = purpose === 'channel_cover';
     const isPostPurpose =
-      purpose === 'post' || (!isInePurpose && purpose !== 'cover' && purpose !== 'avatar');
+      purpose === 'post' ||
+      (!isInePurpose && purpose !== 'cover' && purpose !== 'channel_cover' && purpose !== 'avatar');
     if (!files || files.length === 0) {
         return NextResponse.json({ error: 'No se enviaron archivos' }, { status: 400 });
     }
@@ -143,7 +146,7 @@ export async function POST(req: NextRequest) {
         }
 
         let optimized: Buffer;
-        if (purpose === 'cover') {
+        if (purpose === 'cover' || isChannelCoverPurpose) {
             // Portada panorámica: más píxeles (mejor en escritorio / retina) y techo de peso más alto
             // para no forzar calidad crítica; pasos de calidad finos (qualityStep 4).
             optimized = await compressWebpToTarget(buffer, {
@@ -189,11 +192,13 @@ export async function POST(req: NextRequest) {
         const folder =
             purpose === 'cover'
                 ? `social/${user.id}/covers`
-                : purpose === 'avatar'
-                  ? `social/${user.id}/avatars`
-                  : isInePurpose
-                    ? `social/${user.id}/ine`
-                    : `social/${user.id}`;
+                : isChannelCoverPurpose
+                  ? `social/${user.id}/channel-covers`
+                  : purpose === 'avatar'
+                    ? `social/${user.id}/avatars`
+                    : isInePurpose
+                      ? `social/${user.id}/ine`
+                      : `social/${user.id}`;
         const key = `${folder}/${Date.now()}-${Math.random().toString(36).slice(2)}.webp`;
 
         await getR2Client().send(new PutObjectCommand({
@@ -230,6 +235,7 @@ export async function POST(req: NextRequest) {
             await deleteUserCoverInR2IfOwned(user.id, previousCoverUrl);
         }
     }
+    // purpose === 'channel_cover': solo devuelve URLs; el cliente guarda en `creator_channels` vía PATCH.
 
     return NextResponse.json({ urls }, { status: 200 });
 }

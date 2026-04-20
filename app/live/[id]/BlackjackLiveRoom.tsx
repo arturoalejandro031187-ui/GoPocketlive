@@ -182,6 +182,24 @@ function BlackjackInner({
     );
     const screenTracks = useTracks([Track.Source.ScreenShare], { onlySubscribed: false });
     const videoPanelRef = useRef<HTMLDivElement>(null);
+    /**
+     * Ref al MediaStream del micrófono local para que LocalRecorder
+     * lo mezcle al audio de la grabación (evita grabación muda cuando
+     * el usuario no activa «Compartir audio de la pestaña»).
+     */
+    const localMicStreamRef = useRef<MediaStream | null>(null);
+
+    useEffect(() => {
+        const buildMicStream = () => {
+            if (!localParticipant) { localMicStreamRef.current = null; return; }
+            const micPub = localParticipant.getTrackPublication(Track.Source.Microphone);
+            const micTrack = micPub?.track?.mediaStreamTrack;
+            localMicStreamRef.current = (micTrack && micTrack.readyState === 'live')
+                ? new MediaStream([micTrack])
+                : null;
+        };
+        buildMicStream();
+    }, [localParticipant, isMicOn]);
 
     const [showBlackjackEmoji, setShowBlackjackEmoji] = useState(false);
     const [drawerOpen, setDrawerOpen] = useState(false);
@@ -463,7 +481,8 @@ function BlackjackInner({
 
     const handleLeave = async () => {
         try { await room.disconnect(); } catch { }
-        window.location.href = '/live';
+        window.location.href =
+            currentUserId ? `/perfil/${encodeURIComponent(currentUserId)}` : '/live';
     };
 
     useEffect(() => {
@@ -817,7 +836,12 @@ function BlackjackInner({
             )}
 
             {isOwnStream && (
-                <LocalRecorder sessionTitle={session?.title || '21 Black Live'} hostName={hostName} panelRef={videoPanelRef} />
+                <LocalRecorder
+                    sessionTitle={session?.title || '21 Black Live'}
+                    hostName={hostName}
+                    panelRef={videoPanelRef}
+                    localRecordingAudioStreamRef={localMicStreamRef}
+                />
             )}
             {isOwnStream ? (
                 /* Host: doble confirmación para terminar el live */
@@ -1974,7 +1998,7 @@ export default function BlackjackLiveRoom({
                         isCamOn={cam} isMicOn={mic} session={session}
                         showPoll={showPoll} pollVotes={pollVotes}
                         elapsed={elapsed} fmt={fmt} hostName={hostName}
-                        isOwnStream={isOwnStream} endLive={endLive} leaveRoom={() => (isOwnStream ? redirectToLivePreviewAfterEnd(session) : (window.location.href = '/live'))}
+                        isOwnStream={isOwnStream} endLive={endLive} leaveRoom={() => (isOwnStream ? redirectToLivePreviewAfterEnd(session) : (window.location.href = currentUserId ? `/perfil/${encodeURIComponent(currentUserId)}` : '/live'))}
                         setCam={setCam} setMic={setMic}
                         setShowPoll={setShowPoll}
                         chatRows={chatRows} chatInput={chatInput}

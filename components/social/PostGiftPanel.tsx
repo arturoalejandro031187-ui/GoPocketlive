@@ -8,7 +8,10 @@ import { GOCOINS_POST_GIFT_PRESETS, GOCOINS_GIFT_MAX, GOCOINS_GIFT_MIN } from '@
 type Props = {
   open: boolean;
   onClose: () => void;
-  postId: string;
+  /** Donación vinculada al post del muro (prioritaria si existe). */
+  postId?: string | null;
+  /** Donación directa al vídeo del canal (sin publicar en el muro). */
+  videoFileId?: string | null;
   recipientName: string;
   token: string | null;
   onSent?: () => void;
@@ -20,7 +23,19 @@ function parseAmount(raw: string): number | null {
   return n;
 }
 
-export default function PostGiftPanel({ open, onClose, postId, recipientName, token, onSent }: Props) {
+function isUuid(s: string | null | undefined): boolean {
+  return typeof s === 'string' && /^[0-9a-f-]{36}$/i.test(s.trim());
+}
+
+export default function PostGiftPanel({
+  open,
+  onClose,
+  postId,
+  videoFileId,
+  recipientName,
+  token,
+  onSent,
+}: Props) {
   const [gocoinsBalance, setGocoinsBalance] = useState<number | null>(null);
   const [loadingBalance, setLoadingBalance] = useState(false);
   const [sending, setSending] = useState(false);
@@ -82,17 +97,32 @@ export default function PostGiftPanel({ open, onClose, postId, recipientName, to
     if (!token || effectiveAmount == null) return;
     const amount = Math.floor(effectiveAmount);
     if (amount < GOCOINS_GIFT_MIN || amount > GOCOINS_GIFT_MAX) return;
+    const usePost = isUuid(postId);
+    const useVideo = isUuid(videoFileId);
+    if (!usePost && !useVideo) {
+      setError('No hay destino para la donación.');
+      return;
+    }
     setSending(true);
     setError(null);
     try {
-      const res = await fetch('/api/social/post-gifts', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ post_id: postId, gocoins: amount }),
-      });
+      const res = usePost
+        ? await fetch('/api/social/post-gifts', {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ post_id: postId!.trim(), gocoins: amount }),
+          })
+        : await fetch(`/api/storage/video/${videoFileId!.trim()}/gocoin-gift`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ gocoins: amount }),
+          });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         if (data.code === 'INSUFFICIENT_GOCOINS') {
@@ -166,8 +196,7 @@ export default function PostGiftPanel({ open, onClose, postId, recipientName, to
               <div className="flex gap-2 rounded-xl border border-teal-100 bg-teal-50/90 px-3 py-2.5 text-[11px] leading-snug text-teal-950">
                 <Info className="w-4 h-4 shrink-0 mt-0.5 text-teal-700" aria-hidden />
                 <p>
-                  Mismo flujo en <strong>perfil personal</strong>, <strong>negocio</strong> o <strong>general</strong>: donas GoCoins al
-                  autor del post; no se usan imágenes ni catálogo de regalos.
+                  Donas GoCoins al creador del contenido (muro o canal de vídeos). No se usan imágenes ni catálogo de regalos.
                 </p>
               </div>
 

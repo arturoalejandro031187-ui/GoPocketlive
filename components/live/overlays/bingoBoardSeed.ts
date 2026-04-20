@@ -162,20 +162,24 @@ export function buildBingoRankedRows(
         bCards = getBingoBoardFromSeed(seed);
     }
 
-    const marks = new Set(playerMarks[p.id] || []);
-    
     if (gameMode === 'single') {
-       const isEliminated = Array.from(marks).some(cardId => drawnSet.has(cardId));
+       /** Solo cuenta la bola elegida (índice 0), igual que `BingoTablaViewer` / `MiniBingoCard`.
+        *  No usar `.some()` sobre todas las marcas: restos de cartón lleno eliminaban por cualquier bola sacada. */
+       const raw = playerMarks[p.id] || [];
+       const chosen = raw.length ? raw[0] : null;
+       const isEliminated =
+          chosen != null && Number.isFinite(chosen) && chosen > 0 && drawnSet.has(chosen);
        return {
           playerId: p.id,
           playerName: p.name || 'Anónimo',
           faltan: isEliminated ? -1 : 1, // Negativo para asegurar que los eliminados bajen
-          markCount: marks.size,
+          markCount: chosen != null && Number.isFinite(chosen) ? 1 : 0,
           eliminated: isEliminated,
           rank: 0
        };
     }
 
+    const marks = new Set(playerMarks[p.id] || []);
     const faltan = seed != null ? calculateBingoMissingCards(marks, bCards, gameMode) : 99;
     
     return {

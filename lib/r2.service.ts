@@ -237,6 +237,13 @@ export async function deleteUserCoverInR2IfOwned(userId: string, coverUrl: strin
     }
 }
 
+/** Borra las 3 variantes WebP generadas por uploadImageToR2 (`key` = prefijo sin sufijo). */
+export async function deleteWebpImageVariantKeysByBasePrefix(basePrefix: string | null | undefined): Promise<void> {
+    const p = (basePrefix || '').trim().replace(/\/$/, '');
+    if (!p) return;
+    await deleteR2Keys([`${p}-thumb.webp`, `${p}-medium.webp`, `${p}-large.webp`]);
+}
+
 export async function deleteR2Keys(keys: string[]): Promise<number> {
     const sanitized = [...new Set(keys.map(k => (k || '').trim()).filter(Boolean))];
     if (sanitized.length === 0) return 0;

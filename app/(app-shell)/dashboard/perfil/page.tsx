@@ -21,6 +21,11 @@ import {
     ImagePlus,
     Sparkles,
     Wallet,
+    Tv2,
+    Users,
+    Zap,
+    SplitSquareHorizontal,
+    Ban,
 } from 'lucide-react';
 import {
     evaluateCreatorRequirements,
@@ -159,12 +164,22 @@ export default function PerfilPage() {
     const [subSaving, setSubSaving] = useState(false);
     const [subSaved, setSubSaved] = useState(false);
     const [subError, setSubError] = useState('');
+    // Subscription mode: none | profile_only | canal_only | unified | separate
+    type SubMode = 'none' | 'profile_only' | 'canal_only' | 'unified' | 'separate';
+    const [subMode, setSubMode] = useState<SubMode>('none');
+    // Profile subscription fields
     const [subEnabled, setSubEnabled] = useState(false);
     const [subBenefits, setSubBenefits] = useState('');
     const [subPriceDaily, setSubPriceDaily] = useState<string>('');
     const [subPriceWeekly, setSubPriceWeekly] = useState<string>('');
     const [subPriceMonthly, setSubPriceMonthly] = useState<string>('');
     const [subPriceSixMonths, setSubPriceSixMonths] = useState<string>('');
+    // Canal subscription fields
+    const [canalBenefits, setCanalBenefits] = useState('');
+    const [canalPriceDaily, setCanalPriceDaily] = useState<string>('');
+    const [canalPriceWeekly, setCanalPriceWeekly] = useState<string>('');
+    const [canalPriceMonthly, setCanalPriceMonthly] = useState<string>('');
+    const [canalPriceSixMonths, setCanalPriceSixMonths] = useState<string>('');
     const [postalLookupBusy, setPostalLookupBusy] = useState(false);
     const [postalPlaces, setPostalPlaces] = useState<CpPlaceRow[]>([]);
     const [postalPickIndex, setPostalPickIndex] = useState(0);
@@ -196,12 +211,19 @@ export default function PerfilPage() {
                     setProfile(prof);
                     baselineNicknameNorm.current = normalizeNicknameForStorage(prof.nickname || '');
                     // Inicializar estado independiente de suscripción
+                    const mode = prof.subscription_mode || (prof.subscription_enabled ? 'profile_only' : 'none');
+                    setSubMode(mode as any);
                     setSubEnabled(Boolean(prof.subscription_enabled));
                     setSubBenefits(prof.subscription_benefits || '');
                     setSubPriceDaily(prof.subscription_price_daily ?? '');
                     setSubPriceWeekly(prof.subscription_price_weekly ?? '');
                     setSubPriceMonthly(prof.subscription_price_monthly ?? '');
                     setSubPriceSixMonths(prof.subscription_price_six_months ?? '');
+                    setCanalBenefits(prof.canal_subscription_benefits || '');
+                    setCanalPriceDaily(prof.canal_subscription_price_daily ?? '');
+                    setCanalPriceWeekly(prof.canal_subscription_price_weekly ?? '');
+                    setCanalPriceMonthly(prof.canal_subscription_price_monthly ?? '');
+                    setCanalPriceSixMonths(prof.canal_subscription_price_six_months ?? '');
                 }
             } catch { }
             setLoading(false);
@@ -379,6 +401,25 @@ export default function PerfilPage() {
         const { data: sessionData } = await supabase.auth.getSession();
         const tok = sessionData.session?.access_token || token;
         if (!tok) { alert('No hay sesión. Recarga la página.'); return; }
+
+        // Validación: si el modo necesita canal, debe tener al menos un precio
+        const canalModes = ['canal_only', 'unified', 'separate'];
+        const profileModes = ['profile_only', 'unified', 'separate'];
+        if (canalModes.includes(subMode)) {
+            const hasCanalPrice = [canalPriceDaily, canalPriceWeekly, canalPriceMonthly, canalPriceSixMonths].some(p => p !== '' && Number(p) > 0);
+            if (!hasCanalPrice) {
+                setSubError('Configura al menos un precio para el canal.');
+                return;
+            }
+        }
+        if (profileModes.includes(subMode)) {
+            const hasProfilePrice = [subPriceDaily, subPriceWeekly, subPriceMonthly, subPriceSixMonths].some(p => p !== '' && Number(p) > 0);
+            if (!hasProfilePrice) {
+                setSubError('Configura al menos un precio para el perfil.');
+                return;
+            }
+        }
+
         setSubSaving(true);
         setSubError('');
         try {
@@ -386,12 +427,19 @@ export default function PerfilPage() {
                 method: 'PATCH',
                 headers: { authorization: `Bearer ${tok}`, 'content-type': 'application/json' },
                 body: JSON.stringify({
-                    subscription_enabled: subEnabled,
+                    subscription_mode: subMode,
+                    subscription_enabled: profileModes.includes(subMode),
                     subscription_benefits: subBenefits,
                     subscription_price_daily: subPriceDaily,
                     subscription_price_weekly: subPriceWeekly,
                     subscription_price_monthly: subPriceMonthly,
                     subscription_price_six_months: subPriceSixMonths,
+                    canal_subscription_enabled: canalModes.includes(subMode),
+                    canal_subscription_benefits: canalBenefits,
+                    canal_subscription_price_daily: canalPriceDaily,
+                    canal_subscription_price_weekly: canalPriceWeekly,
+                    canal_subscription_price_monthly: canalPriceMonthly,
+                    canal_subscription_price_six_months: canalPriceSixMonths,
                 }),
             });
             const data = await res.json().catch(() => ({}));
@@ -426,12 +474,19 @@ export default function PerfilPage() {
             baselineNicknameNorm.current = normalizeNicknameForStorage(p.nickname || '');
             
             // Sincronizar estados de suscripción con lo que acaba de llegar del servidor
+            const mode = p.subscription_mode || (p.subscription_enabled ? 'profile_only' : 'none');
+            setSubMode(mode as any);
             setSubEnabled(Boolean(p.subscription_enabled));
             setSubBenefits(p.subscription_benefits || '');
             setSubPriceDaily(p.subscription_price_daily ?? '');
             setSubPriceWeekly(p.subscription_price_weekly ?? '');
             setSubPriceMonthly(p.subscription_price_monthly ?? '');
             setSubPriceSixMonths(p.subscription_price_six_months ?? '');
+            setCanalBenefits(p.canal_subscription_benefits || '');
+            setCanalPriceDaily(p.canal_subscription_price_daily ?? '');
+            setCanalPriceWeekly(p.canal_subscription_price_weekly ?? '');
+            setCanalPriceMonthly(p.canal_subscription_price_monthly ?? '');
+            setCanalPriceSixMonths(p.canal_subscription_price_six_months ?? '');
         }
     };
 
@@ -1384,103 +1439,159 @@ export default function PerfilPage() {
                 </div>
             </div>
 
-            {/* ── Suscripciones de Perfil ─────────────────────────────────────── */}
+            {/* ── Suscripciones ─────────────────────────────────────── */}
             <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden mb-6">
                 <div className="p-5 border-b border-gray-100">
                     <h3 className="text-sm font-bold text-gray-900 flex items-center gap-1.5">
-                        <Sparkles className="w-4 h-4 text-amber-500" /> Suscripciones de perfil (PocketCash)
+                        <Sparkles className="w-4 h-4 text-amber-500" /> Suscripciones (PocketCash)
                     </h3>
                     <p className="text-xs text-gray-500 mt-1 leading-relaxed">
-                        Activa esta opción para que tus seguidores puedan pagarte una suscripción.
-                        Podrás publicar contenido exclusivo solo para suscriptores. La plataforma retiene <strong>13% + IVA</strong> de cada cobro.
+                        Elige cómo quieres cobrar suscripciones. GoPocket retiene <strong>13% + IVA</strong> de cada cobro.
                     </p>
                 </div>
 
-                <div className="p-5 space-y-5">
-                    {/* Toggle — estado propio */}
-                    <label className="flex items-center justify-between gap-3 cursor-pointer">
-                        <div>
-                            <p className="text-sm font-semibold text-gray-800">Activar suscripciones en mi perfil</p>
-                            <p className="text-xs text-gray-500">Al activarlo, aparecerá un botón «Suscribirse» en tu perfil público.</p>
+                <div className="p-5 space-y-6">
+                    {/* ── Selector de modo ── */}
+                    <div>
+                        <p className="text-xs font-bold text-gray-700 uppercase tracking-wide mb-3">Elige tu modelo de suscripción</p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2">
+                            {([
+                                { id: 'none' as const, Icon: Ban, label: 'Sin suscripción', desc: 'No cobras nada. No aparece botón de suscribirse.', color: 'text-gray-500', bg: 'bg-gray-50', border: 'border-gray-400' },
+                                { id: 'profile_only' as const, Icon: Users, label: 'Solo perfil', desc: 'Botón de suscripción solo en tu perfil con precio propio.', color: 'text-violet-600', bg: 'bg-violet-50', border: 'border-violet-500' },
+                                { id: 'canal_only' as const, Icon: Tv2, label: 'Solo canal', desc: 'Botón de suscripción solo en tu canal de video con precio propio.', color: 'text-blue-600', bg: 'bg-blue-50', border: 'border-blue-500' },
+                                { id: 'unified' as const, Icon: Zap, label: 'Precio unificado', desc: 'Un solo pago: quien pague queda suscrito en perfil y canal.', color: 'text-[#E91E63]', bg: 'bg-pink-50', border: 'border-[#E91E63]' },
+                                { id: 'separate' as const, Icon: SplitSquareHorizontal, label: 'Precios separados', desc: 'Perfil y canal tienen precios distintos e independientes.', color: 'text-amber-600', bg: 'bg-amber-50', border: 'border-amber-500' },
+                            ] as const).map(({ id, Icon, label, desc, color, bg, border }) => (
+                                <button
+                                    key={id}
+                                    type="button"
+                                    onClick={() => setSubMode(id)}
+                                    className={`flex items-start gap-3 rounded-xl border-2 p-3.5 text-left transition-all ${
+                                        subMode === id
+                                            ? `${border} ${bg} shadow-sm`
+                                            : 'border-gray-200 bg-white hover:border-gray-300 hover:bg-gray-50'
+                                    }`}
+                                >
+                                    <div className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${subMode === id ? bg : 'bg-gray-100'}`}>
+                                        <Icon className={`h-4 w-4 ${subMode === id ? color : 'text-gray-400'}`} />
+                                    </div>
+                                    <div>
+                                        <p className={`text-sm font-black ${subMode === id ? color : 'text-gray-700'}`}>{label}</p>
+                                        <p className="text-[11px] text-gray-500 mt-0.5 leading-snug">{desc}</p>
+                                    </div>
+                                </button>
+                            ))}
                         </div>
-                        <button
-                            type="button"
-                            onClick={() => setSubEnabled((v) => !v)}
-                            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                                subEnabled ? 'bg-pink-500' : 'bg-gray-300'
-                            }`}
-                        >
-                            <span
-                                className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
-                                    subEnabled ? 'translate-x-6' : 'translate-x-1'
-                                }`}
-                            />
-                        </button>
-                    </label>
+                    </div>
 
-                    {subEnabled && (
-                        <>
-                            {/* Precios */}
-                            <div>
-                                <p className="text-xs font-bold text-gray-700 uppercase tracking-wide mb-3">Precios (MXN — deja vacío para no ofrecer ese plan)</p>
-                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                                    {([
-                                        { label: '1 día', val: subPriceDaily, set: setSubPriceDaily },
-                                        { label: '1 semana', val: subPriceWeekly, set: setSubPriceWeekly },
-                                        { label: '1 mes', val: subPriceMonthly, set: setSubPriceMonthly },
-                                        { label: '6 meses', val: subPriceSixMonths, set: setSubPriceSixMonths },
-                                    ]).map(({ label, val, set }) => (
-                                        <div key={label}>
-                                            <label className="block text-xs font-semibold text-gray-600 mb-1">{label}</label>
-                                            <div className="relative">
-                                                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-sm font-bold">$</span>
-                                                <input
-                                                    type="number"
-                                                    min="0"
-                                                    step="0.01"
-                                                    value={val}
-                                                    onChange={(e) => set(e.target.value)}
-                                                    placeholder="—"
-                                                    className="w-full pl-7 pr-3 py-2 rounded-xl border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-pink-200"
-                                                />
-                                            </div>
+                    {/* ── Formulario de Perfil ── */}
+                    {(subMode === 'profile_only' || subMode === 'unified' || subMode === 'separate') && (
+                        <div className="rounded-xl border border-violet-100 bg-violet-50/40 p-4 space-y-4">
+                            <p className="text-xs font-black text-violet-700 uppercase tracking-widest flex items-center gap-1.5">
+                                <Users className="w-3.5 h-3.5" />
+                                {subMode === 'unified' ? 'Precio único (cubre perfil + canal)' : 'Precios del Perfil (MXN)'}
+                            </p>
+                            {subMode === 'unified' && (
+                                <p className="text-[11px] text-violet-600 bg-violet-100 rounded-lg px-3 py-2">
+                                    💡 Con precio unificado, cualquiera que pague queda suscrito tanto en tu perfil como en tu canal.
+                                </p>
+                            )}
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                                {([
+                                    { label: '1 día', val: subPriceDaily, set: setSubPriceDaily },
+                                    { label: '1 semana', val: subPriceWeekly, set: setSubPriceWeekly },
+                                    { label: '1 mes', val: subPriceMonthly, set: setSubPriceMonthly },
+                                    { label: '6 meses', val: subPriceSixMonths, set: setSubPriceSixMonths },
+                                ]).map(({ label, val, set }) => (
+                                    <div key={label}>
+                                        <label className="block text-xs font-semibold text-gray-600 mb-1">{label}</label>
+                                        <div className="relative">
+                                            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-sm font-bold">$</span>
+                                            <input
+                                                type="number" min="0" step="0.01"
+                                                value={val}
+                                                onChange={(e) => set(e.target.value)}
+                                                placeholder="—"
+                                                className="w-full pl-7 pr-3 py-2 rounded-xl border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-violet-200"
+                                            />
                                         </div>
-                                    ))}
-                                </div>
+                                    </div>
+                                ))}
                             </div>
-
-                            {/* Beneficios */}
                             <div>
-                                <label className="block text-sm font-semibold text-gray-700 mb-1.5">Beneficios para suscriptores</label>
+                                <label className="block text-sm font-semibold text-gray-700 mb-1.5">Beneficios para suscriptores del perfil</label>
                                 <textarea
                                     value={subBenefits}
                                     onChange={(e) => setSubBenefits(e.target.value)}
-                                    rows={4}
-                                    maxLength={2000}
-                                    placeholder={`Ej:\n• Contenido exclusivo antes que nadie\n• Acceso a lives privados\n• Descuentos especiales`}
-                                    className="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-pink-200 resize-y min-h-[90px]"
+                                    rows={3} maxLength={2000}
+                                    placeholder={`Ej:\n• Contenido exclusivo\n• Descuentos especiales`}
+                                    className="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-violet-200 resize-y min-h-[72px]"
                                 />
-                                <p className="text-[11px] text-gray-400 mt-1">{subBenefits.length}/2000 · Describe qué obtiene quien se suscribe a ti.</p>
+                                <p className="text-[11px] text-gray-400 mt-1">{subBenefits.length}/2000</p>
                             </div>
+                        </div>
+                    )}
 
-                            <div className="rounded-xl bg-amber-50 border border-amber-100 px-4 py-3">
-                                <div className="flex items-center gap-2 mb-1">
-                                    <Wallet className="w-4 h-4 text-amber-600" />
-                                    <p className="text-xs font-bold text-amber-900">Retención de plataforma</p>
-                                </div>
-                                <p className="text-[11px] text-amber-800 leading-relaxed">
-                                    Por cada suscripción cobrada, GoPocket retiene <strong>13% + IVA sobre la comisión</strong>.
-                                    El resto se acredita directamente a tu PocketCash.
-                                </p>
+                    {/* ── Formulario de Canal ── */}
+                    {(subMode === 'canal_only' || subMode === 'separate') && (
+                        <div className="rounded-xl border border-blue-100 bg-blue-50/40 p-4 space-y-4">
+                            <p className="text-xs font-black text-blue-700 uppercase tracking-widest flex items-center gap-1.5">
+                                <Tv2 className="w-3.5 h-3.5" /> Precios del Canal (MXN)
+                            </p>
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                                {([
+                                    { label: '1 día', val: canalPriceDaily, set: setCanalPriceDaily },
+                                    { label: '1 semana', val: canalPriceWeekly, set: setCanalPriceWeekly },
+                                    { label: '1 mes', val: canalPriceMonthly, set: setCanalPriceMonthly },
+                                    { label: '6 meses', val: canalPriceSixMonths, set: setCanalPriceSixMonths },
+                                ]).map(({ label, val, set }) => (
+                                    <div key={label}>
+                                        <label className="block text-xs font-semibold text-gray-600 mb-1">{label}</label>
+                                        <div className="relative">
+                                            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-sm font-bold">$</span>
+                                            <input
+                                                type="number" min="0" step="0.01"
+                                                value={val}
+                                                onChange={(e) => set(e.target.value)}
+                                                placeholder="—"
+                                                className="w-full pl-7 pr-3 py-2 rounded-xl border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-200"
+                                            />
+                                        </div>
+                                    </div>
+                                ))}
                             </div>
-                        </>
+                            <div>
+                                <label className="block text-sm font-semibold text-gray-700 mb-1.5">Beneficios para suscriptores del canal</label>
+                                <textarea
+                                    value={canalBenefits}
+                                    onChange={(e) => setCanalBenefits(e.target.value)}
+                                    rows={3} maxLength={2000}
+                                    placeholder={`Ej:\n• Videos exclusivos de suscriptores\n• Acceso anticipado a nuevo contenido`}
+                                    className="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-200 resize-y min-h-[72px]"
+                                />
+                                <p className="text-[11px] text-gray-400 mt-1">{canalBenefits.length}/2000</p>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Retención */}
+                    {subMode !== 'none' && (
+                        <div className="rounded-xl bg-amber-50 border border-amber-100 px-4 py-3">
+                            <div className="flex items-center gap-2 mb-1">
+                                <Wallet className="w-4 h-4 text-amber-600" />
+                                <p className="text-xs font-bold text-amber-900">Retención de plataforma</p>
+                            </div>
+                            <p className="text-[11px] text-amber-800 leading-relaxed">
+                                Por cada suscripción cobrada, GoPocket retiene <strong>13% + IVA sobre la comisión</strong>.
+                                El resto se acredita directamente a tu PocketCash.
+                            </p>
+                        </div>
                     )}
 
                     {subError && (
-                        <p className="text-xs text-red-600 font-medium">{subError}</p>
+                        <p className="text-xs text-red-600 font-medium bg-red-50 px-3 py-2 rounded-lg border border-red-200">{subError}</p>
                     )}
 
-                    {/* Botón propio de suscripciones */}
                     <button
                         type="button"
                         onClick={() => void handleSaveSubscription()}

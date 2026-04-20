@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import Hls from 'hls.js';
 import { Volume2, VolumeX, PictureInPicture2 } from 'lucide-react';
 import { extractYouTubeId } from '@/lib/utils/youtube';
+import { resolveHlsPlaybackUrl } from '@/lib/hls/resolveHlsPlaybackUrl';
 
 interface HLSPlayerProps {
     src: string;
@@ -15,6 +16,11 @@ interface HLSPlayerProps {
     onError?: (error: string) => void;
     onPlaying?: () => void;
     onWaiting?: () => void;
+    /**
+     * Podcast/beneficencia: `PodcastVideoOverlay` ya muestra “Activar audio” a pantalla completa;
+     * oculta el botón rojo duplicado del HLS (móvil mostraba 2 veces el mismo paso).
+     */
+    hideUnmuteButton?: boolean;
 }
 
 interface QualityLevel {
@@ -23,6 +29,15 @@ interface QualityLevel {
     width: number;
     bitrate: number;
     label: string;
+}
+
+function isIOSDevice(): boolean {
+    if (typeof navigator === 'undefined') return false;
+    return (
+        /iPad|iPhone|iPod/i.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' &&
+            ((navigator as Navigator & { maxTouchPoints?: number }).maxTouchPoints ?? 0) > 1)
+    );
 }
 
 /**
@@ -38,10 +53,13 @@ export default function HLSPlayer({
     onError,
     onPlaying,
     onWaiting,
+    hideUnmuteButton = false,
 }: HLSPlayerProps) {
     const videoRef = useRef<HTMLVideoElement>(null);
     const hlsRef = useRef<Hls | null>(null);
     const [status, setStatus] = useState<'loading' | 'playing' | 'error' | 'waiting'>('loading');
+    /** Tras el primer frame, no tapar todo el lienzo en cada rebuff (live HLS dispara `waiting` a menudo). */
+    const [hasPlaybackStarted, setHasPlaybackStarted] = useState(false);
     const [qualities, setQualities] = useState<QualityLevel[]>([]);
     const [currentQuality, setCurrentQuality] = useState<number>(-1); // -1 = Auto
     const [showControls, setShowControls] = useState(false);
@@ -53,6 +71,18 @@ export default function HLSPlayer({
     const hideTimer = useRef<NodeJS.Timeout | null>(null);
     const [isPiP, setIsPiP] = useState(false);
     const pipSupported = typeof document !== 'undefined' && document.pictureInPictureEnabled;
+    /** WebKit móvil a veces deja el <video> en negro con filtros SVG externos (feConvolveMatrix). */
+    const [usePostProcessFilter, setUsePostProcessFilter] = useState(false);
+    /** No mostrar "Sincronizando…" en cada rebuff (live HLS dispara `waiting` muy seguido en celular). */
+    const [showBufferHint, setShowBufferHint] = useState(false);
+    const bufferHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const coarse = window.matchMedia?.('(pointer: coarse)')?.matches ?? false;
+        const phoneUa = /Android|webOS|iPhone|iPad|iPod/i.test(navigator.userAgent);
+        setUsePostProcessFilter(!coarse && !phoneUa && window.innerWidth >= 768);
+    }, []);
 
     // Auto-hide controls
     const showControlsTemporarily = useCallback(() => {
@@ -69,29 +99,86 @@ export default function HLSPlayer({
         console.log('[HLS] Init effect, src:', src, 'video:', !!video);
         if (!video || !src) return;
 
+        setStatus('loading');
+        setHasPlaybackStarted(false);
+        setIsMuted(muted);
+
+        let teardownNative: (() => void) | null = null;
+
         const destroy = () => {
+            teardownNative?.();
+            teardownNative = null;
             if (hlsRef.current) {
                 hlsRef.current.destroy();
                 hlsRef.current = null;
+            }
+            try {
+                video.removeAttribute('src');
+                video.load();
+            } catch {
+                /* noop */
             }
         };
 
         const startHls = () => {
             destroy();
+            const isMobile =
+                /Android|webOS|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+                (typeof window !== 'undefined' && window.innerWidth < 768);
+            const isAppleMobile =
+                /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+                (navigator.platform === 'MacIntel' &&
+                    ((navigator as Navigator & { maxTouchPoints?: number }).maxTouchPoints ?? 0) > 1);
+            const canNativeHls = !!video.canPlayType('application/vnd.apple.mpegurl');
+
+            /**
+             * iOS (todos los navegadores usan WebKit): HLS nativo en <video> es estable; hls.js+MSE suele cortar
+             * a pocos segundos al unirse más clientes / variar buffer. Prioridad absoluta a nativo.
+             */
+            if (isIOSDevice() && canNativeHls) {
+                const proxiedSrc = resolveHlsPlaybackUrl(src);
+                video.src = proxiedSrc;
+                const onMeta = () => {
+                    setStatus('playing');
+                    if (autoPlay) video.play().catch(() => {});
+                };
+                const onErr = () => {
+                    if (retryCount.current < maxRetries) {
+                        retryCount.current++;
+                        setStatus('waiting');
+                        const delay = Math.min(1000 * retryCount.current, 5000);
+                        console.warn(`[Native HLS iOS] Error, retrying in ${delay}ms...`);
+                        setTimeout(() => {
+                            video.src = proxiedSrc;
+                        }, delay);
+                    } else {
+                        setStatus('error');
+                        onError?.('Error de reproducción (Safari iOS)');
+                    }
+                };
+                video.addEventListener('loadedmetadata', onMeta, { once: true });
+                video.addEventListener('error', onErr);
+                teardownNative = () => {
+                    video.removeEventListener('error', onErr);
+                    video.removeEventListener('loadedmetadata', onMeta);
+                };
+                return;
+            }
+
             if (Hls.isSupported()) {
-                const isMobile = /Android|webOS|iPhone|iPad|iPod/i.test(navigator.userAgent) || (typeof window !== 'undefined' && window.innerWidth < 768);
+                /** Live HLS: antes el escritorio usaba maxBufferLength 120s y liveSync 40s + seek −30s,
+                 *  lo que sumaba ~1 min de retraso vs móvil (buffers más bajos / Safari nativo).
+                 *  Valores alineados PC/móvil: retraso típico de pocos segmentos, no minutos. */
                 const hls = new Hls({
-                enableWorker: true,
-                lowLatencyMode: false,
-                // Buffer más generoso — reduce cortes de audio/video en redes inestables
-                backBufferLength: isMobile ? 120 : 180,
-                maxBufferLength: isMobile ? 60 : 120,
-                maxMaxBufferLength: isMobile ? 120 : 300,
-                // Mayor margen del live edge — evita quedarse sin buffer
-                liveSyncDuration: isMobile ? 40 : 40,
-                liveMaxLatencyDuration: isMobile ? 90 : 100,
-                maxBufferHole: 0.8, // Tolerancia a huecos en el stream
-                maxLiveSyncPlaybackRate: 1,
+                enableWorker: !isAppleMobile,
+                lowLatencyMode: true,
+                backBufferLength: isMobile ? 30 : 45,
+                maxBufferLength: isMobile ? 45 : 30,
+                maxMaxBufferLength: isMobile ? 100 : 80,
+                liveSyncDuration: isMobile ? 10 : 6,
+                liveMaxLatencyDuration: isMobile ? 30 : 22,
+                maxBufferHole: isMobile ? 1.25 : 0.5,
+                maxLiveSyncPlaybackRate: 1.35,
                 initialLiveManifestSize: 3,
                 liveDurationInfinity: true,
                 // ABR más conservador en móvil (2 Mbps inicio) para redes inestables
@@ -106,12 +193,8 @@ export default function HLSPlayer({
                 manifestLoadingRetryDelay: 1000,
             });
 
-                // Usamos el proxy para el manifiesto inicial
-                const proxiedSrc = src.includes('r2.dev') 
-                    ? `/api/video-proxy?url=${encodeURIComponent(src)}` 
-                    : src;
-
-                console.log('[HLS] Loading source:', proxiedSrc);
+                const proxiedSrc = resolveHlsPlaybackUrl(src);
+                console.log('[HLS] Loading source:', proxiedSrc, '(raw:', src, ')');
                 hls.loadSource(proxiedSrc);
                 hls.attachMedia(video);
 
@@ -143,18 +226,18 @@ export default function HLSPlayer({
                         video.play().catch(() => { });
                     }
 
-                    // Mantener margen del live edge para evitar cortes — saltar si estamos muy cerca
-                    const jumpToBuffer = () => {
-                        if (!video.seekable || video.seekable.length === 0) return;
-                        const end = video.seekable.end(video.seekable.length - 1);
-                        const gap = end - video.currentTime;
-                        // Si estamos a menos de 15s del borde, retroceder para tener buffer
-                        if (gap >= 0 && gap < 15) {
-                            const target = Math.max(0, end - 30);
-                            video.currentTime = target;
-                        }
-                    };
-                    setTimeout(jumpToBuffer, 5000);
+                    // Seek al borde en vivo en móvil/iOS rompe la reproducción a pocos segundos; solo escritorio.
+                    if (!isMobile) {
+                        const nudgeIfStarving = () => {
+                            if (!video.seekable || video.seekable.length === 0) return;
+                            const end = video.seekable.end(video.seekable.length - 1);
+                            const gap = end - video.currentTime;
+                            if (gap >= 0 && gap < 2) {
+                                video.currentTime = Math.max(0, end - 8);
+                            }
+                        };
+                        setTimeout(nudgeIfStarving, 2000);
+                    }
                 });
 
                 // Track quality changes
@@ -199,38 +282,33 @@ export default function HLSPlayer({
 
                 hlsRef.current = hls;
             } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-                // Safari — native HLS
-                const proxiedSrc = src.includes('r2.dev') 
-                    ? `/api/video-proxy?url=${encodeURIComponent(src)}` 
-                    : src;
-                
+                // Safari — native HLS (mismo criterio CORS que hls.js)
+                const proxiedSrc = resolveHlsPlaybackUrl(src);
                 video.src = proxiedSrc;
-                video.addEventListener('loadedmetadata', () => {
+                const onMetaSafari = () => {
                     setStatus('playing');
-                    if (autoPlay) video.play().catch(() => { });
-                    
-                    const jumpToBuffer = () => {
-                        if (!video.seekable || video.seekable.length === 0) return;
-                        const end = video.seekable.end(video.seekable.length - 1);
-                        const gap = end - video.currentTime;
-                        if (gap >= 0 && gap < 15) {
-                            video.currentTime = Math.max(0, end - 30);
-                        }
-                    };
-                    setTimeout(jumpToBuffer, 3000);
-                });
-                video.addEventListener('error', () => {
+                    if (autoPlay) video.play().catch(() => {});
+                };
+                const onErrSafari = () => {
                     if (retryCount.current < maxRetries) {
                         retryCount.current++;
                         setStatus('waiting');
                         const delay = Math.min(1000 * retryCount.current, 5000);
                         console.warn(`[Native HLS] Error, retrying in ${delay}ms...`);
-                        setTimeout(() => { video.src = proxiedSrc; }, delay);
+                        setTimeout(() => {
+                            video.src = proxiedSrc;
+                        }, delay);
                     } else {
                         setStatus('error');
                         onError?.('Error de reproducción (Safari Native)');
                     }
-                });
+                };
+                video.addEventListener('loadedmetadata', onMetaSafari);
+                video.addEventListener('error', onErrSafari);
+                teardownNative = () => {
+                    video.removeEventListener('loadedmetadata', onMetaSafari);
+                    video.removeEventListener('error', onErrSafari);
+                };
             } else {
                 setStatus('error');
                 onError?.('Tu navegador no soporta HLS');
@@ -245,25 +323,66 @@ export default function HLSPlayer({
     useEffect(() => {
         const video = videoRef.current;
         if (!video) return;
-        const handlePlaying = () => { setStatus('playing'); onPlaying?.(); };
-        const handleWaiting = () => { setStatus('waiting'); onWaiting?.(); };
+        const clearBufferHintTimer = () => {
+            if (bufferHintTimerRef.current) {
+                clearTimeout(bufferHintTimerRef.current);
+                bufferHintTimerRef.current = null;
+            }
+            setShowBufferHint(false);
+        };
+        const handlePlaying = () => {
+            clearBufferHintTimer();
+            setHasPlaybackStarted(true);
+            setStatus('playing');
+            onPlaying?.();
+        };
+        const handleCanPlay = () => {
+            clearBufferHintTimer();
+        };
+        const handleWaiting = () => {
+            setStatus('waiting');
+            onWaiting?.();
+            // Solo aviso si el stall dura; evita cartel permanente en live inestable.
+            clearBufferHintTimer();
+            bufferHintTimerRef.current = setTimeout(() => {
+                setShowBufferHint(true);
+            }, 1800);
+        };
         video.addEventListener('playing', handlePlaying);
+        video.addEventListener('canplay', handleCanPlay);
         video.addEventListener('waiting', handleWaiting);
         return () => {
+            clearBufferHintTimer();
             video.removeEventListener('playing', handlePlaying);
+            video.removeEventListener('canplay', handleCanPlay);
             video.removeEventListener('waiting', handleWaiting);
         };
     }, [onPlaying, onWaiting]);
+
+    // Si otro componente desmutea el <video> en el DOM (p. ej. PodcastVideoOverlay), mantener estado alineado.
+    // No enlazar `muted` del padre por refetch: suele ser siempre true por autoplay y pisaría el desmuteo.
+    useEffect(() => {
+        const v = videoRef.current;
+        if (!v) return;
+        const sync = () => setIsMuted(v.muted);
+        v.addEventListener('volumechange', sync);
+        return () => v.removeEventListener('volumechange', sync);
+    }, [src]);
 
     // Móvil: al ir a segundo plano, pausar salvo si está en PiP (entonces sigue reproduciendo)
     useEffect(() => {
         const video = videoRef.current;
         if (!video) return;
 
+        const isLiveHlsStream =
+            /\.m3u8(\?|$)/i.test(src) || /\/hls\//i.test(src) || src.includes('video-proxy');
+
         const handleVisibility = () => {
             if (document.hidden) {
                 // En PiP: no pausar — el video sigue en la ventana flotante
                 if (document.pictureInPictureElement === video) return;
+                // Live HLS: pausar al cambiar de app en iOS/Android corta el stream al volver; dejar que siga en buffer.
+                if (isLiveHlsStream) return;
                 video.pause();
             } else {
                 if (document.pictureInPictureElement === video) return;
@@ -288,7 +407,7 @@ export default function HLSPlayer({
             video.removeEventListener('enterpictureinpicture', onEnterPiP);
             video.removeEventListener('leavepictureinpicture', onLeavePiP);
         };
-    }, []);
+    }, [src]);
 
     const togglePiP = useCallback(async () => {
         const video = videoRef.current;
@@ -423,7 +542,11 @@ export default function HLSPlayer({
             <video
                 ref={videoRef}
                 className={`h-full w-full ${videoObjectFit === 'cover' ? 'object-cover' : 'object-contain'}`}
-                style={{ filter: 'url(#hd-sharpen) url(#tiktok-pop) brightness(1.02) contrast(1.02)', minWidth: 0, minHeight: 0 }}
+                style={
+                    usePostProcessFilter
+                        ? { filter: 'url(#hd-sharpen) url(#tiktok-pop) brightness(1.02) contrast(1.02)', minWidth: 0, minHeight: 0 }
+                        : { minWidth: 0, minHeight: 0 }
+                }
                 autoPlay={autoPlay}
                 muted={isMuted}
                 playsInline
@@ -431,8 +554,8 @@ export default function HLSPlayer({
                 onContextMenu={(e) => e.preventDefault()} // Disable right click
             />
 
-            {/* Buffering / Loading state (branding GoPocketLIVE) */}
-            {(status === 'waiting' || status === 'loading') && (
+            {/* Solo bloqueo total antes del primer frame; en live `waiting` es frecuente — no tapar el vídeo entero. */}
+            {(status === 'loading' || (status === 'waiting' && !hasPlaybackStarted)) && (
                 <div className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-black pointer-events-none gap-4">
                     <div className="flex items-center gap-2">
                         <span className="text-white text-2xl font-black tracking-tight">GoPocket</span>
@@ -446,6 +569,12 @@ export default function HLSPlayer({
                     </div>
                 </div>
             )}
+            {showBufferHint && status === 'waiting' && hasPlaybackStarted && (
+                <div className="pointer-events-none absolute bottom-14 left-1/2 z-30 flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-full bg-black/55 px-3 py-1.5 text-[10px] font-bold text-white/90 backdrop-blur-sm">
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400" />
+                    Sincronizando buffer…
+                </div>
+            )}
 
             {/* ─── GoPocket logo watermark ─── */}
             <div className="absolute top-3 left-3 z-20 pointer-events-none opacity-60">
@@ -455,7 +584,7 @@ export default function HLSPlayer({
             </div>
 
             {/* ─── SPEAKER BUTTON MOVED TO BOTTOM RIGHT ─── */}
-            {isMuted && (
+            {isMuted && !hideUnmuteButton && (
                 <button
                     onClick={(e) => { e.stopPropagation(); toggleMute(); }}
                     className="absolute bottom-6 right-6 z-30 flex items-center gap-2 bg-red-600 hover:bg-red-700 text-white text-[10px] font-black px-4 py-2 rounded-xl shadow-2xl transition-all animate-pulse shadow-red-600/20 border border-white/20"

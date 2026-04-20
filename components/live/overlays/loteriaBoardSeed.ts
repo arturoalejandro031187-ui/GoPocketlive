@@ -126,6 +126,19 @@ export type LoteriaRankedRow = {
   eliminated?: boolean;
 };
 
+/**
+ * Modo relámpago (1 carta): hay ganador cuando queda exactamente un jugador no eliminado
+ * y ya eligió carta cuya salida aún no ha salido del mazo (faltan === 0).
+ * No cuenta a quienes siguen «eligiendo» (faltan === 1) ni a eliminados.
+ */
+export function getLoteriaSingleSurvivalWinner(rows: LoteriaRankedRow[]): LoteriaRankedRow | null {
+  const standing = rows.filter((r) => !r.eliminated);
+  if (standing.length !== 1) return null;
+  const s = standing[0];
+  if (s.faltan !== 0) return null;
+  return s;
+}
+
 /** Cartón completo / objetivo de líneas cumplido (no aplica a modo single). */
 export function isLoteriaPlayerFinished(
   playerId: string,
@@ -157,30 +170,40 @@ export function buildLoteriaRankedRows(
   const rows = approved
     .map((p) => {
       const seed = cartonSeeds[p.id];
-      if (seed == null) return null;
-      const marks = new Set(playerMarks[p.id] || []);
-      const boardCards = getBoardCardsFromSeed(seed);
-      const markCount = marks.size;
-      
-      let faltan = 0;
-      let eliminated = false;
+      const rawMarks = playerMarks[p.id] || [];
 
       if (gameMode === 'single') {
-         if (marks.size === 0) {
-            faltan = 1;
-         } else {
-            const chosen = Array.from(marks)[0];
-            if (drawnCards.includes(chosen)) {
-               eliminated = true;
-               faltan = -1; // Marcador especial
-            } else {
-               faltan = 0; // Vivo
-            }
-         }
-      } else {
-         faltan = calculateLoteriaMissingCards(marks, boardCards, gameMode);
+        /** Carta de supervivencia = primera del array (misma convención que `LoteriaTablaViewer` / stage).
+         *  No usar `Set`: órdenes distintos podían desalinear con la UI si quedaban ids viejos de otro modo. */
+        const chosen = rawMarks[0];
+        const hasChoice =
+          typeof chosen === 'number' && Number.isFinite(chosen) && chosen > 0;
+        let faltan = 0;
+        let eliminated = false;
+        if (!hasChoice) {
+          faltan = 1;
+        } else if (drawnCards.includes(chosen)) {
+          eliminated = true;
+          faltan = -1;
+        } else {
+          faltan = 0;
+        }
+        return {
+          playerId: p.id,
+          playerName: p.name,
+          markCount: hasChoice ? 1 : 0,
+          faltan,
+          eliminated,
+        };
       }
-      return { playerId: p.id, playerName: p.name, markCount, faltan, eliminated };
+
+      if (seed == null) return null;
+      const marks = new Set(rawMarks);
+      const boardCards = getBoardCardsFromSeed(seed);
+      const markCount = marks.size;
+
+      const faltan = calculateLoteriaMissingCards(marks, boardCards, gameMode);
+      return { playerId: p.id, playerName: p.name, markCount, faltan, eliminated: false };
     })
     .filter((x): x is NonNullable<typeof x> => x != null)
     .sort((a, b) => {

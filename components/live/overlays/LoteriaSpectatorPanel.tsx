@@ -15,7 +15,14 @@ import { motion } from 'framer-motion';
 import Image from 'next/image';
 import type { GamePrize } from '@/components/meeting/HostStateBroadcaster';
 import { GamePrizesMarquee } from './GamePrizesMarquee';
-import { getBoardCardsFromSeed, loteriaPlaceLabel, calculateLoteriaMissingCards, buildLoteriaRankedRows, LoteriaRankedRow } from './loteriaBoardSeed';
+import {
+  getBoardCardsFromSeed,
+  loteriaPlaceLabel,
+  calculateLoteriaMissingCards,
+  buildLoteriaRankedRows,
+  getLoteriaSingleSurvivalWinner,
+  type LoteriaRankedRow,
+} from './loteriaBoardSeed';
 
 export interface LoteriaSpectatorPanelProps {
   currentCard?: string | null;
@@ -168,20 +175,18 @@ export function LoteriaSpectatorPanel({
     return buildLoteriaRankedRows(players, cartonSeeds, playerMarks, gameMode, drawn, winOrder);
   }, [players, cartonSeeds, playerMarks, gameMode, history, currentCard, winOrder]);
 
+  const approvedCountForSurvival = useMemo(
+    () => players.filter((p) => p.status === 'approved').length,
+    [players],
+  );
+
+  /** Último en pie con carta viva (no cuenta quienes siguen eligiendo carta). */
   const isSurvivorWinner = useMemo(() => {
-    if (gameMode !== 'single') return false;
-    if (!loteriaGameStarted) return false;
-    
-    // Alguien es ganador si es el único vivo y todos los demás aprobados están muertos.
-    const approvedCount = players.filter(p => p.status === 'approved').length;
-    if (approvedCount <= 1) return false; // No hay juego sin oponentes
-
-    const myRow = globalRankedRows.find(r => r.playerId === currentUserId);
-    if (!myRow || myRow.eliminated) return false; // si no existo o estoy muerto, no gano
-
-    const survivors = globalRankedRows.filter(r => !r.eliminated);
-    return survivors.length === 1 && survivors[0].playerId === currentUserId;
-  }, [gameMode, loteriaGameStarted, players, globalRankedRows, currentUserId]);
+    if (gameMode !== 'single' || !loteriaGameStarted) return false;
+    if (approvedCountForSurvival < 2) return false;
+    const w = getLoteriaSingleSurvivalWinner(globalRankedRows);
+    return w != null && w.playerId === currentUserId;
+  }, [gameMode, loteriaGameStarted, approvedCountForSurvival, globalRankedRows, currentUserId]);
 
   /** Mismo criterio que el orden / eliminados: incluye carta al aire + historial. */
   const podiumRows = useMemo(() => {
@@ -380,6 +385,10 @@ function LoteriaLeaderboard({
   rankedRows: LoteriaRankedRow[];
 }) {
   const approvedPlayers = useMemo(() => players.filter(p => p.status === 'approved'), [players]);
+  const survivalWinnerId = useMemo(
+    () => (gameMode === 'single' ? getLoteriaSingleSurvivalWinner(rankedRows)?.playerId : undefined),
+    [gameMode, rankedRows],
+  );
 
   const rowsData = useMemo(() => {
     return rankedRows
@@ -445,6 +454,8 @@ function LoteriaLeaderboard({
                 row.eliminated ? null : (
                     row.faltan === 1 ? (
                       <span className="ml-auto text-[9px] font-black uppercase text-gray-500 shrink-0">Eligiendo...</span>
+                    ) : survivalWinnerId === row.player.id ? (
+                      <span className="ml-auto text-[9px] font-black uppercase text-amber-300 shrink-0">Ganador</span>
                     ) : (
                       <span className="ml-auto text-[9px] font-black uppercase text-emerald-400 shrink-0">Superviviente</span>
                     )

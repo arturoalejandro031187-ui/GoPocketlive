@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useCallback, useMemo } from 'react';
+import { recordUserVideoPlay, recordUserVideoView } from '@/lib/storage/videoStatsClient';
 
 /** Solo un vídeo del feed activo a la vez (estilo Facebook / X). */
 let feedActiveVideo: HTMLVideoElement | null = null;
@@ -12,16 +13,52 @@ function setActiveVideo(el: HTMLVideoElement | null) {
     feedActiveVideo = el;
 }
 
-/**
- * Vídeo en muro / feed: autoplay silenciado cuando entra bastante en el viewport;
- * pausa al salir. `muted` + `playsInline` cumplen políticas típicas de autoplay.
- */
-export function FeedAutoplayVideo({ url, alt, className }: { url: string; alt: string; className: string }) {
+type FeedAutoplayVideoProps = {
+    url: string;
+    alt: string;
+    className: string;
+    storageFileId?: string | null;
+    onStatsUpdate?: (counts: { view_count: number; play_count: number }) => void;
+};
+
+export function FeedAutoplayVideo({
+    url,
+    alt,
+    className,
+    storageFileId = null,
+    onStatsUpdate,
+}: FeedAutoplayVideoProps) {
     const ref = useRef<HTMLVideoElement>(null);
+    const viewSentRef = useRef(false);
+    const viewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const statOpts = useMemo(
+        () => ({ fileId: storageFileId, url }),
+        [storageFileId, url],
+    );
+
+    useEffect(() => {
+        viewSentRef.current = false;
+    }, [url]);
+
+    const fireView = useCallback(() => {
+        if (viewSentRef.current) return;
+        viewSentRef.current = true;
+        void recordUserVideoView(statOpts).then((p) => {
+            if (p) onStatsUpdate?.(p);
+        });
+    }, [statOpts, onStatsUpdate]);
 
     useEffect(() => {
         const el = ref.current;
         if (!el) return;
+
+        const onPlay = () => {
+            void recordUserVideoPlay(statOpts).then((p) => {
+                if (p) onStatsUpdate?.(p);
+            });
+        };
+        el.addEventListener('play', onPlay);
 
         const reducedMotion =
             typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -38,10 +75,19 @@ export function FeedAutoplayVideo({ url, alt, className }: { url: string; alt: s
                 }
 
                 if (entry.isIntersecting && entry.intersectionRatio >= 0.32) {
+                    if (viewTimerRef.current) clearTimeout(viewTimerRef.current);
+                    viewTimerRef.current = setTimeout(() => {
+                        fireView();
+                    }, 900);
+
                     el.muted = true;
                     setActiveVideo(el);
                     void el.play().catch(() => {});
                 } else {
+                    if (viewTimerRef.current) {
+                        clearTimeout(viewTimerRef.current);
+                        viewTimerRef.current = null;
+                    }
                     el.pause();
                     if (feedActiveVideo === el) setActiveVideo(null);
                 }
@@ -55,10 +101,12 @@ export function FeedAutoplayVideo({ url, alt, className }: { url: string; alt: s
         observer.observe(el);
         return () => {
             observer.disconnect();
+            el.removeEventListener('play', onPlay);
+            if (viewTimerRef.current) clearTimeout(viewTimerRef.current);
             el.pause();
             if (feedActiveVideo === el) setActiveVideo(null);
         };
-    }, [url]);
+    }, [url, statOpts, fireView]);
 
     return (
         <video

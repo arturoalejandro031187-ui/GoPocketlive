@@ -6,7 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Sparkles } from 'lucide-react';
 
 import type { LoteriaRankedRow } from './loteriaBoardSeed';
-import { loteriaGameModeObjectiveLabel, loteriaPlaceLabel } from './loteriaBoardSeed';
+import { getLoteriaSingleSurvivalWinner, loteriaGameModeObjectiveLabel, loteriaPlaceLabel } from './loteriaBoardSeed';
 
 type QueuedMsg = {
   key: string;
@@ -38,7 +38,8 @@ export function LoteriaPodiumCelebration({
   const prevFaltanRef = useRef<Record<string, number>>({});
   const seededRef = useRef(false);
   const prevGameModeRef = useRef(gameMode);
-  const prevSurvivorCountRef = useRef<number | null>(null);
+  /** Id del ganador de supervivencia ya conocido (evita doble toast; seed sin celebración). */
+  const prevSingleSurvivalWinnerIdRef = useRef<string | null>(null);
   const [queue, setQueue] = useState<QueuedMsg[]>([]);
   /** Sin esto, un padre con transform hace que fixed se “pegue” a la esquina del panel. */
   const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
@@ -52,7 +53,7 @@ export function LoteriaPodiumCelebration({
       seededRef.current = false;
       prevRankRef.current = {};
       prevFaltanRef.current = {};
-      prevSurvivorCountRef.current = null;
+      prevSingleSurvivalWinnerIdRef.current = null;
       setQueue([]);
     }
   }, [gameMode]);
@@ -62,7 +63,7 @@ export function LoteriaPodiumCelebration({
       seededRef.current = false;
       prevRankRef.current = {};
       prevFaltanRef.current = {};
-      prevSurvivorCountRef.current = null;
+      prevSingleSurvivalWinnerIdRef.current = null;
       return;
     }
 
@@ -73,9 +74,10 @@ export function LoteriaPodiumCelebration({
         prevFaltanRef.current[r.playerId] = r.faltan;
       }
       if (gameMode === 'single') {
-        prevSurvivorCountRef.current = rows.filter((r) => !r.eliminated).length;
+        const w = getLoteriaSingleSurvivalWinner(rows);
+        prevSingleSurvivalWinnerIdRef.current = w?.playerId ?? null;
       } else {
-        prevSurvivorCountRef.current = null;
+        prevSingleSurvivalWinnerIdRef.current = null;
       }
       return;
     }
@@ -101,23 +103,23 @@ export function LoteriaPodiumCelebration({
       }
     }
 
-    let lastSurvivorWinnerId: string | null = null;
     if (gameMode === 'single') {
-      const survivors = rows.filter((r) => !r.eliminated);
-      const n = survivors.length;
-      const prevN = prevSurvivorCountRef.current;
-      if (prevN !== null && prevN > 1 && n === 1) {
-        const s = survivors[0];
-        lastSurvivorWinnerId = s.playerId;
+      const w = getLoteriaSingleSurvivalWinner(rows);
+      const prevW = prevSingleSurvivalWinnerIdRef.current;
+      if (
+        w &&
+        rows.length >= 2 &&
+        prevW !== w.playerId
+      ) {
         newMsgs.push({
-          key: `last-${s.playerId}-${Date.now()}-${newMsgs.length}`,
+          key: `survival-${w.playerId}-${Date.now()}-${newMsgs.length}`,
           title: '¡Felicidades!',
-          playerName: s.playerName,
+          playerName: w.playerName,
           subtitle: 'Último en pie — ganador del relámpago',
           podiumRank: 1,
         });
       }
-      prevSurvivorCountRef.current = n;
+      prevSingleSurvivalWinnerIdRef.current = w?.playerId ?? null;
     }
 
     // Se eliminó la notificación molestosa al tomar la delantera (r.rank < pr). Solo mostramos notificaciones de Victoria final (Faltan = 0 o survivor final).

@@ -10,7 +10,7 @@ const POST_VIDEO_MIMES = new Set([
 export const POST_MEDIA_FILE_ACCEPT =
   'image/*,video/mp4,video/webm,video/ogg,video/quicktime,video/x-m4v,.mp4,.webm,.ogg,.mov,.m4v';
 
-const VIDEO_EXT = new Set(['mp4', 'webm', 'ogg', 'mov', 'm4v']);
+const VIDEO_EXT = new Set(['mp4', 'webm', 'ogg', 'ogv', 'mov', 'm4v']);
 
 export function isPostVideoMime(mime: string): boolean {
   return POST_VIDEO_MIMES.has(mime.toLowerCase());
@@ -27,19 +27,19 @@ export function postVideoExtensionFromMime(mime: string): 'mp4' | 'webm' | 'ogg'
 }
 
 /** Por nombre de archivo cuando el navegador no informa MIME fiable. */
-export function postVideoExtensionFromName(name: string): 'mp4' | 'webm' | 'ogg' | 'mov' | 'm4v' | null {
+export function postVideoExtensionFromName(name: string): 'mp4' | 'webm' | 'ogg' | 'ogv' | 'mov' | 'm4v' | null {
   const base = name.split(/[/\\]/).pop() || '';
   const dot = base.lastIndexOf('.');
   if (dot < 0) return null;
   const ext = base.slice(dot + 1).toLowerCase();
-  if (VIDEO_EXT.has(ext)) return ext as 'mp4' | 'webm' | 'ogg' | 'mov' | 'm4v';
+  if (VIDEO_EXT.has(ext)) return ext as 'mp4' | 'webm' | 'ogg' | 'ogv' | 'mov' | 'm4v';
   return null;
 }
 
 export function isPostVideoUrl(url: string): boolean {
   try {
     const path = url.split('?')[0].toLowerCase();
-    return /\.(mp4|webm|ogg|mov|m4v)$/.test(path);
+    return /\.(mp4|webm|ogg|ogv|mov|m4v)$/.test(path);
   } catch {
     return false;
   }

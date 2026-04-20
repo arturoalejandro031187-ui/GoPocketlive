@@ -39,6 +39,7 @@ export async function POST(req: NextRequest) {
         const result = await uploadImageToR2(buffer, folder, file.name);
         return NextResponse.json({
             url: result.url,
+            key: result.key,
             variants: result.variants,
             provider: 'r2',
         });

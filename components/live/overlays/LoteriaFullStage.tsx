@@ -4,7 +4,7 @@ import React, { useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Users } from 'lucide-react';
 import Image from 'next/image';
-import { getBoardCardsFromSeed, loteriaPlaceLabel, buildLoteriaRankedRows } from './loteriaBoardSeed';
+import { getBoardCardsFromSeed, loteriaPlaceLabel, buildLoteriaRankedRows, getLoteriaSingleSurvivalWinner } from './loteriaBoardSeed';
 import { LOTERIA_CARDS } from './LoteriaCardsData';
 import { getLoteriaCardImageCandidates } from './LoteriaCardFace';
 import { GamePrizesMarquee } from './GamePrizesMarquee';
@@ -81,7 +81,8 @@ function MiniLoteriaCard({
    onMark,
    finishPlace = 0,
    missingCount = 16,
-   isEliminated = false
+   isEliminated = false,
+   isFinalSurvivalWinner = false,
 }: {
    playerName: string;
    seed: number;
@@ -94,6 +95,8 @@ function MiniLoteriaCard({
    finishPlace?: number;
    missingCount?: number;
    isEliminated?: boolean;
+   /** Modo 1 carta: único ganador cuando todos los demás quedaron fuera. */
+   isFinalSurvivalWinner?: boolean;
 }) {
    const [failedImages, setFailedImages] = useState<Set<number>>(new Set());
    const boardCards = useMemo(() => getBoardCardsFromSeed(seed), [seed]);
@@ -162,7 +165,17 @@ function MiniLoteriaCard({
                          <span className="text-[9px] font-bold text-red-200/90 text-center leading-tight">Tu carta salió del mazo</span>
                      </motion.div>
                  )}
-                 {hasWon && gameMode === 'single' && (
+                 {isFinalSurvivalWinner && (
+                     <motion.div
+                       initial={{ opacity: 0, y: 8 }}
+                       animate={{ opacity: 1, y: 0 }}
+                       className="absolute bottom-0 left-0 right-0 z-10 pointer-events-none flex flex-col items-center justify-center gap-0.5 bg-gradient-to-t from-amber-950 via-amber-900/95 to-amber-800/90 py-2 px-2 border-t-2 border-amber-400/70"
+                     >
+                         <span className="text-lg leading-none" aria-hidden>🏆</span>
+                         <span className="text-[10px] sm:text-[11px] font-black uppercase tracking-widest text-amber-100 mt-0.5">¡Ganador!</span>
+                     </motion.div>
+                 )}
+                 {!isFinalSurvivalWinner && hasWon && gameMode === 'single' && (
                      <motion.div
                        initial={{ opacity: 0, y: 8 }}
                        animate={{ opacity: 1, y: 0 }}
@@ -283,6 +296,11 @@ export function LoteriaFullStage({
      );
   }, [approvedPlayers, allCartonSeeds, allPlayerMarks, gameMode, drawnArray, winOrder]);
 
+  const survivalWinnerRow = useMemo(
+    () => (gameMode === 'single' ? getLoteriaSingleSurvivalWinner(rankedRows) : null),
+    [gameMode, rankedRows],
+  );
+
   return (
     <div className="absolute inset-0 z-50 flex flex-col overflow-hidden bg-[#1e1e24] select-none font-sans text-white">
       
@@ -387,6 +405,10 @@ export function LoteriaFullStage({
                       const finishPlace = rowData?.rank || 0;
                       const missingCount = rowData?.faltan ?? 16;
                       const isEliminated = rowData?.eliminated ?? false;
+                      const isFinalSurvivalWinner =
+                        gameMode === 'single' &&
+                        approvedCount >= 2 &&
+                        survivalWinnerRow?.playerId === player.id;
 
                       return (
                           <MiniLoteriaCard 
@@ -402,6 +424,7 @@ export function LoteriaFullStage({
                              finishPlace={finishPlace}
                              missingCount={missingCount}
                              isEliminated={isEliminated}
+                             isFinalSurvivalWinner={isFinalSurvivalWinner}
                           />
                       );
                   })}

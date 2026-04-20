@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth/middleware';
 import { supabaseAuthAdmin } from '@/lib/supabase/auth-admin';
 import { supabaseLiveDataAdmin } from '@/lib/supabase/multi-client';
+import { liveKitHostIdentityForRoom } from '@/lib/live/livekitIdentity';
 
 export const dynamic = 'force-dynamic';
 
@@ -31,10 +32,7 @@ export async function GET(req: NextRequest) {
     if (isHost) {
         try {
             const auth = await requireAuth(req);
-            // Identidad única por sala: host-{userId}-{room-shortcode}
-            // Esto permite que el mismo usuario sea host de varias salas a la vez.
-            const shortRoom = room.slice(-8);
-            identity = `${auth.userId}-${shortRoom}`;
+            identity = liveKitHostIdentityForRoom(auth.userId, room);
         } catch {
             return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
         }

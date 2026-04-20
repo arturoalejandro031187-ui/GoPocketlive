@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdminAuth, supabaseAdminLive } from '@/lib/supabase/multi-client';
 
+const ALLOWED_MODES = ['none', 'profile_only', 'canal_only', 'unified', 'separate'] as const;
+type SubMode = typeof ALLOWED_MODES[number];
+
 // PATCH /api/profile/subscription-settings
-// Guarda SOLO los campos de suscripción del perfil personal en la BD Live.
-// Evita que el proceso de merge Auth↔Live borre los valores.
+// Guarda los campos de suscripción (perfil + canal) del perfil personal en la BD Live.
 export async function PATCH(req: NextRequest) {
     try {
         const token = req.headers.get('authorization')?.replace('Bearer ', '');
@@ -14,28 +16,49 @@ export async function PATCH(req: NextRequest) {
 
         const body = await req.json().catch(() => ({}));
 
-        const enabled = Boolean(body.subscription_enabled);
+        // Modo de suscripción
+        const raw_mode = String(body.subscription_mode || 'none');
+        const subscription_mode: SubMode = ALLOWED_MODES.includes(raw_mode as SubMode) ? raw_mode as SubMode : 'none';
+
+        // Derivar flags de la columna canal/perfil según el modo
+        const profileModes = ['profile_only', 'unified', 'separate'];
+        const canalModes = ['canal_only', 'unified', 'separate'];
+        const subscription_enabled = profileModes.includes(subscription_mode);
+        const canal_subscription_enabled = canalModes.includes(subscription_mode);
+
         const benefits = typeof body.subscription_benefits === 'string'
             ? body.subscription_benefits.trim().slice(0, 2000) || null
+            : null;
+        const canal_benefits = typeof body.canal_subscription_benefits === 'string'
+            ? body.canal_subscription_benefits.trim().slice(0, 3000) || null
             : null;
 
         function parsePrice(v: unknown): number | null {
             if (v === null || v === undefined || v === '') return null;
             const n = Number(v);
-            return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null;
+            return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null;
         }
 
         const updatePayload = {
-            subscription_enabled: enabled,
+            // Modo y flags
+            subscription_mode,
+            subscription_enabled,
+            canal_subscription_enabled,
+            // Precios del perfil
             subscription_benefits: benefits,
             subscription_price_daily: parsePrice(body.subscription_price_daily),
             subscription_price_weekly: parsePrice(body.subscription_price_weekly),
             subscription_price_monthly: parsePrice(body.subscription_price_monthly),
             subscription_price_six_months: parsePrice(body.subscription_price_six_months),
+            // Precios del canal
+            canal_subscription_benefits: canal_benefits,
+            canal_subscription_price_daily: parsePrice(body.canal_subscription_price_daily),
+            canal_subscription_price_weekly: parsePrice(body.canal_subscription_price_weekly),
+            canal_subscription_price_monthly: parsePrice(body.canal_subscription_price_monthly),
+            canal_subscription_price_six_months: parsePrice(body.canal_subscription_price_six_months),
             updated_at: new Date().toISOString(),
         };
 
-        // Solo guardamos en Live — es donde viven las columnas de suscripción.
         const liveAdmin = supabaseAdminLive();
         const { error: liveErr } = await liveAdmin
             .from('profiles')
@@ -44,7 +67,7 @@ export async function PATCH(req: NextRequest) {
 
         if (liveErr) {
             const msg = liveErr.message || JSON.stringify(liveErr);
-            if (/subscription|schema cache|PGRST204/i.test(msg)) {
+            if (/subscription|canal_subscription|schema cache|PGRST204/i.test(msg)) {
                 return NextResponse.json(
                     { error: 'Las columnas de suscripción no existen aún. Ejecuta el SQL de migración en Supabase.' },
                     { status: 503 }
@@ -53,7 +76,21 @@ export async function PATCH(req: NextRequest) {
             return NextResponse.json({ error: msg }, { status: 500 });
         }
 
-        return NextResponse.json({ ok: true, subscription_enabled: enabled });
+        // Sincronizar canal por defecto (multi-canal)
+        await liveAdmin
+            .from('creator_channels')
+            .update({
+                subscription_mode,
+                canal_subscription_benefits: updatePayload.canal_subscription_benefits,
+                canal_subscription_price_daily: updatePayload.canal_subscription_price_daily,
+                canal_subscription_price_weekly: updatePayload.canal_subscription_price_weekly,
+                canal_subscription_price_monthly: updatePayload.canal_subscription_price_monthly,
+                canal_subscription_price_six_months: updatePayload.canal_subscription_price_six_months,
+            } as any)
+            .eq('owner_id', user.id)
+            .eq('is_default', true);
+
+        return NextResponse.json({ ok: true, subscription_mode, subscription_enabled, canal_subscription_enabled });
     } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : 'Error';
         return NextResponse.json({ error: msg }, { status: 500 });

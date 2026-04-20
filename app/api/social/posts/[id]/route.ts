@@ -138,8 +138,8 @@ export async function PATCH(req: NextRequest, props: { params: Promise<{ id: str
     if (newBody.length > 2000) {
         return NextResponse.json({ error: 'El texto es muy largo' }, { status: 400 });
     }
-    if (newImages.length > 4) {
-        return NextResponse.json({ error: 'Maximo 4 imagenes' }, { status: 400 });
+    if (newImages.length > 15) {
+        return NextResponse.json({ error: 'Máximo 15 imágenes' }, { status: 400 });
     }
 
     const candidates = [liveAdmin, authAdmin];

@@ -32,6 +32,36 @@ interface EmojiPack {
     gradient: string;
 }
 
+/* Pack Chetitos — 12 emojis crunchies y picantes */
+const PACK_CHETITOS: EmojiPack = {
+    id: 'chetitos-pack-v1',
+    name: 'Pack Chetitos',
+    description: '¡El sabor más picante ha llegado! 12 emojis crunchies y picantes para darle fuego a tus lives. 🔥🌶️',
+    category: 'reacciones',
+    price_coins: 499,
+    preview_emoji: '🔥',
+    preview_image: '/emojis/chetitos/chetito_lit.png',
+    is_featured: true,
+    is_new: true,
+    rarity: 'épico',
+    gradient: 'from-orange-600 via-red-500 to-amber-500',
+    tags: ['picante', 'mexico', 'crunch', 'nuevo'],
+    reactions: [
+        { name: 'Amor Crunch',   emoji: '😍', image: '/emojis/chetitos/chetito_love.png' },
+        { name: 'Crunch Extremo', emoji: '😆', image: '/emojis/chetitos/chetito_crunch_extreme.png' },
+        { name: 'Encendido',     emoji: '🔥', image: '/emojis/chetitos/chetito_lit.png' },
+        { name: 'Enchilado',     emoji: '🥵', image: '/emojis/chetitos/chetito_spicy.png' },
+        { name: 'Enpolvado',     emoji: '🌫️', image: '/emojis/chetitos/chetito_powdered.png' },
+        { name: 'Estrella',      emoji: '⭐', image: '/emojis/chetitos/chetito_star.png' },
+        { name: 'Feliz Polvo',   emoji: '😊', image: '/emojis/chetitos/chetito_happy_dust.png' },
+        { name: 'Flaming',       emoji: '🌶️', image: '/emojis/chetitos/chetito_flaming.png' },
+        { name: 'Manos Polvo',   emoji: '🙌', image: '/emojis/chetitos/chetito_hands_dust.png' },
+        { name: 'Papas Bien',    emoji: '👍', image: '/emojis/chetitos/chetito_good.png' },
+        { name: 'Paws',          emoji: '🐾', image: '/emojis/chetitos/chetito_paws.png' },
+        { name: 'Paz y Amor',    emoji: '✌️', image: '/emojis/chetitos/chetito_peace_love.png' },
+    ],
+};
+
 /* Pack Capibaras — 12 emojis con imágenes personalizadas */
 const PACK_CAPIBARAS: EmojiPack = {
     id: 'capybaras-pack-v1',
@@ -41,8 +71,8 @@ const PACK_CAPIBARAS: EmojiPack = {
     price_coins: 499,
     preview_emoji: '🦫',
     preview_image: '/emojis/capibaras/capy_happy.png',
-    is_featured: true,
-    is_new: true,
+    is_featured: false,
+    is_new: false,
     rarity: 'épico',
     gradient: 'from-amber-400 via-orange-400 to-yellow-500',
     tags: ['viral', 'zen', 'kawaii', 'animales'],
@@ -63,6 +93,7 @@ const PACK_CAPIBARAS: EmojiPack = {
 };
 
 const LOCAL_PACKS: EmojiPack[] = [
+    PACK_CHETITOS,
     {
         id: 'cat-pack-v1',
         name: 'Caty Kawaii',
@@ -221,6 +252,39 @@ const LOCAL_PACKS: EmojiPack[] = [
             { name: 'Sonrojo', image: '/emojis/kawaii-yellow/kawaii_blush.png', emoji: '🥰' },
             { name: 'Duda', image: '/emojis/kawaii-yellow/kawaii_doubt.png', emoji: '🤨' },
             { name: 'Secreto', image: '/emojis/kawaii-yellow/kawaii_hidden_giggle.png', emoji: '🤭' },
+        ],
+    },
+    {
+        id: 'kawaii-cats-pack-v1',
+        name: 'Gatitos Kawaii Pro',
+        description: 'La colección definitiva. 18 expresiones de gatitos adorables sin fondo, tamaño emoji real, listos para inundar el chat de ternura.🐾',
+        category: 'stickers',
+        price_coins: 599,
+        preview_emoji: '😸',
+        preview_image: '/emojis/kawaii-cats/cat_happy.png',
+        is_new: true,
+        rarity: 'legendario',
+        gradient: 'from-pink-300 via-purple-300 to-indigo-400',
+        tags: ['kawaii', 'gatos', 'cute', 'nuevo', 'pro'],
+        reactions: [
+            { name: 'Gatito Feliz',     emoji: '😄', image: '/emojis/kawaii-cats/cat_happy.png' },
+            { name: 'Gatito Risa',      emoji: '😂', image: '/emojis/kawaii-cats/cat_laugh.png' },
+            { name: 'Gatito Guiño',     emoji: '😉', image: '/emojis/kawaii-cats/cat_wink.png' },
+            { name: 'Gatito Amor',      emoji: '😍', image: '/emojis/kawaii-cats/cat_love.png' },
+            { name: 'Gatito Shock',     emoji: '😱', image: '/emojis/kawaii-cats/cat_shock.png' },
+            { name: 'Gatito Triste',    emoji: '😢', image: '/emojis/kawaii-cats/cat_sad.png' },
+            { name: 'Gatito Sorpresa',  emoji: '😮', image: '/emojis/kawaii-cats/cat_surprise.png' },
+            { name: 'Gatito Llanto',    emoji: '😭', image: '/emojis/kawaii-cats/cat_crying.png' },
+            { name: 'Gatito ZZZ',       emoji: '😴', image: '/emojis/kawaii-cats/cat_sleep.png' },
+            { name: 'Gatito Tímido',    emoji: '😊', image: '/emojis/kawaii-cats/cat_shy.png' },
+            { name: 'Gatito Beso',      emoji: '😘', image: '/emojis/kawaii-cats/cat_kiss.png' },
+            { name: 'Gatito Jijiji',    emoji: '🤭', image: '/emojis/kawaii-cats/cat_giggle.png' },
+            { name: 'Gatito Confuso',   emoji: '😕', image: '/emojis/kawaii-cats/cat_confused.png' },
+            { name: 'Gatito Enojado',   emoji: '😡', image: '/emojis/kawaii-cats/cat_angry.png' },
+            { name: 'Gatito Wow',       emoji: '🤩', image: '/emojis/kawaii-cats/cat_excited.png' },
+            { name: 'Gatito Sonrojo',   emoji: '🥰', image: '/emojis/kawaii-cats/cat_blush.png' },
+            { name: 'Gatito Duda',      emoji: '🤨', image: '/emojis/kawaii-cats/cat_doubt.png' },
+            { name: 'Gatito Cool',      emoji: '😏', image: '/emojis/kawaii-cats/cat_smirk.png' },
         ],
     },
 ];
@@ -397,19 +461,19 @@ export default function TiendaEmojisPage() {
                     </div>
                 </div>
 
-                {/* ── Featured Banner (Pack Capibaras) ────────────────── */}
+                {/* ── Featured Banner (Pack Chetitos) ────────────────── */}
                 <div
                     className="relative rounded-3xl overflow-hidden mb-8 cursor-pointer group"
-                    onClick={() => setSelectedPack(PACK_CAPIBARAS)}
+                    onClick={() => setSelectedPack(PACK_CHETITOS)}
                 >
-                    <div className="absolute inset-0 bg-gradient-to-r from-amber-500 via-orange-400 to-yellow-400 opacity-95" />
+                    <div className="absolute inset-0 bg-gradient-to-r from-orange-600 via-red-500 to-amber-500 opacity-95" />
                     <div className="absolute inset-0" style={{ backgroundImage: 'radial-gradient(circle at 80% 50%, rgba(255,255,255,0.12) 0%, transparent 60%)' }} />
                     <div className="relative z-10 p-6 sm:p-8 flex flex-col sm:flex-row items-center gap-6">
                         {/* Imagen principal del pack */}
                         <div className="relative shrink-0 group-hover:scale-105 transition-transform duration-300 drop-shadow-2xl">
                             <Image
-                                src="/emojis/capibaras/capy_happy.png"
-                                alt="Pack Capibaras"
+                                src="/emojis/chetitos/chetito_lit.png"
+                                alt="Pack Chetitos"
                                 width={90}
                                 height={90}
                                 className="object-contain"
@@ -420,28 +484,28 @@ export default function TiendaEmojisPage() {
                                 <span className="bg-white/25 text-white text-[10px] font-bold uppercase tracking-widest px-2 py-1 rounded-full">✨ DESTACADO</span>
                                 <span className="bg-white/25 text-white text-[10px] font-bold uppercase tracking-widest px-2 py-1 rounded-full">🆕 NUEVO</span>
                             </div>
-                            <h2 className="text-3xl font-black text-white drop-shadow-sm mb-1">Pack Capibaras</h2>
-                            <p className="text-white/85 text-sm mb-4 max-w-md">12 emojis 3D premium de las criaturas más zen del planeta. ¡Calidad Pixar para tus lives!</p>
+                            <h2 className="text-3xl font-black text-white drop-shadow-sm mb-1">Pack Chetitos</h2>
+                            <p className="text-white/85 text-sm mb-4 max-w-md">¡El sabor más picante ha llegado! 12 emojis crunchies y picantes para darle fuego a tus lives. 🔥🌶️</p>
                             {/* Preview de todos los emojis del pack */}
                             <div className="flex flex-wrap gap-3 mb-6">
-                                {PACK_CAPIBARAS.reactions.map((r, i) => (
+                                {PACK_CHETITOS.reactions.map((r, i) => (
                                     <EmojiThumb key={i} reaction={r} size="sm" />
                                 ))}
                             </div>
                             <div className="flex items-center justify-center sm:justify-start gap-3 flex-wrap">
                                 <div className="flex items-center gap-2 bg-white/20 rounded-full px-4 py-2 backdrop-blur-sm">
                                     <span className="text-yellow-200 text-sm">🪙</span>
-                                    <span className="text-white font-black text-xl">{PACK_CAPIBARAS.price_coins}</span>
+                                    <span className="text-white font-black text-xl">{PACK_CHETITOS.price_coins}</span>
                                     <span className="text-white/70 text-xs">GoCoins</span>
                                 </div>
                                 <button
-                                    onClick={(e) => { e.stopPropagation(); handleBuy(PACK_CAPIBARAS); }}
-                                    disabled={ownedPacks.has(PACK_CAPIBARAS.id) || purchasing === PACK_CAPIBARAS.id}
+                                    onClick={(e) => { e.stopPropagation(); handleBuy(PACK_CHETITOS); }}
+                                    disabled={ownedPacks.has(PACK_CHETITOS.id) || purchasing === PACK_CHETITOS.id}
                                     className="flex items-center gap-2 bg-white text-orange-600 font-bold text-sm px-6 py-2.5 rounded-full hover:bg-orange-50 transition-all shadow-lg disabled:opacity-60 active:scale-95"
                                 >
-                                    {ownedPacks.has(PACK_CAPIBARAS.id) ? (
+                                    {ownedPacks.has(PACK_CHETITOS.id) ? (
                                         <><Check className="w-4 h-4" /> Obtenido</>
-                                    ) : purchasing === PACK_CAPIBARAS.id ? (
+                                    ) : purchasing === PACK_CHETITOS.id ? (
                                         <span className="inline-block w-4 h-4 border-2 border-orange-600 border-t-transparent rounded-full animate-spin" />
                                     ) : (
                                         <><ShoppingCart className="w-4 h-4" /> Comprar Pack</>

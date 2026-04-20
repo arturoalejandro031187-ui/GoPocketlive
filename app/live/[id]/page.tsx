@@ -16,7 +16,7 @@ import {
     FileText, Upload, Lock, Timer, Plus, Award, BookOpen, ChevronRight, ChevronLeft, ChevronDown,
     ShoppingCart, AlertTriangle, Target, Headphones, MessageCircle, ThumbsUp, CalendarPlus,
     Presentation, ScreenShare, Hand, Smartphone, User, Maximize2, Monitor, GripVertical, Settings, History, Sparkles, AppWindow,
-    Briefcase, Megaphone
+    Briefcase, Megaphone, BarChart3, AlertCircle
 } from 'lucide-react';
 import {
     LiveKitRoom,
@@ -35,6 +35,7 @@ import { LiveAdManager } from '@/components/LiveAdManager';
 import ShareLiveButton from '@/components/ShareLiveButton';
 import { ConnectionGuardOverlay } from '@/components/live/ConnectionGuard';
 import { MeetingToolbar } from '@/components/meeting/MeetingToolbar';
+import { ViewerLeaveLiveButton } from '@/components/meeting/ViewerLeaveLiveButton';
 import { MeetingToolsPanel } from '@/components/meeting/MeetingToolsPanel';
 import { ParticipantsPanel } from '@/components/meeting/ParticipantsPanel';
 import { QAPollPanel } from '@/components/meeting/QAPollPanel';
@@ -82,9 +83,10 @@ import { cartonBoardKeyFromSeed, pickUniqueCartonSeed, simpleHash, isLoteriaPlay
 import { bingoBoardKeyFromSeed, pickUniqueBingoSeed, isBingoPlayerFinished } from '@/components/live/overlays/bingoBoardSeed';
 import { formatMoney } from '@/lib/utils/format';
 import { redirectToLivePreviewAfterEnd } from '@/lib/live/postEndRedirect';
+import { resolveHlsPlaybackUrl } from '@/lib/hls/resolveHlsPlaybackUrl';
 import { moderateLiveChatMessage } from '@/lib/live/liveChatMessageModerate';
 import { liveChatAvatarSrc, liveChatDisplayName } from '@/lib/live/liveChatProfileDisplay';
-import { extractProfileUserIdFromLiveKitIdentity } from '@/lib/live/livekitIdentity';
+import { extractProfileUserIdFromLiveKitIdentity, liveKitHostIdentityForRoom } from '@/lib/live/livekitIdentity';
 import ServicioLiveRoom from './ServicioLiveRoom';
 import BlackjackLiveRoom from './BlackjackLiveRoom';
 import { useActiveProfile } from '@/hooks/useBusinessProfile';
@@ -622,16 +624,12 @@ function LiveVideo({
         isOwnStream: !!isOwnStream,
     });
 
-    // Si soy el host y NO hay selección explícita y no hay track remoto,
-    // cae a mi cámara local automáticamente (comportamiento por defecto).
-    // IMPORTANTE: si hay selección explícita (explicitLiveCamPick), NO hacemos
-    // el fallback automático — el allCameraTracks.find ya debió encontrar el track local.
-    // EXCEPTO si estamos en modo OBS.
-    if (!remoteTrack && isOwnStream && !isOBS && !explicitLiveCamPick) {
-        // Opción A: Desde el hook useTracks
+    // Host: si aún no hay track mostrable, usar la cámara local (preview).
+    // En móvil es frecuente que activeCameraId / DB llegue antes que la publicación LiveKit;
+    // antes NO hacíamos fallback si explicitLiveCamPick → pantalla negra "Conectando al live..." sin fin.
+    if (!remoteTrack && isOwnStream && !isOBS) {
         remoteTrack = filteredVideoTracks.find((t: any) => t.participant.isLocal) || null;
 
-        // Opción B: Si useTracks falla, intentar vía publications del localParticipant
         if (!remoteTrack && localParticipant) {
             const pub = localParticipant.getTrackPublication(Track.Source.Camera);
             if (pub?.videoTrack) {
@@ -4198,6 +4196,8 @@ function LiveViewerPage() {
     const sessionId = params.id as string;
     const searchParams = useSearchParams();
     const isEmbedded = searchParams?.get('embedded') === 'true';
+    /** Desde preview al iniciar con pestaña OBS: evita carrera donde el primer GET aún no trae `broadcast_mode: obs`. */
+    const obsLaunchHint = searchParams?.get('obs') === '1';
 
     const [session, setSession] = useState<LiveSession | null>(null);
     const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -4234,6 +4234,12 @@ function LiveViewerPage() {
     const [elapsedSecs, setElapsedSecs] = useState(0);
     const elapsedSecsRef = useRef(0);
     const cinemaEgressStartedRef = useRef(false);
+
+    const shouldUseObsHls = useMemo(() => {
+        if (session?.broadcast_mode === 'obs') return true;
+        if (session?.broadcast_mode === 'browser' || session?.broadcast_mode === 'browser-hls') return false;
+        return obsLaunchHint;
+    }, [session?.broadcast_mode, obsLaunchHint]);
     const [endingLive, setEndingLive] = useState(false);
     const [pendingEndConfirm, setPendingEndConfirm] = useState(false);
     const pendingEndTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -4325,6 +4331,12 @@ function LiveViewerPage() {
     const [wallpaperUrl, setWallpaperUrl] = useState<string | null>(null);
     const [localAudioStream, setLocalAudioStream] = useState<MediaStream | null>(null);
     const [processedAudioStream, setProcessedAudioStream] = useState<MediaStream | null>(null);
+    /** Refleja siempre la mezcla que va al público (para LocalRecorder; evita cierres obsoletos al cambiar de pestaña). */
+    const localRecordingProgramAudioRef = useRef<MediaStream | null>(null);
+    /** Host oculto para mantener un único AudioEqualizer montado fuera del panel Estudio. */
+    const [rifaEqHiddenHostEl, setRifaEqHiddenHostEl] = useState<HTMLDivElement | null>(null);
+    /** Ancla en la pestaña Estudio: el EQ se renderiza aquí vía portal cuando el panel está visible. */
+    const [rifaEstudioEqSlotEl, setRifaEstudioEqSlotEl] = useState<HTMLDivElement | null>(null);
     const [isMonitoring, setIsMonitoring] = useState(false);
     const [hlsReady, setHlsReady] = useState(false);
     const [hlsPlaybackReady, setHlsPlaybackReady] = useState(false);
@@ -4453,8 +4465,26 @@ function LiveViewerPage() {
     }, [loteriaCurrentCard, loteriaHistory]);
 
     const handleLoteriaMarkCard = useCallback((userId: string, marks: number[]) => {
-        setLoteriaPlayerMarks((prev) => ({ ...prev, [userId]: marks }));
-    }, []);
+        setLoteriaPlayerMarks((prev) => {
+            const nextMarks =
+                loteriaGameMode === 'single' ? marks.filter((n) => typeof n === 'number' && Number.isFinite(n) && n > 0).slice(0, 1) : marks;
+            return { ...prev, [userId]: nextMarks };
+        });
+    }, [loteriaGameMode]);
+
+    /** Cambiar modo baraja marcas al cruzar con/sin supervivencia para no mezclar ids de cartón lleno con 1 carta. */
+    const handleLoteriaGameModeChange = useCallback(
+        (mode: 'full' | 'lines' | 'single') => {
+            const gameStarted =
+                (!!loteriaCurrentCard && String(loteriaCurrentCard).trim() !== '') ||
+                (loteriaHistory?.length ?? 0) > 0;
+            if (!gameStarted && (mode === 'single' || loteriaGameMode === 'single')) {
+                setLoteriaPlayerMarks({});
+            }
+            setLoteriaGameMode(mode);
+        },
+        [loteriaCurrentCard, loteriaHistory, loteriaGameMode]
+    );
 
     /** Cupos aprobados: semillas de cartón únicas (host) */
     useEffect(() => {
@@ -4523,8 +4553,23 @@ function LiveViewerPage() {
     }, [bingoCurrentBall, bingoHistory]);
 
     const handleBingoMarkCard = useCallback((userId: string, marks: number[]) => {
-        setBingoPlayerMarks((prev) => ({ ...prev, [userId]: marks }));
-    }, []);
+        setBingoPlayerMarks((prev) => {
+            const nextMarks =
+                bingoGameMode === 'single' ? marks.filter((n) => typeof n === 'number' && Number.isFinite(n) && n > 0).slice(0, 1) : marks;
+            return { ...prev, [userId]: nextMarks };
+        });
+    }, [bingoGameMode]);
+
+    const handleBingoGameModeChange = useCallback(
+        (mode: 'full' | 'lines' | 'single') => {
+            const gameStarted = bingoCurrentBall != null || (bingoHistory?.length ?? 0) > 0;
+            if (!gameStarted && (mode === 'single' || bingoGameMode === 'single')) {
+                setBingoPlayerMarks({});
+            }
+            setBingoGameMode(mode);
+        },
+        [bingoCurrentBall, bingoHistory, bingoGameMode]
+    );
 
     useEffect(() => {
         if (currentUserId !== session?.host_id) return;
@@ -4724,6 +4769,18 @@ function LiveViewerPage() {
         );
     const isLive = session?.status === 'live';
 
+    /** Dónde pintar el único AudioEqualizer rifa: panel Estudio visible u host oculto (siempre montado en live). */
+    const rifaEqPortalTarget = useMemo(() => {
+        if (showMeetingTools && activeToolTab === 'estudio' && rifaEstudioEqSlotEl) {
+            return rifaEstudioEqSlotEl;
+        }
+        return rifaEqHiddenHostEl;
+    }, [showMeetingTools, activeToolTab, rifaEstudioEqSlotEl, rifaEqHiddenHostEl]);
+
+    useEffect(() => {
+        localRecordingProgramAudioRef.current = processedAudioStream ?? localAudioStream;
+    }, [processedAudioStream, localAudioStream]);
+
     // HLS Readiness Check: polling to ensure manifest actually has segments before switching
     useEffect(() => {
         let cancelled = false;
@@ -4734,7 +4791,9 @@ function LiveViewerPage() {
         }
         const check = async () => {
             try {
-                const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+                // Misma URL que HLSPlayer: fetch directo al CDN/MediaMTX falla CORS en móvil → hlsReady nunca true.
+                const fetchUrl = typeof window !== 'undefined' ? resolveHlsPlaybackUrl(url) : url;
+                const res = await fetch(fetchUrl, { method: 'GET', cache: 'no-store', credentials: 'same-origin' });
                 if (!res.ok) throw new Error('Not ready');
                 const text = await res.text();
                 const hasSegments = text.includes('.ts') || text.includes('.m4s') || text.includes('index.m3u8') || text.includes('chunk');
@@ -5148,11 +5207,10 @@ function LiveViewerPage() {
         accessStatus: 'none' | 'pending' | 'rejected' | 'unauthenticated';
     } | null>(null);
 
-    // Detectar tamaño de pantalla con JS (no CSS display:none)
-    useEffect(() => {
+    // Detectar tamaño de pantalla antes del pintado (evita bloqueo en “Cargando…” esperando isMobile === null en iOS/Android)
+    useLayoutEffect(() => {
         const check = () => {
-            const mobile = window.innerWidth < 1024;
-            console.log('[Live] Setting isMobile:', mobile, 'width:', window.innerWidth);
+            const mobile = typeof window !== 'undefined' && window.innerWidth < 1024;
             setIsMobile(mobile);
         };
         check();
@@ -5260,7 +5318,9 @@ function LiveViewerPage() {
             .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'live_sessions', filter: `id=eq.${sessionId}` }, (payload) => {
                 console.log('[Live] Realtime session update:', payload.new);
                 const updated = payload.new as Partial<LiveSession>;
-                setSession(prev => prev ? { ...prev, ...updated } as LiveSession : prev);
+                setSession((prev) =>
+                    prev ? ({ ...prev, ...updated } as LiveSession) : ({ ...updated } as LiveSession)
+                );
                 if (updated.egress_hls_url) {
                     setEgressHlsUrl(updated.egress_hls_url);
                 }
@@ -5597,21 +5657,26 @@ function LiveViewerPage() {
         }
     }, [isOwnStream]);
 
+    /**
+     * URL HLS del propio MediaMTX para modo OBS. Desacoplado del efecto del token LiveKit.
+     * `shouldUseObsHls` incluye `?obs=1` desde preview para el primer paint si el GET aún no trae `broadcast_mode`.
+     */
+    useEffect(() => {
+        if (!sessionId) return;
+        if (shouldUseObsHls) {
+            setHlsUrl(`https://livekit.gopocket.com.mx/hls/${sessionId}.m3u8`);
+        } else {
+            setHlsUrl(null);
+        }
+    }, [sessionId, shouldUseObsHls]);
+
     // ── Conexión al stream — detecta modo (HLS para OBS, WebRTC para browser) ──
     useEffect(() => {
         if (!session) return;
         if (tokenFetchedRef.current) return;
         tokenFetchedRef.current = true;
 
-        if (session.broadcast_mode === 'obs') {
-            // OBS → MediaMTX → HLS — estable, con buffer como YouTube
-            setHlsUrl(`https://livekit.gopocket.com.mx/hls/${sessionId}.m3u8`);
-            
-            // Allow token fetching even in OBS mode for interactive features (participants, voice requests)
-            // if (!isMeetingType) return; // Removed to fix missing participants content
-        }
-
-        // Browser mode o Meeting mode → LiveKit WebRTC
+        // Browser mode o Meeting mode → LiveKit WebRTC (OBS usa HLS arriba + mismo token para sala/chat)
         (async () => {
                 try {
                     const authToken = await getAuthToken();
@@ -5620,8 +5685,32 @@ function LiveViewerPage() {
                     const room = (isConcert && selectedParticipantId) ? selectedParticipantId : sessionId;
                     // El host necesita host=true para poder publicar video/audio
                     const hostParam = isOwnStream ? 'true' : 'false';
-                    const res = await fetch(`/api/live/token?room=${room}&host=${hostParam}`, { headers });
-                    const data = await res.json();
+                    const res = await fetch(`/api/live/token?room=${room}&host=${hostParam}`, {
+                        headers,
+                        credentials: 'same-origin',
+                        cache: 'no-store',
+                    });
+                    let data: Record<string, unknown> = {};
+                    try {
+                        const text = await res.text();
+                        if (text) data = JSON.parse(text) as Record<string, unknown>;
+                    } catch {
+                        tokenFetchedRef.current = false;
+                        setTimeout(() => setTokenRetry((prev) => prev + 1), 1200);
+                        return;
+                    }
+
+                    // Host: JWT a veces llega caducado en Safari móvil tras volver de segundo plano — un refresh suele bastar
+                    if (res.status === 401 && isOwnStream) {
+                        try {
+                            await supabase.auth.refreshSession();
+                        } catch {
+                            /* ignore */
+                        }
+                        tokenFetchedRef.current = false;
+                        setTimeout(() => setTokenRetry((prev) => prev + 1), 400);
+                        return;
+                    }
 
                     if (res.status === 403 && data.ticketRequired) {
                         setTicketError({ required: true, price: data.price });
@@ -6159,8 +6248,9 @@ function LiveViewerPage() {
     const toggleFollow = () => toggleFollowAPI(session?.host_id ?? '', currentUserId, isFollowing, setIsFollowing, setFollowLoading);
 
     // ── Pre-render status checks (NO EARLY RETURNS HERE) ──
-    const showLoadingState = loading || isMobile === null;
-    const showAuthRequired = !loading && !authLoading && !currentUserId && isMobile !== null;
+    // No enlazar la pantalla de carga a isMobile: en WebKit móvil el layout podía demorar y dejaba isMobile === null → spinner infinito.
+    const showLoadingState = loading;
+    const showAuthRequired = !loading && !authLoading && !currentUserId;
     const showSessionError = !loading && !authLoading && currentUserId && (loadError || !session);
 
     const host = session?.profiles;
@@ -6459,20 +6549,21 @@ function LiveViewerPage() {
     // 3. HLS (CDN) — Si hay muchos espectadores (>=30) y egressHlsUrl disponible
 
     // El host SIEMPRE usa WebRTC. Meeting-type viewers SIEMPRE usan WebRTC (necesitan LiveKit).
-    // Non-meeting viewers usan WebRTC si somos < 30 y no es OBS y no es Modo Cine (browser-hls).
-    // FIX: Si estamos en modo browser-hls o >= 30 espectadores, pero egressHlsUrl AÚN NO ESTÁ LISTO,
-    // mantenemos al espectador en WebRTC para evitar que se quede "conectando..." infinitamente.
+    // Non-meeting: antes solo móvil prefería WebRTC si no era Modo Cine → en PC, con egress activo, el espectador
+    // caía en HLS (CDN) y se veía peor / más retraso. Misma regla en escritorio y móvil cuando el live es desde navegador.
+    // FIX: Si estamos en modo browser-hls pero egressHlsUrl AÚN NO ESTÁ LISTO, mantenemos WebRTC para no quedar en "conectando...".
     const hasValidHlsUrl = !!egressHlsUrl && egressHlsUrl.startsWith('http');
-    const isOBSMode = session?.broadcast_mode === 'obs';
+    const isOBSMode = shouldUseObsHls;
 
     // WebRTC usage: Host, approved meeting participants, OR approved voice speakers
     // Exception: In OBS mode, viewers MUST use HLS (OBS publishes via MediaMTX → HLS, not WebRTC)
-    // En móvil: preferir WebRTC cuando NO es Modo Cine (browser-hls) para que se vea el video y no quede pixelado
+    // Modo Cine (browser-hls): priorizar HLS/egress cuando exista; resto de lives desde navegador: WebRTC (mejor calidad y latencia que CDN).
     const canSpeak = isOwnStream || isSpeaker;
     /** Host o invitado con mic: LiveKit debe pedir cámara+mic al conectar (true,true). Si pasamos false,false al inicio, SignalConnected ya disparó y setMicrophoneEnabled(true) por props NUNCA se ejecuta → sin audio para espectadores. El estado real lo ajusta LiveVideo con setCameraEnabled/setMicrophoneEnabled. */
     const shouldAcquireCapture = isOwnStream || isSpeaker;
-    const preferWebRTCOnMobile = isMobile === true && session?.broadcast_mode !== 'browser-hls';
-    const useWebRTC = (canSpeak || !hasValidHlsUrl || preferWebRTCOnMobile) && !!livekitToken && (!isOBSMode || isOwnStream);
+    const preferWebRTCUnlessCinemaMode = session?.broadcast_mode !== 'browser-hls';
+    const useWebRTC =
+        (canSpeak || !hasValidHlsUrl || preferWebRTCUnlessCinemaMode) && !!livekitToken && (!isOBSMode || isOwnStream);
 
     const isPPV = ['concierto', 'masterclass', 'curso'].includes(session?.event_type ?? '') && ((session as any)?.price ?? 0) > 0;
 
@@ -6502,8 +6593,9 @@ function LiveViewerPage() {
     }, [isOwnStream, session?.event_type, session?.event_config, useCDN, useDirectHLS, livekitToken, youtubeVideoId]);
 
     // HLS: empezar muted para que autoplay funcione en todos los navegadores
-    // Para podcast: PodcastVideoOverlay tiene su propio botón "ACTIVAR SONIDO" que desmutea los <video>/<audio> directamente
+    // Podcast/beneficencia: `PodcastVideoOverlay` ya pone “Activar audio” a pantalla completa — no duplicar botón rojo en HLS.
     const hlsMutedForAutoplay = true;
+    const hlsHideUnmuteForRadioViewer = isRadioStudioType && !isOwnStream;
     const effectiveCameraDisplayMode = isOwnStream
         ? cameraDisplayModeOverride
         : (remoteHostState.cameraDisplayMode ?? null);
@@ -6517,8 +6609,8 @@ function LiveViewerPage() {
                 videoObjectFit={mainVideoObjectFit}
                 autoPlay={true}
                 muted={hlsMutedForAutoplay}
+                hideUnmuteButton={hlsHideUnmuteForRadioViewer}
                 onPlaying={() => setHlsPlaybackReady(true)}
-                onWaiting={() => setHlsPlaybackReady(false)}
             />
             {!hlsPlaybackReady && (
                 <div className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-black gap-4 pointer-events-none">
@@ -6541,8 +6633,8 @@ function LiveViewerPage() {
                 videoObjectFit={mainVideoObjectFit}
                 autoPlay={true}
                 muted={hlsMutedForAutoplay}
+                hideUnmuteButton={hlsHideUnmuteForRadioViewer}
                 onPlaying={() => setHlsPlaybackReady(true)}
-                onWaiting={() => setHlsPlaybackReady(false)}
             />
             {!hlsPlaybackReady && (
                 <div className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-black gap-4 pointer-events-none">
@@ -6581,7 +6673,7 @@ function LiveViewerPage() {
             isOwnStream={isOwnStream}
             isCamOn={isCamOn}
             isMicOn={isMicOn}
-            broadcastMode={session?.broadcast_mode}
+            broadcastMode={shouldUseObsHls ? 'obs' : session?.broadcast_mode}
             hlsUrl={hlsUrl}
             videoFilter={videoFilter}
             wallpaperUrl={wallpaperUrl}
@@ -6741,6 +6833,13 @@ function LiveViewerPage() {
             .meeting-shadow { box-shadow: 0 8px 32px rgba(0,0,0,0.4); }
         `}</style>
 
+            {/* Espectador en iframe: sin cabecera desktop; botón flotante para salir y desconectar */}
+            {isEmbedded && !isOwnStream && (
+                <div className="pointer-events-auto fixed right-3 top-3 z-[10002]">
+                    <ViewerLeaveLiveButton tone="dark" compact profileUserId={currentUserId} />
+                </div>
+            )}
+
             {/* ══ MÓVIL ══ */}
             {isMobile ? (
                 <div className="fixed inset-0 z-[9999] bg-[#f0f2f5] flex flex-col" style={{ height: '100dvh', minHeight: '-webkit-fill-available' }}>
@@ -6772,7 +6871,10 @@ function LiveViewerPage() {
                                     </button>
                                 </div>
                             ) : (
-                                <div className="text-sm font-medium text-gray-500">{isLive && 'En vivo'}</div>
+                                <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+                                    {!isEmbedded && <ViewerLeaveLiveButton tone="light" profileUserId={currentUserId} />}
+                                    <div className="text-sm font-medium text-gray-500">{isLive && 'En vivo'}</div>
+                                </div>
                             )}
                         </div>
                     </div>
@@ -6780,6 +6882,84 @@ function LiveViewerPage() {
                     {pendingEndConfirm && isOwnStream && (
                         <div className="flex-shrink-0 px-3 py-2 bg-amber-600/20 border-b border-amber-500/30 text-amber-300 text-xs font-bold text-center">
                             Toca el botón rojo de nuevo para terminar (6 s)
+                        </div>
+                    )}
+                    {/* Rifa host móvil: mismo panel de herramientas que escritorio (Rifa, Acceso, Lotería, Bingo, Estudio, tienda…) */}
+                    {isRifaSession && isOwnStream && (
+                        <div className="z-20 flex min-h-0 w-full flex-shrink-0 flex-col border-b border-gray-200 bg-[#141516] px-2 py-2">
+                            <button
+                                type="button"
+                                onClick={() => setRifaHostToolMenuOpen((o) => !o)}
+                                className="flex w-full items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2.5 text-left transition-colors hover:bg-white/10"
+                            >
+                                <div className="min-w-0">
+                                    <p className="text-[10px] font-black uppercase tracking-widest text-white/40">Panel de rifa</p>
+                                    <p className="truncate text-sm font-bold text-white">
+                                        {activeRifaHostToolTab
+                                            ? rifaHostModeLabel[activeRifaHostToolTab]
+                                            : 'Elegir herramienta'}
+                                    </p>
+                                </div>
+                                <ChevronDown
+                                    className={`h-5 w-5 shrink-0 text-white/60 transition-transform ${rifaHostToolMenuOpen ? 'rotate-180' : ''}`}
+                                    aria-hidden
+                                />
+                            </button>
+                            {rifaHostToolMenuOpen && (
+                                <ul
+                                    className="mt-2 max-h-[min(52vh,380px)] space-y-0.5 overflow-y-auto live-scroll rounded-xl border border-white/10 bg-black/50 p-1 shadow-lg"
+                                    role="listbox"
+                                    aria-label="Herramientas de rifa"
+                                >
+                                    {rifaHostModeTabIds.map((tabId) => {
+                                        const active = activeToolTab === tabId;
+                                        const rowIcon =
+                                            tabId === 'rifa' ? (
+                                                <Ticket className="h-4 w-4 shrink-0 text-indigo-300" />
+                                            ) : tabId === 'acceso' ? (
+                                                <Lock className="h-4 w-4 shrink-0 text-amber-300" />
+                                            ) : tabId === 'loteria' ? (
+                                                <Sparkles className="h-4 w-4 shrink-0 text-emerald-300" />
+                                            ) : tabId === 'bingo' ? (
+                                                <Sparkles className="h-4 w-4 shrink-0 text-sky-300" />
+                                            ) : tabId === 'estudio' ? (
+                                                <AppWindow className="h-4 w-4 shrink-0 text-fuchsia-300" />
+                                            ) : tabId === 'tienda' ? (
+                                                <Briefcase className="h-4 w-4 shrink-0 text-red-300" />
+                                            ) : (
+                                                <Megaphone className="h-4 w-4 shrink-0 text-orange-300" />
+                                            );
+                                        return (
+                                            <li key={tabId}>
+                                                <button
+                                                    type="button"
+                                                    role="option"
+                                                    aria-selected={active}
+                                                    onClick={() => {
+                                                        setActiveToolTab(tabId as any);
+                                                        setShowMeetingTools(true);
+                                                        setRifaHostToolMenuOpen(false);
+                                                    }}
+                                                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-bold transition-colors ${
+                                                        active
+                                                            ? 'bg-white/15 text-white ring-1 ring-white/20'
+                                                            : 'text-white/80 hover:bg-white/10 hover:text-white'
+                                                    }`}
+                                                >
+                                                    {rowIcon}
+                                                    <span className="min-w-0 flex-1 truncate">{rifaHostModeLabel[tabId]}</span>
+                                                    {active ? <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" /> : null}
+                                                </button>
+                                            </li>
+                                        );
+                                    })}
+                                </ul>
+                            )}
+                            {!rifaHostToolMenuOpen && (
+                                <p className="mt-2 px-1 text-[10px] leading-relaxed text-white/35">
+                                    Toca el menú para abrir Rifa, Acceso, Lotería, Bingo y Estudio (igual que en computadora).
+                                </p>
+                            )}
                         </div>
                     )}
                     {/* Video Area — min-h-0 para que flex asigne altura correcta en iOS/Android y el video se redimensione igual que en desktop */}
@@ -6991,7 +7171,7 @@ function LiveViewerPage() {
                                      <Headphones className="w-5 h-5" />
                                  </button>
                              )}
-                            <button onClick={() => setShowMeetingTools(true)} className="p-3 rounded-full bg-gray-200 text-gray-800"><MoreVertical className="w-5 h-5" /></button>
+                            <button onClick={() => { setActiveToolTab(null); setShowMeetingTools(true); }} className="p-3 rounded-full bg-gray-200 text-gray-800" title="Más herramientas"><MoreVertical className="w-5 h-5" /></button>
                             <button onClick={endLive} className={`p-3 rounded-full text-white px-6 min-h-[44px] ${pendingEndConfirm ? 'bg-amber-600 animate-pulse' : 'bg-red-600'}`} title={pendingEndConfirm ? 'Toca de nuevo para terminar' : 'Terminar transmisión'}>
                                     {pendingEndConfirm ? <span className="text-xs font-bold">¿Confirmar?</span> : <PhoneOff className="w-5 h-5" />}
                                 </button>
@@ -7035,27 +7215,6 @@ function LiveViewerPage() {
                                     <span className="text-[9px] font-bold">{isBeneficenciaSession ? 'Donaciones' : 'Regalos'}</span>
                                 </button>
                             )}
-                            {session?.event_type === 'rifa' && isOwnStream && (
-                                <>
-                                    <button
-                                        type="button"
-                                        onClick={() => { setShowMeetingTools(true); setActiveToolTab('rifa' as any); }}
-                                        className={`flex flex-col items-center gap-0.5 transition-colors ${activeToolTab === 'rifa' && showMeetingTools ? 'text-indigo-400' : 'text-white/70 hover:text-white'}`}
-                                    >
-                                        <Ticket className="w-5 h-5" />
-                                        <span className="text-[9px] font-bold uppercase">Rifa</span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => { setShowMeetingTools(true); setActiveToolTab('acceso'); }}
-                                        className={`flex flex-col items-center gap-0.5 transition-colors ${activeToolTab === 'acceso' && showMeetingTools ? 'text-amber-400' : 'text-white/70 hover:text-white'}`}
-                                        title="Acceso a la sala"
-                                    >
-                                        <Lock className="w-5 h-5" />
-                                        <span className="text-[9px] font-bold uppercase">Acceso</span>
-                                    </button>
-                                </>
-                            )}
                             <ShareLiveButton sessionId={sessionId} title={session.title} hostName={hostName} size="xs" />
                         </div>
                     )}
@@ -7094,6 +7253,10 @@ function LiveViewerPage() {
                                                                             : activeToolTab === 'rifa' ? 'Gestión de Rifa'
                                                                             : activeToolTab === 'loteria' ? 'Panel de Lotería'
                                                                             : activeToolTab === 'bingo' ? 'Panel de Bingo'
+                                                                            : activeToolTab === 'tienda' ? 'Mi Tienda'
+                                                                            : activeToolTab === 'marketing' ? 'Marketing Pro'
+                                                                            : activeToolTab === 'masterclass_tools' ? (session?.event_type === 'curso' ? 'Subastas / clase' : 'Panel de clase')
+                                                                            : activeToolTab === 'estudio' && session?.event_type === 'rifa' ? 'Estudio / Mezcla'
                                                                             : activeToolTab === 'stats' && isStreamer ? 'Herramientas Stream'
                                                                             : 'Actividades'}
                                     </h2>
@@ -7211,10 +7374,31 @@ function LiveViewerPage() {
                                             <ToolGridItem icon={<HelpCircle className="w-6 h-6" />} label="Q&A" onClick={() => { setActiveToolTab('qa'); }} />
                                             <ToolGridItem icon={<BarChart2 className="w-6 h-6" />} label="Encuestas" onClick={() => { setActiveToolTab('polls'); }} />
                                             {isConcert && <ToolGridItem icon={<Music className="w-6 h-6" />} label="Setlist" onClick={() => { setActiveToolTab('setlist'); }} />}
+                                            {isMasterclass && isOwnStream && (
+                                                <ToolGridItem
+                                                    icon={<BookOpen className="w-6 h-6 text-amber-400" />}
+                                                    label={session?.event_type === 'curso' ? 'Subastas / PDF' : 'Clase (PDF, YouTube…)'}
+                                                    onClick={() => { setActiveToolTab('masterclass_tools'); }}
+                                                />
+                                            )}
                                             {isOwnStream && <ToolGridItem icon={<Pencil className="w-6 h-6" />} label="Pizarra" onClick={() => { setShowWhiteboard(true); setShowMeetingTools(false); }} />}
                                             {isOwnStream && <ToolGridItem icon={<div className="font-bold text-xs border border-white/50 rounded p-0.5">CC</div>} label="Subtítulos" onClick={() => { setSubtitlesActive(!subtitlesActive); setShowMeetingTools(false); }} />}
                                             {isOwnStream && <ToolGridItem icon={<Smartphone className="w-6 h-6" />} label="Cámaras" onClick={() => { setActiveToolTab('cameras'); }} />}
                                             {isOwnStream && <ToolGridItem icon={<Lock className="w-6 h-6" />} label="Acceso" onClick={() => { setActiveToolTab('acceso'); }} />}
+                                            {isRifaSession && isOwnStream && session?.event_type === 'rifa' && (
+                                                <>
+                                                    <ToolGridItem icon={<Ticket className="w-6 h-6 text-indigo-400" />} label="Rifa" onClick={() => { setActiveToolTab('rifa'); }} />
+                                                    <ToolGridItem icon={<Sparkles className="w-6 h-6 text-emerald-400" />} label="Lotería" onClick={() => { setActiveToolTab('loteria'); }} />
+                                                    <ToolGridItem icon={<Sparkles className="w-6 h-6 text-sky-400" />} label="Bingo" onClick={() => { setActiveToolTab('bingo'); }} />
+                                                    <ToolGridItem icon={<AppWindow className="w-6 h-6 text-fuchsia-400" />} label="Estudio" onClick={() => { setActiveToolTab('estudio'); }} />
+                                                    {isBusinessSession && (
+                                                        <>
+                                                            <ToolGridItem icon={<Briefcase className="w-6 h-6 text-red-400" />} label="Mi tienda" onClick={() => { setActiveToolTab('tienda'); }} />
+                                                            <ToolGridItem icon={<Megaphone className="w-6 h-6 text-orange-400" />} label="Marketing" onClick={() => { setActiveToolTab('marketing'); }} />
+                                                        </>
+                                                    )}
+                                                </>
+                                            )}
                                         </div>
                                     ) : (
                                         <div className="h-full flex flex-col">
@@ -7335,6 +7519,342 @@ function LiveViewerPage() {
                                             {activeToolTab === 'rifa' && isOwnStream && session?.event_type === 'rifa' && (
                                                 <div className="h-[60vh] overflow-y-auto pb-6 live-scroll">
                                                     <StreamerRifaTools sessionId={sessionId} />
+                                                </div>
+                                            )}
+                                            {activeToolTab === 'loteria' && isOwnStream && (
+                                                <div className="max-h-[75vh] min-h-0 flex-1 overflow-y-auto overflow-x-hidden live-scroll px-0.5">
+                                                    <LoteriaHostPanel
+                                                        sessionId={sessionId}
+                                                        currentCard={loteriaCurrentCard}
+                                                        showBoard={loteriaShowBoard}
+                                                        history={loteriaHistory}
+                                                        maxPlayers={loteriaMaxPlayers}
+                                                        players={loteriaPlayers}
+                                                        registrationOpen={loteriaRegistrationOpen}
+                                                        gameMode={loteriaGameMode}
+                                                        onGameModeChange={handleLoteriaGameModeChange}
+                                                        onRegistrationOpenChange={setLoteriaRegistrationOpen}
+                                                        onUpdateMaxPlayers={setLoteriaMaxPlayers}
+                                                        onUpdatePlayers={setLoteriaPlayers}
+                                                        layoutMode={loteriaLayoutMode}
+                                                        onLayoutModeChange={setLoteriaLayoutMode}
+                                                        loteriaWinOrder={loteriaWinOrder}
+                                                        loteriaPrizes={loteriaPrizes}
+                                                        onLoteriaPrizesChange={setLoteriaPrizes}
+                                                        onUpdateState={(card, show, history) => {
+                                                            setLoteriaCurrentCard(card);
+                                                            setLoteriaShowBoard(show);
+                                                            if (Array.isArray(history)) setLoteriaHistory(history);
+                                                            if (card === null && !show && Array.isArray(history) && history.length === 0) {
+                                                                setLoteriaCartonSeeds({});
+                                                                setLoteriaPlayerMarks({});
+                                                                setLoteriaWinOrder([]);
+                                                                setLoteriaPlayers([]);
+                                                            }
+                                                        }}
+                                                    />
+                                                </div>
+                                            )}
+                                            {activeToolTab === 'bingo' && isOwnStream && (
+                                                <div className="max-h-[75vh] min-h-0 flex-1 overflow-y-auto overflow-x-hidden live-scroll px-0.5">
+                                                    <BingoHostPanel
+                                                        sessionId={sessionId}
+                                                        currentBall={bingoCurrentBall}
+                                                        showBoard={bingoShowBoard}
+                                                        history={bingoHistory}
+                                                        maxPlayers={bingoMaxPlayers}
+                                                        players={bingoPlayers}
+                                                        registrationOpen={bingoRegistrationOpen}
+                                                        gameMode={bingoGameMode}
+                                                        onGameModeChange={handleBingoGameModeChange}
+                                                        onRegistrationOpenChange={setBingoRegistrationOpen}
+                                                        onUpdateMaxPlayers={setBingoMaxPlayers}
+                                                        onUpdatePlayers={setBingoPlayers}
+                                                        layoutMode={bingoLayoutMode}
+                                                        onLayoutModeChange={setBingoLayoutMode}
+                                                        bingoCartonSeeds={bingoCartonSeeds}
+                                                        bingoPlayerMarks={bingoPlayerMarks}
+                                                        bingoPrizes={bingoPrizes}
+                                                        onBingoPrizesChange={setBingoPrizes}
+                                                        onUpdateState={(ball, show, history) => {
+                                                            setBingoCurrentBall(ball);
+                                                            setBingoShowBoard(show);
+                                                            if (Array.isArray(history)) setBingoHistory(history);
+                                                            if (ball === null && !show && Array.isArray(history) && history.length === 0) {
+                                                                setBingoCartonSeeds({});
+                                                                setBingoPlayerMarks({});
+                                                                setBingoPlayers([]);
+                                                                setBingoWinOrder([]);
+                                                            }
+                                                        }}
+                                                        bingoWinOrder={bingoWinOrder}
+                                                    />
+                                                </div>
+                                            )}
+                                            {activeToolTab === 'estudio' && isOwnStream && session?.event_type === 'rifa' && (
+                                                <div className="max-h-[75vh] min-h-0 overflow-y-auto live-scroll px-1 pb-8 space-y-4">
+                                                    <div className="rounded-2xl border border-amber-500/25 bg-white/5 p-4 space-y-3">
+                                                        <p className="text-[10px] font-black uppercase tracking-widest text-amber-200/90">
+                                                            Cámara activa al aire
+                                                        </p>
+                                                        <p className="text-[10px] text-slate-400">
+                                                            Elige qué cámara se transmite (host o cámara QR conectada).
+                                                        </p>
+                                                        <DeviceSelector
+                                                            compact
+                                                            sessionId={sessionId}
+                                                            activeCameraId={activeCameraId}
+                                                            onActiveCameraChange={setActiveCameraId}
+                                                        />
+                                                    </div>
+                                                    <div className="rounded-2xl border border-purple-500/30 bg-white/5 p-4 space-y-3">
+                                                        <p className="text-[10px] font-black uppercase tracking-widest text-purple-200/90">
+                                                            Filtros de video (en vivo)
+                                                        </p>
+                                                        <p className="text-[9px] text-slate-400 leading-relaxed">
+                                                            Brillo, contraste y estilos; se aplican a la cámara que ves en el live.
+                                                        </p>
+                                                        <VideoFilters
+                                                            compact
+                                                            onFilterChange={(f) => setVideoFilter(f)}
+                                                        />
+                                                    </div>
+                                                    <div className="rounded-2xl border border-pink-500/30 bg-white/5 p-4 space-y-3">
+                                                        <p className="text-[10px] font-black uppercase tracking-widest text-pink-200/90">
+                                                            Filtros de audio (mezcla + EQ)
+                                                        </p>
+                                                        <p className="text-[9px] text-slate-400 leading-relaxed">
+                                                            Ecualización Web Audio y nivel hacia la transmisión.
+                                                        </p>
+                                                        <VoiceYoutubeMixer
+                                                            voiceVolume={mixerVoiceVolume}
+                                                            voiceMuted={mixerVoiceMuted}
+                                                            onVoiceVolume={setMixerVoiceVolume}
+                                                            onVoiceMuteToggle={() => setMixerVoiceMuted((m) => !m)}
+                                                            onVoiceSolo={() => {
+                                                                if (mixerVoiceMuted) setMixerVoiceMuted(false);
+                                                                if (!mixerYoutubeMuted) setMixerYoutubeMuted(true);
+                                                            }}
+                                                            youtubeActive={!!youtubeVideoId}
+                                                            youtubeVolume={mixerYoutubeVolume}
+                                                            youtubeMuted={mixerYoutubeMuted}
+                                                            onYoutubeVolume={setMixerYoutubeVolume}
+                                                            onYoutubeMuteToggle={() => setMixerYoutubeMuted((m) => !m)}
+                                                            onYoutubeSolo={() => {
+                                                                if (mixerYoutubeMuted) setMixerYoutubeMuted(false);
+                                                                if (!mixerVoiceMuted) setMixerVoiceMuted(true);
+                                                            }}
+                                                            compact
+                                                        />
+                                                        <div ref={(el) => setRifaEstudioEqSlotEl(el)} className="min-h-0" />
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setIsMonitoring((m) => !m)}
+                                                            className={`w-full py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all flex items-center justify-center gap-2 ${isMonitoring ? 'bg-pink-600 text-white animate-pulse' : 'bg-white/10 text-slate-400 hover:bg-white/15'}`}
+                                                        >
+                                                            <Headphones className="w-4 h-4" />
+                                                            {isMonitoring ? 'Desactivar monitoreo' : 'Monitorear mi voz'}
+                                                        </button>
+                                                    </div>
+                                                    <div className="rounded-2xl border border-red-500/25 bg-white/5 p-4 space-y-3">
+                                                        <p className="text-[10px] font-black uppercase tracking-widest text-red-200/90">
+                                                            Video de YouTube al aire
+                                                        </p>
+                                                        <div className="flex flex-col gap-2">
+                                                            <input
+                                                                value={studioYoutubeInput}
+                                                                onChange={(e) => setStudioYoutubeInput(e.target.value)}
+                                                                placeholder="Pega URL o ID de YouTube"
+                                                                className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-red-500/40"
+                                                            />
+                                                            <div className="flex flex-wrap gap-2">
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => {
+                                                                        const raw = studioYoutubeInput.trim();
+                                                                        if (!raw) return;
+                                                                        const regExp = /^.*(youtu\.be\/|v\/|u\/\w\/|embed\/|watch\?v=|\&v=)([^#\&\?]*).*/;
+                                                                        const match = raw.match(regExp);
+                                                                        const maybeId = (match && match[2] && match[2].length === 11) ? match[2] : raw;
+                                                                        setYoutubeVideoId(maybeId);
+                                                                    }}
+                                                                    className="px-3 py-2 rounded-xl text-[10px] font-black border border-red-400/40 bg-red-600 text-white hover:bg-red-500"
+                                                                >
+                                                                    Cargar video
+                                                                </button>
+                                                                {youtubeVideoId && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => {
+                                                                            setYoutubeVideoId(null);
+                                                                            setStudioYoutubeInput('');
+                                                                        }}
+                                                                        className="px-3 py-2 rounded-xl text-[10px] font-black border border-white/20 bg-white/10 text-white hover:bg-white/15"
+                                                                    >
+                                                                        Quitar video
+                                                                    </button>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                    <div className="rounded-2xl border border-fuchsia-500/25 bg-white/5 p-4 space-y-3">
+                                                        <p className="text-[10px] font-black uppercase tracking-widest text-fuchsia-200/90">
+                                                            Música / audio al público
+                                                        </p>
+                                                        <div className="flex flex-wrap gap-2">
+                                                            <a href="https://www.youtube.com/" target="_blank" rel="noopener noreferrer" className="px-3 py-2 rounded-xl text-[10px] font-black border border-white/10 bg-[#FF0000] text-white hover:bg-[#e60000]">
+                                                                YouTube
+                                                            </a>
+                                                            <a href="https://music.youtube.com/" target="_blank" rel="noopener noreferrer" className="px-3 py-2 rounded-xl text-[10px] font-black border border-white/10 bg-[#FF0000] text-white hover:bg-[#e60000]">
+                                                                YouTube Music
+                                                            </a>
+                                                            <a href="https://open.spotify.com/" target="_blank" rel="noopener noreferrer" className="px-3 py-2 rounded-xl text-[10px] font-black border border-white/10 bg-[#1DB954] text-white hover:bg-[#1ed760]">
+                                                                Spotify
+                                                            </a>
+                                                        </div>
+                                                        <p className="text-[9px] text-slate-400 leading-relaxed">
+                                                            Abre la música en una pestaña y luego usa <strong className="text-white">Solo audio</strong> y selecciona esa pestaña con “compartir audio”.
+                                                        </p>
+                                                        <div className="flex flex-wrap gap-2">
+                                                            <button type="button" onClick={() => { void screenShareFns.current?.shareBrowserTabAudioOnly?.(); }} className={`px-3 py-2 rounded-xl text-[10px] font-black border transition-all ${screenShareMode === 'browser_audio' ? 'bg-emerald-600 text-white border-emerald-300/30' : 'bg-white/10 text-white border-white/10 hover:bg-white/15'}`}>
+                                                                Solo audio
+                                                            </button>
+                                                            <button type="button" onClick={() => { void screenShareFns.current?.shareBrowserTab?.(); }} className={`px-3 py-2 rounded-xl text-[10px] font-black border transition-all ${(screenShareMode === 'browser' || screenShareMode === 'window') ? 'bg-sky-600 text-white border-sky-300/30' : 'bg-white/10 text-white border-white/10 hover:bg-white/15'}`}>
+                                                                Pestaña + imagen
+                                                            </button>
+                                                            <button type="button" onClick={() => { void screenShareFns.current?.shareDesktop?.(); }} className={`px-3 py-2 rounded-xl text-[10px] font-black border transition-all ${screenShareMode === 'desktop' ? 'bg-blue-600 text-white border-blue-300/30' : 'bg-white/10 text-white border-white/10 hover:bg-white/15'}`}>
+                                                                Escritorio
+                                                            </button>
+                                                            {screenShareMode && (
+                                                                <button type="button" onClick={() => { void screenShareFns.current?.stopSharing?.(); }} className="px-3 py-2 rounded-xl text-[10px] font-black border border-red-500/40 bg-red-600/90 text-white hover:bg-red-500">
+                                                                    Detener
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                    <div className="rounded-2xl border border-sky-500/25 bg-white/5 p-4 space-y-2">
+                                                        <p className="text-[10px] font-black uppercase tracking-widest text-sky-200/90">
+                                                            Cámaras QR (flotantes)
+                                                        </p>
+                                                        <QRCameraManager sessionId={sessionId} compact />
+                                                    </div>
+                                                </div>
+                                            )}
+                                            {activeToolTab === 'tienda' && isOwnStream && (
+                                                <div className="flex max-h-[75vh] min-h-0 flex-col overflow-hidden rounded-2xl border border-white/10 bg-white text-gray-900">
+                                                    <div className="flex-shrink-0 border-b border-gray-100 p-4">
+                                                        <h3 className="text-sm font-black uppercase text-gray-900">Productos GoPocket</h3>
+                                                        <p className="text-[10px] text-gray-500">Administra tus artículos desde gopocket.com.mx</p>
+                                                    </div>
+                                                    <div className="flex-1 overflow-y-auto p-4 live-scroll">
+                                                        {products.length === 0 ? (
+                                                            <div className="flex flex-col items-center justify-center py-10 text-center">
+                                                                <ShoppingBag className="mx-auto mb-3 h-10 w-10 text-gray-300" />
+                                                                <p className="text-sm font-bold text-gray-800">No tienes productos activos</p>
+                                                                <a href="https://gopocket.com.mx/mi-negocio/vender" target="_blank" className="mt-4 rounded-xl bg-red-500 px-6 py-2 text-xs font-bold text-white shadow-lg">
+                                                                    Publicar producto
+                                                                </a>
+                                                            </div>
+                                                        ) : (
+                                                            <div className="grid grid-cols-2 gap-3">
+                                                                {products.map((p) => (
+                                                                    <div key={p.id} className="flex flex-col overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-sm">
+                                                                        <div className="relative aspect-square">
+                                                                            <img src={p.images?.[0]} alt="" className="h-full w-full object-cover" />
+                                                                        </div>
+                                                                        <div className="flex flex-1 flex-col p-2">
+                                                                            <p className="line-clamp-2 text-[10px] font-bold leading-tight text-gray-800">{p.title}</p>
+                                                                            <p className="mt-auto text-xs font-black text-red-500">${p.price}</p>
+                                                                        </div>
+                                                                    </div>
+                                                                ))}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            )}
+                                            {activeToolTab === 'masterclass_tools' && isOwnStream && isMasterclass && (
+                                                <div className="max-h-[min(78dvh,720px)] min-h-0 flex-1 overflow-y-auto overflow-x-hidden live-scroll -mx-1 px-0.5 pb-4">
+                                                    <MasterclassToolbar
+                                                        sessionId={sessionId}
+                                                        isHost={isOwnStream}
+                                                        hostUserId={session?.host_id ?? null}
+                                                        onSlideChange={(_slideIndex, showSlides) => setSlideModeOn(showSlides)}
+                                                        onSlideImageChange={setCurrentSlideImageUrl}
+                                                        onYouTubeVideoChange={setYoutubeVideoId}
+                                                        onVideoFilterChange={setVideoFilter}
+                                                        onProcessedAudioStream={setProcessedAudioStream}
+                                                        localAudioStream={localAudioStream}
+                                                        activeCameraId={activeCameraId}
+                                                        onActiveCameraChange={setActiveCameraId}
+                                                        onTogglePDFReader={handleTogglePDFReader}
+                                                        isPDFReaderOn={showPDFReader}
+                                                        onWidgetSync={(data) => {
+                                                            setSyncedCourseWidget(data);
+                                                            if (data.visible) setIsBannerDismissed(false);
+                                                        }}
+                                                        voiceRequests={voiceRequests}
+                                                        onApproveVoice={handleApproveVoice}
+                                                        onPromote={handlePromoteParticipant}
+                                                        onWallpaperChange={setWallpaperUrl}
+                                                        youtubeVideoId={youtubeVideoId}
+                                                        mixerVoiceVolume={mixerVoiceVolume}
+                                                        mixerVoiceMuted={mixerVoiceMuted}
+                                                        onMixerVoiceVolume={setMixerVoiceVolume}
+                                                        onMixerVoiceMuteToggle={() => setMixerVoiceMuted((m) => !m)}
+                                                        mixerYoutubeVolume={mixerYoutubeVolume}
+                                                        mixerYoutubeMuted={mixerYoutubeMuted}
+                                                        onMixerYoutubeVolume={setMixerYoutubeVolume}
+                                                        onMixerYoutubeMuteToggle={() => setMixerYoutubeMuted((m) => !m)}
+                                                        mode={session?.event_type === 'curso' ? 'subastas' : 'masterclass'}
+                                                    />
+                                                </div>
+                                            )}
+                                            {activeToolTab === 'marketing' && isOwnStream && (
+                                                <div className="max-h-[75vh] min-h-0 overflow-y-auto live-scroll space-y-6 rounded-2xl border border-white/10 bg-slate-900 p-5 text-white">
+                                                    <div className="space-y-2">
+                                                        <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-red-500/20 bg-red-500/10">
+                                                            <Megaphone className="h-6 w-6 text-red-500" />
+                                                        </div>
+                                                        <h3 className="text-lg font-black uppercase tracking-tight">Marketing Pro</h3>
+                                                        <p className="text-xs text-slate-400">Aumenta el alcance de tu marca en GoPocket Live</p>
+                                                    </div>
+                                                    <div className="space-y-4">
+                                                        <div className="space-y-4 rounded-2xl border border-white/10 bg-white/5 p-4">
+                                                            <div className="flex items-center gap-3">
+                                                                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-500/10">
+                                                                    <TrendingUp className="h-5 w-5 text-indigo-400" />
+                                                                </div>
+                                                                <div>
+                                                                    <p className="text-sm font-bold">Publicitar transmisión</p>
+                                                                    <p className="text-[10px] text-slate-500">Aparece en los primeros lugares</p>
+                                                                </div>
+                                                            </div>
+                                                            <a href="https://gopocket.com.mx/mi-negocio/anuncios" target="_blank" className="block w-full rounded-xl bg-indigo-600 py-3 text-center text-xs font-black uppercase tracking-wider hover:bg-indigo-500">
+                                                                Contratar publicidad
+                                                            </a>
+                                                        </div>
+                                                        <div className="space-y-4 rounded-2xl border border-white/10 bg-white/5 p-4">
+                                                            <div className="flex items-center gap-3">
+                                                                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/10">
+                                                                    <BarChart3 className="h-5 w-5 text-emerald-400" />
+                                                                </div>
+                                                                <div>
+                                                                    <p className="text-sm font-bold">Analítica de ventas</p>
+                                                                    <p className="text-[10px] text-slate-500">Rendimiento de tus productos</p>
+                                                                </div>
+                                                            </div>
+                                                            <a href="https://gopocket.com.mx/mi-negocio/analytics" target="_blank" className="block w-full rounded-xl bg-emerald-600 py-3 text-center text-xs font-black uppercase tracking-wider hover:bg-emerald-500">
+                                                                Ver estadísticas
+                                                            </a>
+                                                        </div>
+                                                    </div>
+                                                    <div className="flex gap-3 rounded-2xl border border-amber-500/20 bg-amber-500/10 p-4">
+                                                        <AlertCircle className="h-5 w-5 shrink-0 text-amber-500" />
+                                                        <p className="text-[10px] leading-relaxed text-amber-200/70">
+                                                            Se utilizará el saldo de <strong>PocketCash</strong> de tu cuenta personal para cualquier contratación.
+                                                        </p>
+                                                    </div>
                                                 </div>
                                             )}
                                             {activeToolTab === 'stats' && isStreamer && isOwnStream && (
@@ -7504,7 +8024,9 @@ function LiveViewerPage() {
                                                           history: remoteHostState.loteriaHistory ?? [],
                                                           maxPlayers: remoteHostState.loteriaMaxPlayers ?? 10,
                                                           players: remoteHostState.loteriaPlayers ?? [],
-                                                          hostIdentity: session.host_id ?? undefined,
+                                                          hostIdentity: session.host_id
+                                                              ? liveKitHostIdentityForRoom(session.host_id, sessionId)
+                                                              : undefined,
                                                           registrationOpen: remoteHostState.loteriaRegistrationOpen ?? false,
                                                           cartonSeeds: remoteHostState.loteriaCartonSeeds ?? {},
                                                           playerMarks: remoteHostState.loteriaPlayerMarks ?? {},
@@ -7522,7 +8044,9 @@ function LiveViewerPage() {
                                                           history: remoteHostState.bingoHistory ?? [],
                                                           maxPlayers: remoteHostState.bingoMaxPlayers ?? 10,
                                                           players: remoteHostState.bingoPlayers ?? [],
-                                                          hostIdentity: session.host_id ?? undefined,
+                                                          hostIdentity: session.host_id
+                                                              ? liveKitHostIdentityForRoom(session.host_id, sessionId)
+                                                              : undefined,
                                                           registrationOpen: remoteHostState.bingoRegistrationOpen ?? false,
                                                           cartonSeeds: remoteHostState.bingoCartonSeeds ?? {},
                                                           playerMarks: remoteHostState.bingoPlayerMarks ?? {},
@@ -7581,7 +8105,12 @@ function LiveViewerPage() {
                                     onToggleChat={() => { setActiveToolTab('chat'); setShowMeetingTools(!(showMeetingTools && activeToolTab === 'chat')); }}
                                     onToggleParticipants={() => { setActiveToolTab('participants'); setShowMeetingTools(!(showMeetingTools && activeToolTab === 'participants')); }}
                                     onToggleTools={() => { setActiveToolTab(isConcert ? 'setlist' : 'qa'); setShowMeetingTools(!(showMeetingTools && (activeToolTab === 'qa' || activeToolTab === 'polls' || activeToolTab === 'setlist'))); }}
-                                    onHangUp={() => (isOwnStream ? redirectToLivePreviewAfterEnd(session) : (window.location.href = '/live'))}
+                                    onHangUp={() => {
+                                        if (isOwnStream) redirectToLivePreviewAfterEnd(session);
+                                        else if (currentUserId)
+                                            window.location.href = `/perfil/${encodeURIComponent(currentUserId)}`;
+                                        else window.location.href = '/live';
+                                    }}
                                     isHost={isOwnStream}
                                     isConcert={isConcert}
                                     isMasterclass={isMasterclass}
@@ -7624,6 +8153,7 @@ function LiveViewerPage() {
                                     )}
                                     <div className="flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs text-white"><Users className="w-3.5 h-3.5" /> {session?.viewer_count || 0}</div>
                                     <ShareLiveButton sessionId={sessionId} title={session?.title || ''} hostName={hostName} />
+                                    {!isOwnStream && !isEmbedded && <ViewerLeaveLiveButton tone="dark" profileUserId={currentUserId} />}
                                     {/* Logged-in user indicator */}
                                     {currentUserName && (
                                         <div className="flex items-center gap-1.5 rounded-lg border border-white/5 bg-white/10 px-2.5 py-1.5 text-xs text-white">
@@ -7647,7 +8177,14 @@ function LiveViewerPage() {
                                                 {pendingEndConfirm ? <><PhoneOff className="w-3.5 h-3.5" /> ¿Confirmar?</> : <><PhoneOff className="w-3.5 h-3.5" /> Terminar Live</>}
                                             </button>
                                             <div className="mx-1 h-6 w-px bg-white/10" />
-                                            <LocalRecorder sessionTitle={session?.title || 'Live'} hostName={hostName} panelRef={videoPanelRef} headerTone="dark" />
+                                            <LocalRecorder
+                                                sessionTitle={session?.title || 'Live'}
+                                                hostName={hostName}
+                                                panelRef={videoPanelRef}
+                                                headerTone="dark"
+                                                localRecordingAudioStream={processedAudioStream ?? localAudioStream}
+                                                localRecordingAudioStreamRef={localRecordingProgramAudioRef}
+                                            />
                                         </div>
                                     )}
                                 </div>
@@ -8320,15 +8857,8 @@ function LiveViewerPage() {
                                                 }}
                                                 compact
                                             />
-                                            <AudioEqualizer
-                                                stream={localAudioStream ?? null}
-                                                onProcessedStream={setProcessedAudioStream}
-                                                compact
-                                                voiceVolume={mixerVoiceVolume}
-                                                voiceMuted={mixerVoiceMuted}
-                                                onVoiceVolumeChange={setMixerVoiceVolume}
-                                                hideVoiceOutputSlider
-                                            />
+                                            {/* AudioEqualizer: instancia única vía createPortal junto a LiveKit (no se desmonta al cambiar de pestaña). */}
+                                            <div ref={(el) => setRifaEstudioEqSlotEl(el)} className="min-h-0" />
                                             <button
                                                 type="button"
                                                 onClick={() => setIsMonitoring((m) => !m)}
@@ -8486,7 +9016,7 @@ function LiveViewerPage() {
                                             players={loteriaPlayers}
                                             registrationOpen={loteriaRegistrationOpen}
                                             gameMode={loteriaGameMode}
-                                            onGameModeChange={setLoteriaGameMode}
+                                            onGameModeChange={handleLoteriaGameModeChange}
                                             onRegistrationOpenChange={setLoteriaRegistrationOpen}
                                             onUpdateMaxPlayers={setLoteriaMaxPlayers}
                                             onUpdatePlayers={setLoteriaPlayers}
@@ -8521,7 +9051,7 @@ function LiveViewerPage() {
                                             players={bingoPlayers}
                                             registrationOpen={bingoRegistrationOpen}
                                             gameMode={bingoGameMode}
-                                            onGameModeChange={setBingoGameMode}
+                                            onGameModeChange={handleBingoGameModeChange}
                                             onRegistrationOpenChange={setBingoRegistrationOpen}
                                             onUpdateMaxPlayers={setBingoMaxPlayers}
                                             onUpdatePlayers={setBingoPlayers}
@@ -8681,7 +9211,9 @@ function LiveViewerPage() {
                                                           history: remoteHostState.loteriaHistory ?? [],
                                                           maxPlayers: remoteHostState.loteriaMaxPlayers ?? 10,
                                                           players: remoteHostState.loteriaPlayers ?? [],
-                                                          hostIdentity: session.host_id ?? undefined,
+                                                          hostIdentity: session.host_id
+                                                              ? liveKitHostIdentityForRoom(session.host_id, sessionId)
+                                                              : undefined,
                                                           registrationOpen: remoteHostState.loteriaRegistrationOpen ?? false,
                                                           cartonSeeds: remoteHostState.loteriaCartonSeeds ?? {},
                                                           playerMarks: remoteHostState.loteriaPlayerMarks ?? {},
@@ -8699,7 +9231,9 @@ function LiveViewerPage() {
                                                           history: remoteHostState.bingoHistory ?? [],
                                                           maxPlayers: remoteHostState.bingoMaxPlayers ?? 10,
                                                           players: remoteHostState.bingoPlayers ?? [],
-                                                          hostIdentity: session.host_id ?? undefined,
+                                                          hostIdentity: session.host_id
+                                                              ? liveKitHostIdentityForRoom(session.host_id, sessionId)
+                                                              : undefined,
                                                           registrationOpen: remoteHostState.bingoRegistrationOpen ?? false,
                                                           cartonSeeds: remoteHostState.bingoCartonSeeds ?? {},
                                                           playerMarks: remoteHostState.bingoPlayerMarks ?? {},
@@ -8814,6 +9348,31 @@ function LiveViewerPage() {
     if (showAuthRequired) return authRequiredJsx;
     if (showSessionError) return sessionErrorJsx;
 
+    // Host + OBS (p. ej. Safari/Android): el token LiveKit puede tardar; el vídeo HLS ya está en el servidor.
+    // Evita pantalla infinita "Cargando transmisión" sin imagen.
+    if (isOwnStream && shouldUseObsHls && isLive && session && !livekitToken && hlsUrl) {
+        return (
+            <LiveSkinWrapper sessionId={sessionId} initialSkinId={session?.event_type === 'streamer' ? session?.active_skin_id : null}>
+                <div className="fixed inset-0 z-[100] flex min-h-[100dvh] flex-col bg-black">
+                    <div className="relative min-h-0 min-w-0 flex-1">
+                        <HLSPlayer
+                            src={hlsUrl}
+                            className="h-full w-full min-h-0"
+                            autoPlay
+                            muted
+                            videoObjectFit="contain"
+                        />
+                    </div>
+                    <div className="flex-shrink-0 border-t border-white/10 bg-black/90 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-center">
+                        <p className="text-[11px] font-semibold text-white/85">
+                            Conectando sala y chat…
+                        </p>
+                    </div>
+                </div>
+            </LiveSkinWrapper>
+        );
+    }
+
     if (session?.event_type === 'servicio') {
         const isOwnStream = currentUserId === session.host_id;
         // Aguardar token real antes de montar LiveKitRoom (evita "No room provided")
@@ -8898,14 +9457,13 @@ function LiveViewerPage() {
     // Android fix: en viewers de OBS/HLS no debemos bloquear toda la UI esperando token,
     // porque el stream de video puede reproducirse por HLS aunque LiveKit tarde/falle.
     // Rifa (lotería/bingo): siempre hace falta LiveKit para publishData (solicitud de mesa) aunque el vídeo vaya por HLS.
-    // MOBILE FIX: movil siempre espera token - evita crash 'No room provided' sin LiveKitRoom
+    // Espectador sin token: vídeo HLS (OBS/egress) puede ir sin LiveKit; rifa sigue excluida (lotería/bingo vía publishData).
     const canRenderWithoutToken =
         !isOwnStream &&
         !!session &&
         session.event_type !== 'rifa' &&
-        !isMobile &&
         (
-            session.broadcast_mode === 'obs' ||
+            shouldUseObsHls ||
             !!hlsUrl ||
             !!egressHlsUrl ||
             !isMeetingType
@@ -9065,6 +9623,28 @@ function LiveViewerPage() {
                             setScreenShareMode(controls.activeMode);
                         }} />
                         {isOwnStream && <LocalAudioExtractor onStream={setLocalAudioStream} />}
+                        {isOwnStream && session?.event_type === 'rifa' && localAudioStream && (
+                            <>
+                                <div
+                                    ref={(el) => setRifaEqHiddenHostEl(el)}
+                                    className="fixed left-0 top-0 h-px w-px overflow-hidden opacity-0 pointer-events-none"
+                                    aria-hidden
+                                />
+                                {rifaEqPortalTarget &&
+                                    createPortal(
+                                        <AudioEqualizer
+                                            stream={localAudioStream}
+                                            onProcessedStream={setProcessedAudioStream}
+                                            compact
+                                            voiceVolume={mixerVoiceVolume}
+                                            voiceMuted={mixerVoiceMuted}
+                                            onVoiceVolumeChange={setMixerVoiceVolume}
+                                            hideVoiceOutputSlider
+                                        />,
+                                        rifaEqPortalTarget,
+                                    )}
+                            </>
+                        )}
                         {isOwnStream && <AudioTrackReplacer processedStream={processedAudioStream} />}
                         {isOwnStream && <MonitoringOutput stream={processedAudioStream ?? localAudioStream} isMonitoring={isMonitoring} />}
                         {isOwnStream && (

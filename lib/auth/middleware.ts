@@ -102,6 +102,44 @@ export async function requireAuth(req: NextRequest): Promise<AuthResult> {
 }
 
 /**
+ * Misma lógica que requireAuth (JWT + impersonación), pero sin lanzar si no hay token o es inválido.
+ */
+export async function tryRequireAuth(req: NextRequest): Promise<AuthResult | null> {
+  const token = getBearerToken(req);
+  if (!token) return null;
+
+  const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL || '').trim();
+  const supabaseAnon = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim();
+
+  if (!supabaseUrl || !supabaseAnon) {
+    return null;
+  }
+
+  const supabase = createClient(supabaseUrl, supabaseAnon, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  });
+
+  const { data: userData, error: userErr } = await supabase.auth.getUser(token);
+
+  if (userErr || !userData.user) {
+    return null;
+  }
+
+  const userId = userData.user.id;
+  const cookie = req.cookies.get('gp_impersonation')?.value;
+  const decoded = verifyImpersonationCookie(cookie, userId);
+  const effectiveUserId = decoded?.targetUserId || userId;
+
+  return {
+    userId,
+    effectiveUserId,
+    impersonating: Boolean(decoded),
+    impersonatedUserId: decoded?.targetUserId || null,
+    admin: supabaseAdmin(),
+  };
+}
+
+/**
  * Requerir autenticación de administrador
  */
 export async function requireAdmin(req: NextRequest): Promise<AuthResult> {

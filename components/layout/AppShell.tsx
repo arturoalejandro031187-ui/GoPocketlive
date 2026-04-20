@@ -51,6 +51,8 @@ import {
     Home,
     Mail,
     Bell,
+    HardDrive,
+    Image,
 } from 'lucide-react';
 import { CameraOBSPanel } from '@/components/CameraOBSPanel';
 import { DashboardCommunitiesRail } from '@/components/communities/DashboardCommunitiesRail';
@@ -107,6 +109,34 @@ const SIDEBAR_GROUPS: SidebarNavGroup[] = [
         items: [
             { id: 'tienda-emojis', label: 'Tienda de Emojis', href: '/dashboard/tienda-emojis', icon: Smile, color: '#ff6b35' },
             { id: 'tienda-lives', label: 'Tienda de Lives', href: '/dashboard/tienda-lives', icon: Store, color: '#ff9800' },
+            {
+                id: 'almacen-videos',
+                label: 'Almacén de vídeos (R2)',
+                href: '/dashboard/almacen-videos',
+                icon: HardDrive,
+                color: '#7c4dff',
+            },
+            {
+                id: 'canal-videos',
+                label: 'Canal de videos',
+                href: '/dashboard/canal-videos',
+                icon: Tv,
+                color: '#7c4dff',
+            },
+            {
+                id: 'mis-canales',
+                label: 'Mis canales (×6)',
+                href: '/dashboard/mis-canales',
+                icon: Tv,
+                color: '#5c6bc0',
+            },
+            {
+                id: 'fotos',
+                label: 'Fotos',
+                href: '/dashboard/fotos',
+                icon: Image,
+                color: '#00bcd4',
+            },
         ],
     },
     {
@@ -408,7 +438,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             </header>
 
             <div className="flex flex-1 min-h-0">
-                <aside className="hidden md:flex flex-col w-[15.5rem] min-w-[15.5rem] max-w-[15.5rem] bg-white border-r border-gray-200 shrink-0 h-[100dvh] sticky top-0 overflow-y-auto scrollbar-hide">
+                <aside className="hidden md:flex flex-col w-[15.5rem] min-w-[15.5rem] max-w-[15.5rem] bg-white border-r border-gray-200 shrink-0 h-[100dvh] max-h-[100dvh] sticky top-0 overflow-hidden z-30">
                     <SidebarContent
                         userId={user?.id || profile?.id}
                         displayName={displayName}
@@ -448,7 +478,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                     onClick={() => setSidebarOpen(false)}
                 />
                 <aside
-                    className={`absolute left-0 top-0 z-10 flex h-auto max-h-[100dvh] min-h-0 w-[min(100%,17rem)] max-w-[90vw] flex-col overflow-y-auto overscroll-y-contain border-r border-gray-200 bg-white shadow-2xl scrollbar-hide touch-pan-y transition-transform duration-300 ease-out pb-[env(safe-area-inset-bottom,0px)] ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}
+                    className={`absolute left-0 top-0 z-10 flex h-[100dvh] max-h-[100dvh] min-h-0 w-[min(100%,17rem)] max-w-[90vw] flex-col overflow-hidden overscroll-y-contain border-r border-gray-200 bg-white shadow-2xl touch-pan-y transition-transform duration-300 ease-out pb-[env(safe-area-inset-bottom,0px)] ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}
                 >
                     <div className="sticky top-0 z-10 flex shrink-0 items-center justify-between border-b border-gray-100 bg-white p-4">
                         <GoPocketLiveLogo size="sm" />
@@ -680,7 +710,7 @@ function SidebarContent({
     );
 
     return (
-        <div className="flex flex-col">
+        <div className="flex flex-col h-full min-h-0 flex-1">
             {heroFileInput}
             <div className="hidden md:block p-3 border-b border-gray-100 shrink-0">
                 <div className="mb-4 flex items-start justify-between gap-2">
@@ -827,26 +857,29 @@ function SidebarContent({
                 </div>
             </div>
 
-            <DashboardNavAccordion userId={userId} isActive={isActive} onNavigate={onNavigate} />
+            {/* Una sola columna con scroll: evita huecos en blanco entre bloques y tapa menús */}
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-contain scrollbar-hide">
+                <DashboardNavAccordion userId={userId} isActive={isActive} onNavigate={onNavigate} />
 
-            <div className="shrink-0">
-                <DashboardCommunitiesRail />
-            </div>
-
-            <div className="shrink-0">
-                <MessagesSidebarRail />
-            </div>
-
-            {isAdmin && (
-                <div className="shrink-0 px-2 pt-2 pb-1.5 border-t border-gray-100 bg-white overflow-visible">
-                    <div className="px-1 pb-1.5">
-                        <span className="text-[9px] font-extrabold uppercase tracking-widest text-gray-400">Admin</span>
-                    </div>
-                    <AdminCollapsibleMenu defaultOpen={adminMenuDefaultOpen} onNavigate={onNavigate} />
+                <div className="shrink-0">
+                    <DashboardCommunitiesRail />
                 </div>
-            )}
 
-            <div className="p-2 border-t border-gray-100 shrink-0 bg-white">
+                <div className="shrink-0">
+                    <MessagesSidebarRail />
+                </div>
+
+                {isAdmin && (
+                    <div className="shrink-0 px-2 pt-2 pb-1.5 border-t border-gray-100 bg-white overflow-visible">
+                        <div className="px-1 pb-1.5">
+                            <span className="text-[9px] font-extrabold uppercase tracking-widest text-gray-400">Admin</span>
+                        </div>
+                        <AdminCollapsibleMenu defaultOpen={adminMenuDefaultOpen} onNavigate={onNavigate} />
+                    </div>
+                )}
+            </div>
+
+            <div className="border-t border-gray-100 shrink-0 bg-white p-2">
                 <button
                     type="button"
                     onClick={onLogout}

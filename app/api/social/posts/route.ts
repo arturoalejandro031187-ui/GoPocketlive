@@ -20,6 +20,7 @@ import {
     userFollowsUserId,
 } from '@/lib/business/businessSubscription';
 import { persistSocialPostLinkPreview } from '@/lib/link-preview/persistSocialPostLinkPreview';
+import { attachUserVideoStatsToPosts } from '@/lib/social/userVideoStatsForPosts';
 
 export const dynamic = 'force-dynamic';
 
@@ -241,7 +242,13 @@ async function enrichSocialPostRowsFromQuery(
     });
 
     const mergedCounts = await mergeLiveChatCountsForPosts(db, postsRaw);
-    const posts = await enrichPostsWithLiveSessionReplay(db, mergedCounts);
+    const postsReplay = await enrichPostsWithLiveSessionReplay(db, mergedCounts);
+    let posts = postsReplay;
+    try {
+        posts = await attachUserVideoStatsToPosts(db, postsReplay);
+    } catch (e) {
+        console.warn('[enrichSocialPostRowsFromQuery] attachUserVideoStatsToPosts', e);
+    }
     const hasMore = hasMoreOverride != null ? hasMoreOverride : posts.length === pageLimit;
     return { posts, hasMore };
 }
@@ -260,6 +267,9 @@ export async function GET(req: NextRequest) {
     const excludeProfileWallOnly = !profileUserId && !globalHomeFeed;
     /** Mezclar posts de comunidades públicas en muro global y en explore/feed */
     const mixPublicCommunityPosts = !profileUserId;
+    /** Solo publicaciones con al menos una imagen/archivo en `images` (galería / pestaña Fotos). */
+    const hasImagesOnly =
+        searchParams.get('has_images') === '1' || searchParams.get('has_images') === 'true';
 
     const db = supabaseAdminLive();
 
@@ -316,7 +326,7 @@ export async function GET(req: NextRequest) {
             includePostAudience: boolean,
             includeLinkPreview: boolean
         ) => {
-            return await db
+            let q = db
                 .from('social_posts')
                 .select(
                     selectPostFields(
@@ -328,9 +338,9 @@ export async function GET(req: NextRequest) {
                     )
                 )
                 .eq('community_id', communityFeedId)
-                .eq('status', 'approved')
-                .order('created_at', { ascending: false })
-                .range(from, from + limit - 1);
+                .eq('status', 'approved');
+            if (hasImagesOnly) q = q.not('images', 'eq', '{}');
+            return await q.order('created_at', { ascending: false }).range(from, from + limit - 1);
         };
 
         let cw = true;
@@ -521,6 +531,7 @@ export async function GET(req: NextRequest) {
             if (includePostAudience && wallAudienceAllowed && wallAudienceAllowed.length > 0) {
                 q = q.in('post_audience', wallAudienceAllowed);
             }
+            if (hasImagesOnly) q = q.not('images', 'eq', '{}');
             return await q;
         };
 
@@ -621,6 +632,9 @@ export async function GET(req: NextRequest) {
                 wallUserId = resolved;
             }
             query = query.eq('user_id', wallUserId);
+            /** Posts de empresa NUNCA aparecen en el muro personal del dueño.
+             *  Su distribución es exclusivamente: muro de empresa + explore global. */
+            query = query.is('business_profile_id', null);
             if (useProfileExcludeCommunityPosts) {
                 query = query.is('community_id', null);
             }
@@ -672,6 +686,12 @@ export async function GET(req: NextRequest) {
                 const followingIds = (follows || []).map((f: any) => f.following_id);
                 followingIds.push(currentUserId);
                 query = query.in('user_id', followingIds);
+                /**
+                 * Posts de empresa NUNCA aparecen en el feed personal del usuario.
+                 * Su distribución es: muro de empresa (?businessProfileId=…),
+                 * muro global/explore y seguidores del negocio (vía explore filtrado).
+                 */
+                query = query.is('business_profile_id', null);
             }
             /**
              * Muro global (mode=global|home): «Privado» en producto = post_audience `followers`.
@@ -683,6 +703,10 @@ export async function GET(req: NextRequest) {
                     'community_id.not.is.null,post_audience.is.null,post_audience.eq.public,post_audience.eq.subscribers'
                 );
             }
+        }
+
+        if (hasImagesOnly) {
+            query = query.not('images', 'eq', '{}');
         }
 
         return await query;
@@ -850,7 +874,12 @@ export async function POST(req: NextRequest) {
             ? businessProfileIdRaw.trim().toLowerCase()
             : null;
 
-    if (!text && images.length === 0) {
+    const incomingShareIdForValidationRaw = body.shared_post_id;
+    const hasIncomingShare =
+        typeof incomingShareIdForValidationRaw === 'string' &&
+        /^[0-9a-f-]{36}$/i.test(String(incomingShareIdForValidationRaw).trim());
+
+    if (!text && images.length === 0 && !hasIncomingShare) {
         return NextResponse.json({ error: 'Post must have text or images' }, { status: 400 });
     }
     if (text.length > 2000) {
