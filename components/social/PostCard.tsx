@@ -1774,6 +1774,7 @@ export default function PostCard({
 
                     {/* Images (Sólo si NO es un Share anidado) */}
                     {!localPost.is_share && validImages.length > 0 && (
+                        <div
                             className={`relative mt-1 overflow-hidden transition-all cursor-pointer ${
                                 isStickerPackImageUrl(validImages[imgIdx]) 
                                     ? 'bg-transparent px-4 flex justify-start' 
