@@ -1709,7 +1709,7 @@ export default function PostCard({
                                                alt="contenido compartido"
                                                 className={
                                                    isStickerPackImageUrl(sharedValidImages[sharedImgIdx])
-                                                       ? 'w-full h-[200px] object-contain py-2'
+                                                       ? 'w-full h-[160px] object-contain py-2'
                                                        : 'w-full max-h-[350px] object-cover'
                                                }
                                                metrics={videoMetricsForUrl(localPost, sharedValidImages[sharedImgIdx])}
@@ -1774,10 +1774,9 @@ export default function PostCard({
 
                     {/* Images (Sólo si NO es un Share anidado) */}
                     {!localPost.is_share && validImages.length > 0 && (
-                        <div
                             className={`relative mt-1 overflow-hidden transition-all cursor-pointer ${
                                 isStickerPackImageUrl(validImages[imgIdx]) 
-                                    ? 'bg-transparent px-4 flex justify-center' 
+                                    ? 'bg-transparent px-4 flex justify-start' 
                                     : 'bg-black'
                             }`}
                             title={
@@ -1812,7 +1811,7 @@ export default function PostCard({
                                 alt="publicación"
                                 className={
                                     isStickerPackImageUrl(validImages[imgIdx])
-                                        ? 'h-[250px] w-auto object-contain py-4'
+                                        ? 'h-[200px] w-auto object-contain py-2'
                                         : 'w-full max-h-[480px] object-cover'
                                 }
                                 metrics={videoMetricsForUrl(localPost, validImages[imgIdx])}

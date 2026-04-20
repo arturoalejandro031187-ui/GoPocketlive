@@ -73,23 +73,8 @@ export async function PATCH(req: NextRequest) {
         await deleteUserCoverInR2IfOwned(authData.user.id, oldCoverUrl);
     }
 
-    // Misma imagen que feed/perfil social en el canal principal (vista pública `/canal/...` por defecto).
-    try {
-        const live = supabaseAdminLive();
-        const chUp: Record<string, unknown> = {};
-        if (coverUrl) chUp.cover_url = coverUrl;
-        if (focalX !== undefined) chUp.cover_focal_x = focalX;
-        if (focalY !== undefined) chUp.cover_focal_y = focalY;
-        if (Object.keys(chUp).length > 0) {
-            await live
-                .from('creator_channels')
-                .update(chUp as any)
-                .eq('owner_id', authData.user.id)
-                .eq('is_default', true);
-        }
-    } catch {
-        /* noop: tabla antigua sin multi-canal */
-    }
+    // No sincronizar con `creator_channels`: la portada del feed/perfil (`profiles.cover_url`) es independiente
+    // de la portada de cada canal (se actualiza vía `/api/social/canal-cover` o PATCH `/api/creator-channels/[id]`).
 
     return NextResponse.json({
         ok: true,
