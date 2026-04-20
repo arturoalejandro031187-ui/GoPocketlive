@@ -16,6 +16,7 @@ import type { LinkPreviewRecord } from '@/lib/link-preview/types';
 import { extractFirstUnfurlUrl } from '@/lib/link-preview/extractFirstUnfurlUrl';
 import { LinkPreviewCard } from '@/components/social/LinkPreviewCard';
 import { PremiumEmojiPicker } from '@/components/social/PremiumEmojiPicker';
+import { FormattedText } from './FormattedText';
 
 /** Archivo subido o sticker premium (URL pública); no mezclar `file` en stickers. */
 type ComposerPostImage = { kind: 'file'; file: File; preview: string } | { kind: 'sticker'; preview: string };
@@ -602,6 +603,21 @@ export default function CreatePostBox({
                                 <span className={body.length > 1800 ? 'text-orange-500 font-semibold shrink-0' : 'shrink-0'}>
                                     {body.length}/2000
                                 </span>
+                            </div>
+                        )}
+
+                        {isExpanded && body.trim() && (body.includes('[s:') || body.includes('@')) && (
+                            <div className="mt-3 p-3 bg-white/60 border border-gray-200/50 rounded-2xl shadow-[inset_0_1px_3px_rgba(0,0,0,0.02)] animate-in fade-in slide-in-from-top-1 duration-300">
+                                <div className="flex items-center gap-1.5 mb-2 opacity-30">
+                                    <div className="h-[1px] flex-1 bg-gray-300" />
+                                    <span className="text-[9px] font-black uppercase tracking-[0.2em] text-gray-500">Vista Previa</span>
+                                    <div className="h-[1px] flex-1 bg-gray-300" />
+                                </div>
+                                <FormattedText 
+                                    text={body} 
+                                    className="text-[15px] leading-relaxed text-gray-800" 
+                                    emojiSize="2.2em" 
+                                />
                             </div>
                         )}
                         

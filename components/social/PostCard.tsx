@@ -76,10 +76,7 @@ import { normalizePublicVideoUrl } from '@/lib/storage/normalizeVideoPublicUrl';
 import ReportPostModal from '@/components/social/ReportPostModal';
 import { LinkPreviewCard } from '@/components/social/LinkPreviewCard';
 import type { LinkPreviewRecord } from '@/lib/link-preview/types';
-import { 
-    PREMIUM_EMOJI_REGEX, 
-    resolvePremiumEmoji 
-} from '@/lib/social/premiumEmojis';
+import { FormattedText } from '@/components/social/FormattedText';
 
 function PostWallMediaUrl({
     url,
@@ -1190,56 +1187,7 @@ export default function PostCard({
     };
 
     const renderText = (text: string) => {
-        if (!text) return null;
-        // Dividir por menciones, URLs y stickers premium [s:pack:name]
-        const parts = text.split(/(@[A-Za-z0-9_.]+|https?:\/\/[^\s]+|\[s:[a-z0-9-]+:[^\]]+\])/g);
-        return parts.map((part, i) => {
-            if (part.startsWith('[s:') && part.endsWith(']')) {
-                const match = part.match(PREMIUM_EMOJI_REGEX);
-                if (match) {
-                    const cleanMatch = part.replace(/[\[\]]/g, '').split(':');
-                    const packId = cleanMatch[1];
-                    const reactionName = cleanMatch[2];
-                    const emoji = resolvePremiumEmoji(packId, reactionName);
-                    if (emoji) {
-                        return (
-                            <img
-                                key={i}
-                                src={emoji.image}
-                                alt={emoji.name}
-                                className="inline-block h-[1.35em] w-auto align-text-bottom mx-0.5 object-contain"
-                                title={emoji.name}
-                            />
-                        );
-                    }
-                }
-            }
-
-            if (part.startsWith('@') && part.length > 1) {
-                const nickname = part
-                    .slice(1)
-                    .replace(/^@+/, '')
-                    .replace(/[.,!?;:]+$/g, '');
-                if (!nickname) return <span key={i}>{part}</span>;
-                return (
-                    <Link
-                        key={i}
-                        href={`/perfil/${encodeURIComponent(nickname)}`}
-                        className="text-blue-500 font-semibold hover:underline bg-blue-50 px-0.5 rounded transition-colors"
-                        title={`Ver perfil de @${nickname}`}
-                    >
-                        {part}
-                    </Link>
-                );
-            } else if (part.startsWith('http')) {
-                return (
-                    <a key={i} href={part} target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline break-all">
-                        {part}
-                    </a>
-                );
-            }
-            return <span key={i}>{part}</span>;
-        });
+        return <FormattedText text={text} className="whitespace-pre-wrap break-words" emojiSize="2.2em" />;
     };
 
     const renderEmbeds = (text: string) => {
@@ -2446,6 +2394,14 @@ export default function PostCard({
                                         >
                                             <X className="w-3 h-3" />
                                         </button>
+                                    </div>
+                                )}
+                                {newComment.trim() && (newComment.includes('[s:') || newComment.includes('@')) && (
+                                    <div className="mb-2 p-2 bg-gray-50 border border-gray-100 rounded-xl animate-in fade-in slide-in-from-bottom-1 duration-200">
+                                        <div className="flex items-center gap-1 opacity-30 mb-1">
+                                            <span className="text-[8px] font-black uppercase text-gray-500 tracking-wider">Vista Previa</span>
+                                        </div>
+                                        <FormattedText text={newComment} className="text-[12px] text-gray-700" emojiSize="1.8em" />
                                     </div>
                                 )}
                                 <div className="flex items-center gap-2">
