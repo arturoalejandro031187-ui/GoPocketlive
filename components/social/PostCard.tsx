@@ -76,6 +76,10 @@ import { normalizePublicVideoUrl } from '@/lib/storage/normalizeVideoPublicUrl';
 import ReportPostModal from '@/components/social/ReportPostModal';
 import { LinkPreviewCard } from '@/components/social/LinkPreviewCard';
 import type { LinkPreviewRecord } from '@/lib/link-preview/types';
+import { 
+    PREMIUM_EMOJI_REGEX, 
+    resolvePremiumEmoji 
+} from '@/lib/social/premiumEmojis';
 
 function PostWallMediaUrl({
     url,
@@ -927,8 +931,40 @@ export default function PostCard({
     const handleEmojiClick = (e: MouseEvent | null, emoji: string) => {
         e?.preventDefault();
         e?.stopPropagation();
-        setNewComment((prev) => prev + emoji);
-        setTimeout(() => commentInputRef.current?.focus(), 50);
+        const input = commentInputRef.current;
+        if (!input) {
+            setNewComment((prev) => prev + emoji);
+        } else {
+            const start = input.selectionStart || 0;
+            const end = input.selectionEnd || 0;
+            const newVal = newComment.substring(0, start) + emoji + newComment.substring(end);
+            setNewComment(newVal);
+            const newPos = start + emoji.length;
+            setTimeout(() => {
+                input.focus();
+                input.setSelectionRange(newPos, newPos);
+            }, 10);
+        }
+        setShowEmojis(false);
+    };
+
+    const handleCommentPremiumEmoji = (shortcode: string) => {
+        const input = commentInputRef.current;
+        const insertText = `${shortcode} `;
+        if (!input) {
+            setNewComment((prev) => prev + insertText);
+        } else {
+            const start = input.selectionStart || 0;
+            const end = input.selectionEnd || 0;
+            const newVal = newComment.substring(0, start) + insertText + newComment.substring(end);
+            setNewComment(newVal);
+            const newPos = start + insertText.length;
+            setTimeout(() => {
+                input.focus();
+                input.setSelectionRange(newPos, newPos);
+            }, 10);
+        }
+        setShowEmojis(false);
     };
 
     /** Cierra el panel de emojis al hacer clic fuera o Escape; permite elegir varios seguidos. */
@@ -1155,9 +1191,30 @@ export default function PostCard({
 
     const renderText = (text: string) => {
         if (!text) return null;
-        // Dividir por menciones y URLs
-        const parts = text.split(/(@[A-Za-z0-9_.]+|https?:\/\/[^\s]+)/g);
+        // Dividir por menciones, URLs y stickers premium [s:pack:name]
+        const parts = text.split(/(@[A-Za-z0-9_.]+|https?:\/\/[^\s]+|\[s:[a-z0-9-]+:[^\]]+\])/g);
         return parts.map((part, i) => {
+            if (part.startsWith('[s:') && part.endsWith(']')) {
+                const match = part.match(PREMIUM_EMOJI_REGEX);
+                if (match) {
+                    const cleanMatch = part.replace(/[\[\]]/g, '').split(':');
+                    const packId = cleanMatch[1];
+                    const reactionName = cleanMatch[2];
+                    const emoji = resolvePremiumEmoji(packId, reactionName);
+                    if (emoji) {
+                        return (
+                            <img
+                                key={i}
+                                src={emoji.image}
+                                alt={emoji.name}
+                                className="inline-block h-[1.35em] w-auto align-text-bottom mx-0.5 object-contain"
+                                title={emoji.name}
+                            />
+                        );
+                    }
+                }
+            }
+
             if (part.startsWith('@') && part.length > 1) {
                 const nickname = part
                     .slice(1)
@@ -2426,6 +2483,7 @@ export default function PostCard({
                                                 <div className="absolute bottom-full right-0 mb-2 z-50 animate-in zoom-in-95 duration-100">
                                                     <PremiumEmojiPicker
                                                         onSelectEmoji={(em) => handleEmojiClick(null, em)}
+                                                        onSelectPremiumShortcode={handleCommentPremiumEmoji}
                                                         onSelectSticker={(url) => {
                                                             setCommentImage((prev) => {
                                                                 if (prev?.kind === 'file' && prev.preview.startsWith('blob:')) {

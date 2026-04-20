@@ -428,10 +428,42 @@ export default function CreatePostBox({
     };
 
     const appendEmojiFromPicker = (emoji: string) => {
-        setBody((prev) => prev + emoji);
+        const textarea = textareaRef.current;
+        if (!textarea) {
+            setBody((prev) => prev + emoji);
+        } else {
+            const start = textarea.selectionStart;
+            const end = textarea.selectionEnd;
+            const newBody = body.substring(0, start) + emoji + body.substring(end);
+            setBody(newBody);
+            const newPos = start + emoji.length;
+            setTimeout(() => {
+                textarea.focus();
+                textarea.setSelectionRange(newPos, newPos);
+            }, 10);
+        }
         setShowEmojis(false);
         setFocused(true);
-        setTimeout(() => textareaRef.current?.focus(), 50);
+    };
+
+    const appendPremiumShortcode = (shortcode: string) => {
+        const textarea = textareaRef.current;
+        const insertText = `${shortcode} `;
+        if (!textarea) {
+            setBody((prev) => prev + insertText);
+        } else {
+            const start = textarea.selectionStart;
+            const end = textarea.selectionEnd;
+            const newBody = body.substring(0, start) + insertText + body.substring(end);
+            setBody(newBody);
+            const newPos = start + insertText.length;
+            setTimeout(() => {
+                textarea.focus();
+                textarea.setSelectionRange(newPos, newPos);
+            }, 10);
+        }
+        setShowEmojis(false);
+        setFocused(true);
     };
 
     const handleTagClick = (e: React.MouseEvent) => {
@@ -682,6 +714,7 @@ export default function CreatePostBox({
                                     <div className={emojiPopoverWrapClass}>
                                         <PremiumEmojiPicker
                                             onSelectEmoji={appendEmojiFromPicker}
+                                            onSelectPremiumShortcode={appendPremiumShortcode}
                                             onSelectSticker={(url) => {
                                                 setImages((p) => [...p, { kind: 'sticker', preview: url }]);
                                                 setShowEmojis(false);
@@ -754,6 +787,7 @@ export default function CreatePostBox({
                             <div className={emojiPopoverWrapClass}>
                                 <PremiumEmojiPicker
                                     onSelectEmoji={appendEmojiFromPicker}
+                                    onSelectPremiumShortcode={appendPremiumShortcode}
                                     onSelectSticker={(url) => {
                                         setImages((p) => [...p, { kind: 'sticker', preview: url }]);
                                         setShowEmojis(false);
