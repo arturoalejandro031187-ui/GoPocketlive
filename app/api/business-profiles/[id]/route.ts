@@ -9,6 +9,7 @@ import {
 } from '@/lib/business/businessProfileLimits';
 import { normalizeAvatarRingColor } from '@/lib/social/profileRingColor';
 import { getActiveBusinessSubscription } from '@/lib/business/businessSubscription';
+import { deletionDueDateFromNowIso } from '@/lib/purge/deletionSchedule';
 
 const PUBLIC_SELECT =
     'id, name, handle, bio, avatar_url, cover_url, category, gopocket_seller_id, avatar_ring_color, is_active, created_at, owner_id, subscription_enabled, subscription_benefits, subscription_price_daily, subscription_price_weekly, subscription_price_monthly, subscription_price_six_months';
@@ -19,47 +20,61 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     const db = supabaseAdminLive();
 
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
-    const query = db.from('business_profiles').select(PUBLIC_SELECT);
+    const selectRow = `${PUBLIC_SELECT}, publication_paused, deletion_scheduled_at`;
 
-    const { data, error } = isUuid
-        ? await query.eq('id', id).eq('is_active', true).maybeSingle()
-        : await query.eq('handle', id).eq('is_active', true).maybeSingle();
+    const { data: row, error } = isUuid
+        ? await db.from('business_profiles').select(selectRow).eq('id', id).maybeSingle()
+        : await db.from('business_profiles').select(selectRow).eq('handle', id).maybeSingle();
 
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    if (!data) return NextResponse.json({ error: 'Perfil de empresa no encontrado' }, { status: 404 });
+    if (!row) return NextResponse.json({ error: 'Perfil de empresa no encontrado' }, { status: 404 });
 
     const authHeader = req.headers.get('authorization');
     const token = authHeader?.replace('Bearer ', '');
-    if (token) {
-        const adminAuth = supabaseAdminAuth();
-        const {
-            data: { user },
-        } = await adminAuth.auth.getUser(token);
-        const pid = (data as { id: string }).id;
-        if (user?.id && (data as { owner_id?: string }).owner_id === user.id) {
-            const { data: full } = await db
-                .from('business_profiles')
-                .select(
-                    `${PUBLIC_SELECT}, business_name_changed_at, handle_changed_at, updated_at`
-                )
-                .eq('id', pid)
-                .maybeSingle();
-            if (full) return NextResponse.json({ profile: full });
-        }
-        if (user?.id) {
-            const active = await getActiveBusinessSubscription(db, pid, user.id);
-            return NextResponse.json({
-                profile: {
-                    ...data,
-                    my_business_subscription: active
-                        ? { active: true as const, ends_at: active.ends_at }
-                        : { active: false as const, ends_at: null },
-                },
-            });
-        }
+    const adminAuth = supabaseAdminAuth();
+    const { data: authData } = token ? await adminAuth.auth.getUser(token) : { data: { user: null } };
+    const viewer = authData?.user ?? null;
+
+    const ownerId = (row as { owner_id: string }).owner_id;
+    const isOwner = Boolean(viewer?.id && viewer.id === ownerId);
+    const isActive = Boolean((row as { is_active?: boolean }).is_active);
+    const pubPaused = Boolean((row as { publication_paused?: boolean }).publication_paused);
+
+    if (!isActive && !isOwner) {
+        return NextResponse.json({ error: 'Perfil de empresa no encontrado' }, { status: 404 });
+    }
+    if (pubPaused && !isOwner) {
+        return NextResponse.json({ error: 'Perfil de empresa no encontrado' }, { status: 404 });
     }
 
-    return NextResponse.json({ profile: data });
+    const pid = (row as { id: string }).id;
+
+    if (viewer?.id && ownerId === viewer.id) {
+        const { data: full } = await db
+            .from('business_profiles')
+            .select(
+                `${PUBLIC_SELECT}, business_name_changed_at, handle_changed_at, updated_at, publication_paused, deletion_scheduled_at`,
+            )
+            .eq('id', pid)
+            .maybeSingle();
+        if (full) return NextResponse.json({ profile: full });
+    }
+
+    if (viewer?.id) {
+        const active = await getActiveBusinessSubscription(db, pid, viewer.id);
+        const { publication_paused: _pp, deletion_scheduled_at: _dd, ...rest } = row as Record<string, unknown>;
+        return NextResponse.json({
+            profile: {
+                ...rest,
+                my_business_subscription: active
+                    ? { active: true as const, ends_at: active.ends_at }
+                    : { active: false as const, ends_at: null },
+            },
+        });
+    }
+
+    const { publication_paused: _p, deletion_scheduled_at: _d, ...pubOnly } = row as Record<string, unknown>;
+    return NextResponse.json({ profile: pubOnly });
 }
 
 // PATCH /api/business-profiles/[id] — editar (solo el owner)
@@ -193,12 +208,22 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         updates[pk] = Math.round(n * 100) / 100;
     }
 
+    if (typeof body.publication_paused === 'boolean') {
+        updates.publication_paused = body.publication_paused;
+    }
+    if (body.cancel_scheduled_deletion === true) {
+        updates.deletion_scheduled_at = null;
+    }
+    if (body.schedule_deletion === true) {
+        updates.deletion_scheduled_at = deletionDueDateFromNowIso();
+    }
+
     const { data: updated, error: upErr } = await db
         .from('business_profiles')
         .update(updates)
         .eq('id', id)
         .select(
-            'id, name, handle, bio, avatar_url, cover_url, category, gopocket_seller_id, avatar_ring_color, is_active, updated_at, business_name_changed_at, handle_changed_at, subscription_enabled, subscription_benefits, subscription_price_daily, subscription_price_weekly, subscription_price_monthly, subscription_price_six_months'
+            'id, name, handle, bio, avatar_url, cover_url, category, gopocket_seller_id, avatar_ring_color, is_active, updated_at, business_name_changed_at, handle_changed_at, subscription_enabled, subscription_benefits, subscription_price_daily, subscription_price_weekly, subscription_price_monthly, subscription_price_six_months, publication_paused, deletion_scheduled_at'
         )
         .single();
 

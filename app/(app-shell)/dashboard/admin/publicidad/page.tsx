@@ -1,16 +1,19 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '@/lib/supabase/client';
 import {
     Megaphone, Eye, MousePointer, BarChart2, Power, CheckCircle,
     XCircle, AlertTriangle, RefreshCw, DollarSign, TrendingUp,
     Wallet, Globe, Radio, Loader2, ToggleLeft, ToggleRight,
-    BadgeCheck, Clock, Heart, MessageCircle,
+    BadgeCheck, Clock, Heart, MessageCircle, ImagePlus, Plus, Target,
+    SlidersHorizontal, X, Sparkles,
 } from 'lucide-react';
 
 interface Campaign {
     id: string;
+    /** Promoción gratuita creada desde este panel (no debita PocketCash) */
+    is_platform_promo?: boolean;
     title: string;
     caption?: string;
     content_url: string;
@@ -46,6 +49,14 @@ const OBJ_LABELS: Record<string, string> = {
     reactions:       '❤️ Reacciones',
 };
 
+const PROMO_OBJECTIVES: { id: string; label: string }[] = [
+    { id: 'impressions', label: 'Más visibilidad' },
+    { id: 'clicks', label: 'Más clicks' },
+    { id: 'profile_traffic', label: 'Tráfico a perfil' },
+    { id: 'messages', label: 'Más mensajes' },
+    { id: 'reactions', label: 'Más reacciones' },
+];
+
 export default function AdminPublicidadPage() {
     const [campaigns, setCampaigns]     = useState<Campaign[]>([]);
     const [config, setConfig]           = useState<AdsConfig>({ auto_approve: false, billing_model: 'fixed', cpi: 0.05 });
@@ -55,6 +66,27 @@ export default function AdminPublicidadPage() {
     const [noteModal, setNoteModal]     = useState<{ id: string; title: string } | null>(null);
     const [noteText, setNoteText]       = useState('');
     const [actionLoading, setActionLoading] = useState<string | null>(null);
+
+    const promoFileRef = useRef<HTMLInputElement>(null);
+    const promoObjectUrlRef = useRef<string | null>(null);
+    const [promoCaption, setPromoCaption] = useState('');
+    const [promoTitle, setPromoTitle] = useState('');
+    const [promoSubtitle, setPromoSubtitle] = useState('');
+    const [promoTargetUrl, setPromoTargetUrl] = useState('');
+    const [promoCtaText, setPromoCtaText] = useState('Ver más');
+    const [promoDurationSecs, setPromoDurationSecs] = useState(10);
+    const [promoFrequencyMins, setPromoFrequencyMins] = useState(5);
+    const [promoAdvertiserName, setPromoAdvertiserName] = useState('');
+    const [promoPriority, setPromoPriority] = useState(2);
+    const [promoObjective, setPromoObjective] = useState('impressions');
+    const [promoShowFeed, setPromoShowFeed] = useState(true);
+    const [promoShowSidebar, setPromoShowSidebar] = useState(true);
+    const [promoImageFile, setPromoImageFile] = useState<File | null>(null);
+    const [promoImagePreview, setPromoImagePreview] = useState('');
+    const [promoUploading, setPromoUploading] = useState(false);
+    const [promoCreating, setPromoCreating] = useState(false);
+    const [promoError, setPromoError] = useState('');
+    const [promoSuccess, setPromoSuccess] = useState('');
 
     const getToken = async () => {
         const { data } = await supabase.auth.getSession();
@@ -122,6 +154,124 @@ export default function AdminPublicidadPage() {
         setConfig(newConfig as AdsConfig);
         await postAction({ action: 'set_config', ...updates });
         setSaving(false);
+    };
+
+    const revokePromoPreview = useCallback(() => {
+        if (promoObjectUrlRef.current) {
+            URL.revokeObjectURL(promoObjectUrlRef.current);
+            promoObjectUrlRef.current = null;
+        }
+    }, []);
+
+    const clearPromoImage = useCallback(() => {
+        revokePromoPreview();
+        setPromoImageFile(null);
+        setPromoImagePreview('');
+        if (promoFileRef.current) promoFileRef.current.value = '';
+    }, [revokePromoPreview]);
+
+    useEffect(() => () => revokePromoPreview(), [revokePromoPreview]);
+
+    const handlePromoImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        if (!file.type.startsWith('image/')) {
+            setPromoError('Solo imágenes');
+            return;
+        }
+        if (file.size > 10 * 1024 * 1024) {
+            setPromoError('Máximo 10MB');
+            return;
+        }
+        revokePromoPreview();
+        const url = URL.createObjectURL(file);
+        promoObjectUrlRef.current = url;
+        setPromoImageFile(file);
+        setPromoImagePreview(url);
+        setPromoError('');
+    };
+
+    const uploadPromoImage = async (): Promise<string> => {
+        if (!promoImageFile) throw new Error('Selecciona una imagen');
+        setPromoUploading(true);
+        try {
+            const token = await getToken();
+            const formData = new FormData();
+            formData.append('file', promoImageFile);
+            formData.append('folder', 'live-ads');
+            const res = await fetch('/api/upload', {
+                method: 'POST',
+                headers: { authorization: `Bearer ${token}` },
+                body: formData,
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error((data as { error?: string }).error || 'Error al subir imagen');
+            const url = (data as { url?: string }).url;
+            if (!url) throw new Error('Sin URL de imagen');
+            return url;
+        } finally {
+            setPromoUploading(false);
+        }
+    };
+
+    const handleCreatePlatformPromo = async () => {
+        if (!promoTitle.trim()) {
+            setPromoError('Título requerido');
+            return;
+        }
+        if (!promoImageFile) {
+            setPromoError('Imagen requerida');
+            return;
+        }
+        setPromoCreating(true);
+        setPromoError('');
+        setPromoSuccess('');
+        try {
+            const contentUrl = await uploadPromoImage();
+            const token = await getToken();
+            const res = await fetch('/api/ads/manage', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
+                body: JSON.stringify({
+                    action: 'create_platform_promo',
+                    title: promoTitle.trim(),
+                    subtitle: promoSubtitle.trim() || null,
+                    caption: promoCaption.trim() || null,
+                    content_url: contentUrl,
+                    target_url: promoTargetUrl.trim() || null,
+                    cta_text: promoCtaText.trim() || 'Ver más',
+                    duration_secs: promoDurationSecs,
+                    frequency_mins: promoFrequencyMins,
+                    advertiser_name: promoAdvertiserName.trim() || 'GoPocket',
+                    priority: promoPriority,
+                    objective: promoObjective,
+                    show_in_feed: promoShowFeed,
+                    show_in_live_sidebar: promoShowSidebar,
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error((data as { error?: string }).error || 'No se pudo crear la campaña');
+            setPromoSuccess('Campaña gratuita creada y activa. Mismo comportamiento que la publicidad de pago.');
+            setPromoCaption('');
+            setPromoTitle('');
+            setPromoSubtitle('');
+            setPromoTargetUrl('');
+            setPromoCtaText('Ver más');
+            setPromoDurationSecs(10);
+            setPromoFrequencyMins(5);
+            setPromoAdvertiserName('');
+            setPromoPriority(2);
+            setPromoObjective('impressions');
+            setPromoShowFeed(true);
+            setPromoShowSidebar(true);
+            clearPromoImage();
+            await loadData();
+            setTimeout(() => setPromoSuccess(''), 6000);
+        } catch (e: unknown) {
+            setPromoError(e instanceof Error ? e.message : 'Error');
+        } finally {
+            setPromoCreating(false);
+        }
     };
 
     const ctr = (c: Campaign) => c.impressions > 0 ? ((c.clicks / c.impressions) * 100).toFixed(1) : '0.0';
@@ -213,6 +363,253 @@ export default function AdminPublicidadPage() {
                 </div>
             </div>
 
+            {/* ── PANEL: Publicidad gratuita (solo admin, sin PocketCash) ───────── */}
+            <div className="bg-gradient-to-br from-emerald-50 to-teal-50 border border-emerald-200/80 rounded-2xl p-5 mb-6 shadow-sm">
+                <div className="flex items-start gap-3 mb-4">
+                    <div className="p-2 rounded-xl bg-white shadow-sm border border-emerald-100">
+                        <Sparkles className="w-5 h-5 text-emerald-600" />
+                    </div>
+                    <div>
+                        <h2 className="text-sm font-bold text-gray-900 flex items-center gap-2">
+                            Publicidad gratuita (plataforma)
+                        </h2>
+                        <p className="text-[11px] text-gray-600 mt-0.5 leading-relaxed">
+                            Crea campañas <strong>sin costo</strong> para el usuario. Rotan en el muro y en el live igual que las de pago.
+                            La contratación desde el perfil del usuario no cambia.
+                        </p>
+                    </div>
+                </div>
+
+                {promoSuccess && (
+                    <div className="mb-3 text-xs font-medium text-emerald-800 bg-emerald-100/80 border border-emerald-200 rounded-xl px-3 py-2">
+                        {promoSuccess}
+                    </div>
+                )}
+                {promoError && (
+                    <div className="mb-3 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">
+                        {promoError}
+                    </div>
+                )}
+
+                <div className="bg-white/90 border border-emerald-100 rounded-xl p-4 space-y-4">
+                    <div>
+                        <label className="text-[11px] font-bold text-gray-700 mb-1 block">Comentario del anuncio</label>
+                        <textarea
+                            value={promoCaption}
+                            onChange={(e) => setPromoCaption(e.target.value)}
+                            rows={2}
+                            className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500 outline-none resize-none"
+                            placeholder="Texto que verán en el feed…"
+                        />
+                    </div>
+                    <div>
+                        <label className="text-[11px] font-bold text-gray-700 mb-1 block">Nombre visible</label>
+                        <input
+                            value={promoAdvertiserName}
+                            onChange={(e) => setPromoAdvertiserName(e.target.value)}
+                            className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                            placeholder="Marca o título del anunciante (ej. GoPocket, evento…)"
+                            maxLength={80}
+                        />
+                    </div>
+
+                    <input
+                        ref={promoFileRef}
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={handlePromoImageSelect}
+                    />
+                    <div>
+                        <label className="text-[11px] font-bold text-gray-700 mb-1 block">Imagen *</label>
+                        {promoImagePreview ? (
+                            <div className="flex items-start gap-3">
+                                <div className="relative w-28 h-28 rounded-xl overflow-hidden bg-gray-100 border border-gray-200">
+                                    <img src={promoImagePreview} alt="" className="w-full h-full object-cover" />
+                                    <button
+                                        type="button"
+                                        onClick={clearPromoImage}
+                                        className="absolute top-1 right-1 bg-red-600 text-white rounded-full p-1 hover:bg-red-700"
+                                        aria-label="Quitar imagen"
+                                    >
+                                        <X className="w-3.5 h-3.5" />
+                                    </button>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => promoFileRef.current?.click()}
+                                    className="text-xs text-emerald-700 font-semibold underline"
+                                >
+                                    Cambiar imagen
+                                </button>
+                            </div>
+                        ) : (
+                            <button
+                                type="button"
+                                onClick={() => promoFileRef.current?.click()}
+                                className="w-full h-36 border-2 border-dashed border-emerald-200 rounded-xl flex flex-col items-center justify-center gap-1 hover:bg-emerald-50/50"
+                            >
+                                <ImagePlus className="w-7 h-7 text-emerald-500" />
+                                <span className="text-xs text-gray-600">Subir imagen (máx. 10MB)</span>
+                            </button>
+                        )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <label className="text-[11px] font-bold text-gray-700 mb-1 block">Título *</label>
+                            <input
+                                value={promoTitle}
+                                onChange={(e) => setPromoTitle(e.target.value)}
+                                className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                                placeholder="Ej. Nuevo lanzamiento"
+                            />
+                        </div>
+                        <div>
+                            <label className="text-[11px] font-bold text-gray-700 mb-1 block">Subtítulo</label>
+                            <input
+                                value={promoSubtitle}
+                                onChange={(e) => setPromoSubtitle(e.target.value)}
+                                className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                            />
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <label className="text-[11px] font-bold text-gray-700 mb-1 block">URL de destino</label>
+                            <input
+                                value={promoTargetUrl}
+                                onChange={(e) => setPromoTargetUrl(e.target.value)}
+                                className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                                placeholder="https://…"
+                            />
+                        </div>
+                        <div>
+                            <label className="text-[11px] font-bold text-gray-700 mb-1 block">Texto del botón</label>
+                            <input
+                                value={promoCtaText}
+                                onChange={(e) => setPromoCtaText(e.target.value)}
+                                className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                            />
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        <div>
+                            <label className="text-[11px] font-bold text-gray-700 mb-1 block">Duración (seg.)</label>
+                            <input
+                                type="number"
+                                min={5}
+                                max={120}
+                                value={promoDurationSecs}
+                                onChange={(e) => setPromoDurationSecs(Number(e.target.value) || 10)}
+                                className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm"
+                            />
+                        </div>
+                        <div>
+                            <label className="text-[11px] font-bold text-gray-700 mb-1 block">Frecuencia (min)</label>
+                            <input
+                                type="number"
+                                min={1}
+                                max={60}
+                                value={promoFrequencyMins}
+                                onChange={(e) => setPromoFrequencyMins(Number(e.target.value) || 5)}
+                                className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm"
+                            />
+                        </div>
+                        <div>
+                            <label className="text-[11px] font-bold text-gray-700 mb-1 block">Prioridad</label>
+                            <input
+                                type="number"
+                                min={1}
+                                max={10}
+                                value={promoPriority}
+                                onChange={(e) => setPromoPriority(Number(e.target.value) || 1)}
+                                className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm"
+                            />
+                        </div>
+                    </div>
+
+                    <div>
+                        <label className="text-[11px] font-bold text-gray-700 mb-2 flex items-center gap-1">
+                            <Target className="w-3.5 h-3.5" /> Objetivo (mismo reporte que publicidad de pago)
+                        </label>
+                        <div className="flex flex-wrap gap-2">
+                            {PROMO_OBJECTIVES.map((o) => (
+                                <button
+                                    key={o.id}
+                                    type="button"
+                                    onClick={() => setPromoObjective(o.id)}
+                                    className={`text-[11px] font-bold px-3 py-1.5 rounded-lg border transition-all ${
+                                        promoObjective === o.id
+                                            ? 'bg-emerald-600 text-white border-emerald-600'
+                                            : 'bg-white border-gray-200 text-gray-600 hover:border-emerald-300'
+                                    }`}
+                                >
+                                    {o.label}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+
+                    <div>
+                        <label className="text-[11px] font-bold text-gray-700 mb-2 flex items-center gap-1">
+                            <SlidersHorizontal className="w-3.5 h-3.5" /> Ubicación
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                            <label
+                                className={`flex items-center gap-2 p-2.5 rounded-xl border cursor-pointer text-[11px] ${
+                                    promoShowFeed ? 'border-blue-400 bg-blue-50' : 'border-gray-200'
+                                }`}
+                            >
+                                <input
+                                    type="checkbox"
+                                    checked={promoShowFeed}
+                                    onChange={(e) => setPromoShowFeed(e.target.checked)}
+                                    className="rounded"
+                                />
+                                <Globe className="w-4 h-4 text-blue-500 shrink-0" />
+                                Muro global
+                            </label>
+                            <label
+                                className={`flex items-center gap-2 p-2.5 rounded-xl border cursor-pointer text-[11px] ${
+                                    promoShowSidebar ? 'border-red-300 bg-red-50' : 'border-gray-200'
+                                }`}
+                            >
+                                <input
+                                    type="checkbox"
+                                    checked={promoShowSidebar}
+                                    onChange={(e) => setPromoShowSidebar(e.target.checked)}
+                                    className="rounded"
+                                />
+                                <Radio className="w-4 h-4 text-red-500 shrink-0" />
+                                Panel del live
+                            </label>
+                        </div>
+                    </div>
+
+                    <button
+                        type="button"
+                        onClick={() => void handleCreatePlatformPromo()}
+                        disabled={promoCreating || promoUploading}
+                        className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-50 transition-colors"
+                    >
+                        {promoCreating || promoUploading ? (
+                            <>
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                                {promoUploading ? 'Subiendo…' : 'Creando…'}
+                            </>
+                        ) : (
+                            <>
+                                <Plus className="w-4 h-4" />
+                                Crear campaña gratuita (sin cargo)
+                            </>
+                        )}
+                    </button>
+                </div>
+            </div>
+
             {/* ── STATS ────────────────────────────────────────────────────────── */}
             <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 mb-6">
                 {[
@@ -272,7 +669,14 @@ export default function AdminPublicidadPage() {
                                 <div className="flex-1 min-w-0">
                                     <div className="flex items-start justify-between gap-2 mb-1">
                                         <div>
-                                            <h3 className="text-sm font-bold text-gray-900">{c.title}</h3>
+                                            <div className="flex items-center gap-2 flex-wrap">
+                                                <h3 className="text-sm font-bold text-gray-900">{c.title}</h3>
+                                                {c.is_platform_promo ? (
+                                                    <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                                        Gratis · Admin
+                                                    </span>
+                                                ) : null}
+                                            </div>
                                             <p className="text-xs text-gray-500 mt-0.5">Por: <strong>{c.advertiser_name}</strong></p>
                                             {c.caption && <p className="text-xs text-gray-400 mt-1 italic line-clamp-2">"{c.caption}"</p>}
                                         </div>

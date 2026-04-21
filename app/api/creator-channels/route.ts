@@ -30,7 +30,7 @@ export async function GET(req: NextRequest) {
         const { data, error } = await admin
             .from('creator_channels')
             .select(
-                'id, owner_id, slug, display_name, avatar_url, cover_url, cover_focal_x, cover_focal_y, is_default, created_at, subscription_mode, canal_subscription_benefits, canal_subscription_price_daily, canal_subscription_price_weekly, canal_subscription_price_monthly, canal_subscription_price_six_months',
+                'id, owner_id, slug, display_name, avatar_url, cover_url, cover_focal_x, cover_focal_y, is_default, created_at, subscription_mode, canal_subscription_benefits, canal_subscription_price_daily, canal_subscription_price_weekly, canal_subscription_price_monthly, canal_subscription_price_six_months, publication_paused, deletion_scheduled_at',
             )
             .eq('owner_id', userId)
             .order('is_default', { ascending: false })

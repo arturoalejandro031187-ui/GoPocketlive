@@ -109,7 +109,7 @@ export async function POST(req: NextRequest) {
         const rawChannelId = typeof body?.channelId === 'string' ? body.channelId.trim() : '';
         let scopedChannelId: string | null = null;
         if (rawChannelId) {
-            const resolved = await resolvePublicChannel(admin, rawChannelId);
+            const resolved = await resolvePublicChannel(admin, rawChannelId, { viewerUserId: userId });
             if ('error' in resolved) {
                 return NextResponse.json({ error: 'Canal no válido o sin acceso' }, { status: 400 });
             }

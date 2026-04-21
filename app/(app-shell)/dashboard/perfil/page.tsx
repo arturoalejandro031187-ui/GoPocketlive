@@ -602,8 +602,6 @@ export default function PerfilPage() {
         return <div className="p-6"><div className="animate-pulse space-y-4"><div className="h-8 bg-gray-200 rounded w-48" /><div className="h-64 bg-gray-200 rounded-xl" /></div></div>;
     }
 
-    const identityNameLocked = Boolean((profile.first_name || '').trim() || (profile.last_name || '').trim());
-
     const creatorReq = evaluateCreatorRequirements(profile);
     const creatorGate = canSubmitCreatorApplication(profile, profile.creator_application_status);
     const appStatus = String(profile.creator_application_status || 'none').toLowerCase();
@@ -716,51 +714,29 @@ export default function PerfilPage() {
                     </h3>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div>
-                            <label className="block text-sm font-semibold text-gray-700 mb-1.5 flex items-center gap-1.5">
-                                {identityNameLocked ? <Lock className="w-3.5 h-3.5 text-gray-400" /> : null}
-                                Nombre(s)
-                            </label>
+                            <label className="block text-sm font-semibold text-gray-700 mb-1.5">Nombre(s)</label>
                             <input
                                 value={profile.first_name || ''}
-                                readOnly={identityNameLocked}
-                                disabled={identityNameLocked}
-                                onChange={identityNameLocked ? undefined : (e) => updateField('first_name', e.target.value)}
+                                onChange={(e) => updateField('first_name', e.target.value)}
                                 placeholder="Tus nombres"
                                 maxLength={80}
-                                className={`w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm ${
-                                    identityNameLocked
-                                        ? 'bg-gray-100 text-gray-700 cursor-not-allowed'
-                                        : 'bg-white text-gray-900 focus:outline-none focus:ring-2 focus:ring-red-200'
-                                }`}
+                                className="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm bg-white text-gray-900 focus:outline-none focus:ring-2 focus:ring-red-200"
                             />
-                            <p className="text-[11px] text-amber-700 mt-1">
-                                {identityNameLocked
-                                    ? 'El nombre no se puede modificar.'
-                                    : 'Completa tu nombre una sola vez; al guardar quedará fijo para siempre.'}
+                            <p className="text-[11px] text-gray-500 mt-1">
+                                Puedes editarlo cuando quieras; al guardar el perfil se actualiza en la base de datos.
                             </p>
                         </div>
                         <div>
-                            <label className="block text-sm font-semibold text-gray-700 mb-1.5 flex items-center gap-1.5">
-                                {identityNameLocked ? <Lock className="w-3.5 h-3.5 text-gray-400" /> : null}
-                                Apellidos
-                            </label>
+                            <label className="block text-sm font-semibold text-gray-700 mb-1.5">Apellidos</label>
                             <input
                                 value={profile.last_name || ''}
-                                readOnly={identityNameLocked}
-                                disabled={identityNameLocked}
-                                onChange={identityNameLocked ? undefined : (e) => updateField('last_name', e.target.value)}
+                                onChange={(e) => updateField('last_name', e.target.value)}
                                 placeholder="Tus apellidos"
                                 maxLength={80}
-                                className={`w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm ${
-                                    identityNameLocked
-                                        ? 'bg-gray-100 text-gray-700 cursor-not-allowed'
-                                        : 'bg-white text-gray-900 focus:outline-none focus:ring-2 focus:ring-red-200'
-                                }`}
+                                className="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm bg-white text-gray-900 focus:outline-none focus:ring-2 focus:ring-red-200"
                             />
-                            <p className="text-[11px] text-amber-700 mt-1">
-                                {identityNameLocked
-                                    ? 'Los apellidos no se pueden modificar.'
-                                    : 'Completa tus apellidos una sola vez; al guardar quedarán fijos para siempre.'}
+                            <p className="text-[11px] text-gray-500 mt-1">
+                                Puedes editarlos cuando quieras; al guardar el perfil se actualiza en la base de datos.
                             </p>
                         </div>
 

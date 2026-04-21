@@ -788,7 +788,7 @@ function SidebarContent({
                     {/* ProfileSwitcher — cambiar entre perfil personal y empresa */}
                     {userId && (
                         <div className="mt-2">
-                            <ProfileSwitcher userAvatar={avatarUrl} userName={displayName} />
+                            <ProfileSwitcher userAvatar={avatarUrl} userName={displayName} userId={userId} />
                         </div>
                     )}
                 </div>

@@ -7,12 +7,17 @@ import { GoCoinSVG } from '@/components/gocoins/GoCoinSVG';
 import { GOCOINS_PACKAGES } from '@/lib/gocoins/packages';
 import Link from 'next/link';
 
+/** Solo ocultar en UI los paquetes de la captura (100 GC / $10 y 500 GC / $50); el resto sigue visible. */
+const HIDDEN_GOCOIN_PACKAGE_IDS = new Set<string>(['p10', 'p50']);
+
 export default function TiendaGoCoinsPage() {
     const [pocketBalance, setPocketBalance] = useState<number | null>(null);
     const [gocoinsBalance, setGocoinsBalance] = useState<number | null>(null);
     const [loading, setLoading] = useState(true);
     const [purchasing, setPurchasing] = useState<string | null>(null);
     const [purchaseError, setPurchaseError] = useState<string | null>(null);
+
+    const visiblePackages = GOCOINS_PACKAGES.filter((p) => !HIDDEN_GOCOIN_PACKAGE_IDS.has(p.id));
 
     const loadBalances = useCallback(async () => {
         const { data: userData } = await supabase.auth.getUser();
@@ -116,10 +121,6 @@ export default function TiendaGoCoinsPage() {
                 </div>
             </div>
 
-            {purchaseError && (
-                <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">{purchaseError}</div>
-            )}
-
             <div className="grid gap-3 sm:grid-cols-2 mb-5">
                 <div className="rounded-2xl bg-teal-600 p-5 text-white shadow-md">
                     <div className="flex items-center gap-3">
@@ -159,6 +160,10 @@ export default function TiendaGoCoinsPage() {
                 </div>
             </div>
 
+            {purchaseError && (
+                <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">{purchaseError}</div>
+            )}
+
             <div className="mb-4 rounded-xl border border-gray-200 bg-gray-50 px-4 py-3 text-xs text-gray-700 leading-relaxed">
                 <strong className="text-gray-900">Cómo funciona:</strong> eliges un paquete, se cobra en MXN a tu PocketCash y se acreditan
                 los GoCoins al instante en tu monedero interno. Los GoCoins no son moneda de curso legal; son puntos de uso dentro de
@@ -167,7 +172,7 @@ export default function TiendaGoCoinsPage() {
 
             <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-3">Paquetes</p>
             <div className="space-y-2">
-                {GOCOINS_PACKAGES.map((pkg) => (
+                {visiblePackages.map((pkg) => (
                     <div
                         key={pkg.id}
                         className="bg-white rounded-xl border border-gray-200 p-4 flex items-center gap-4 hover:border-teal-300 hover:shadow-sm transition-all"

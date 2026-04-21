@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useRef, useCallback, useMemo } from 'react';
+import { useEffect, useRef, useCallback, useMemo, useState } from 'react';
 import { recordUserVideoPlay, recordUserVideoView } from '@/lib/storage/videoStatsClient';
+import { PostFeedMediaUnavailable } from '@/components/social/PostFeedMediaUnavailable';
 
 /** Solo un vídeo del feed activo a la vez (estilo Facebook / X). */
 let feedActiveVideo: HTMLVideoElement | null = null;
@@ -19,6 +20,8 @@ type FeedAutoplayVideoProps = {
     className: string;
     storageFileId?: string | null;
     onStatsUpdate?: (counts: { view_count: number; play_count: number }) => void;
+    /** Cuando el recurso no existe o el navegador no puede reproducirlo (p. ej. 404). */
+    onLoadError?: () => void;
 };
 
 export function FeedAutoplayVideo({
@@ -27,10 +30,16 @@ export function FeedAutoplayVideo({
     className,
     storageFileId = null,
     onStatsUpdate,
+    onLoadError,
 }: FeedAutoplayVideoProps) {
     const ref = useRef<HTMLVideoElement>(null);
     const viewSentRef = useRef(false);
     const viewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const [loadFailed, setLoadFailed] = useState(false);
+
+    useEffect(() => {
+        setLoadFailed(false);
+    }, [url]);
 
     const statOpts = useMemo(
         () => ({ fileId: storageFileId, url }),
@@ -108,6 +117,14 @@ export function FeedAutoplayVideo({
         };
     }, [url, statOpts, fireView]);
 
+    if (loadFailed) {
+        return (
+            <div className="w-full min-w-0">
+                <PostFeedMediaUnavailable />
+            </div>
+        );
+    }
+
     return (
         <video
             ref={ref}
@@ -118,6 +135,10 @@ export function FeedAutoplayVideo({
             controls
             preload="auto"
             aria-label={alt}
+            onError={() => {
+                setLoadFailed(true);
+                onLoadError?.();
+            }}
         />
     );
 }

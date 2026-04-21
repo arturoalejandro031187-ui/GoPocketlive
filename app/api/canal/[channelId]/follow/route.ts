@@ -15,8 +15,11 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ channelId: 
         const id = String(channelId || '').trim();
         if (!id) return NextResponse.json({ error: 'Falta channelId' }, { status: 400 });
 
+        const auth = await tryRequireAuth(req);
+        const viewerId = auth?.effectiveUserId ?? null;
+
         const admin = supabaseAdminLive();
-        const resolved = await resolvePublicChannel(admin, id);
+        const resolved = await resolvePublicChannel(admin, id, { viewerUserId: viewerId });
         if ('error' in resolved) {
             return NextResponse.json({ error: resolved.error }, { status: resolved.status });
         }
@@ -24,9 +27,6 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ channelId: 
         if (channel.id === channel.owner_id) {
             return NextResponse.json({ following: false, follower_count: 0 });
         }
-
-        const auth = await tryRequireAuth(req);
-        const viewerId = auth?.effectiveUserId ?? null;
 
         let following = false;
         if (viewerId) {
@@ -66,7 +66,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ channelId:
         if (!id) return NextResponse.json({ error: 'Falta channelId' }, { status: 400 });
 
         const admin = supabaseAdminLive();
-        const resolved = await resolvePublicChannel(admin, id);
+        const resolved = await resolvePublicChannel(admin, id, { viewerUserId: viewerId });
         if ('error' in resolved) {
             return NextResponse.json({ error: resolved.error }, { status: resolved.status });
         }
@@ -115,7 +115,7 @@ export async function DELETE(req: NextRequest, ctx: { params: Promise<{ channelI
         if (!id) return NextResponse.json({ error: 'Falta channelId' }, { status: 400 });
 
         const admin = supabaseAdminLive();
-        const resolved = await resolvePublicChannel(admin, id);
+        const resolved = await resolvePublicChannel(admin, id, { viewerUserId: viewerId });
         if ('error' in resolved) {
             return NextResponse.json({ error: resolved.error }, { status: resolved.status });
         }

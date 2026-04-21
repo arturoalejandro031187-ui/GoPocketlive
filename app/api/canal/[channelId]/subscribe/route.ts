@@ -55,7 +55,7 @@ export async function POST(
 
     const db = supabaseAdminLive();
 
-    const resolved = await resolvePublicChannel(db, channelId);
+    const resolved = await resolvePublicChannel(db, channelId, { viewerUserId: user.id });
     if ('error' in resolved) {
         return NextResponse.json({ error: resolved.error }, { status: resolved.status });
     }
@@ -243,7 +243,7 @@ export async function GET(
         if (authErr || !user) return NextResponse.json({ isSubscribed: false });
 
         const liveAdmin = supabaseAdminLive();
-        const resolved = await resolvePublicChannel(liveAdmin, channelId);
+        const resolved = await resolvePublicChannel(liveAdmin, channelId, { viewerUserId: user.id });
         if ('error' in resolved) return NextResponse.json({ isSubscribed: false });
 
         const { channel } = resolved;

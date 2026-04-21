@@ -77,6 +77,7 @@ import ReportPostModal from '@/components/social/ReportPostModal';
 import { LinkPreviewCard } from '@/components/social/LinkPreviewCard';
 import type { LinkPreviewRecord } from '@/lib/link-preview/types';
 import { FormattedText } from '@/components/social/FormattedText';
+import { PostFeedMediaUnavailable } from '@/components/social/PostFeedMediaUnavailable';
 
 function PostWallMediaUrl({
     url,
@@ -91,11 +92,24 @@ function PostWallMediaUrl({
     metrics?: { view_count: number; play_count: number } | null;
     onStatsUpdate?: (counts: { view_count: number; play_count: number }) => void;
 }) {
+    const [imageFailed, setImageFailed] = useState(false);
+    const [videoFailed, setVideoFailed] = useState(false);
+    useEffect(() => {
+        setImageFailed(false);
+        setVideoFailed(false);
+    }, [url]);
+
     if (isPostVideoUrl(url)) {
         return (
             <div className="w-full min-w-0">
-                <FeedAutoplayVideo url={url} alt={alt} className={className} onStatsUpdate={onStatsUpdate} />
-                {metrics != null ? (
+                <FeedAutoplayVideo
+                    url={url}
+                    alt={alt}
+                    className={className}
+                    onStatsUpdate={onStatsUpdate}
+                    onLoadError={() => setVideoFailed(true)}
+                />
+                {!videoFailed && metrics != null ? (
                     <p className="text-[10px] text-gray-400 mt-1 px-0.5">
                         {metrics.view_count.toLocaleString('es-MX')} vistas ·{' '}
                         {metrics.play_count.toLocaleString('es-MX')} reproducciones
@@ -104,7 +118,12 @@ function PostWallMediaUrl({
             </div>
         );
     }
-    return <img src={url} alt={alt} className={className} />;
+    if (imageFailed) {
+        return <PostFeedMediaUnavailable className={className} />;
+    }
+    return (
+        <img src={url} alt={alt} className={className} onError={() => setImageFailed(true)} />
+    );
 }
 
 /** Stickers del catálogo premium (`/emojis/…`): sin recuadro gris al mostrarlos en comentarios. */
@@ -1765,8 +1784,11 @@ export default function PostCard({
                             ) : (
                                 <div className="p-6 flex flex-col items-center justify-center text-center gap-2 bg-gray-50">
                                      <div className="w-10 h-10 rounded-full bg-gray-200 text-gray-500 flex items-center justify-center"><X className="w-5 h-5"/></div>
-                                     <p className="text-sm font-bold text-gray-600">Este contenido ya no está disponible</p>
-                                     <p className="text-xs text-gray-400">Es posible que el creador original lo haya eliminado</p>
+                                     <p className="text-sm font-semibold text-gray-700 max-w-md">
+                                         El contenido de esta publicación ha sido eliminado por el creador o se ha eliminado de
+                                         la fuente donde se compartió.
+                                     </p>
+                                     <p className="text-xs text-gray-500">No podemos mostrar este archivo.</p>
                                 </div>
                             )}
                         </div>

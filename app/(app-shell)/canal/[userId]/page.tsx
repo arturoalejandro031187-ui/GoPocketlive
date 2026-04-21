@@ -591,8 +591,12 @@ export default function CanalPublicPage() {
                             <Link
                                 href={
                                     token
-                                        ? `/mensajes?peer=${encodeURIComponent(ownerIdForActions)}`
-                                        : `/login?redirectTo=${encodeURIComponent(`/mensajes?peer=${ownerIdForActions}`)}`
+                                        ? resolvedChannelId
+                                            ? `/mensajes?scope=channel&channelId=${encodeURIComponent(resolvedChannelId)}&peer=${encodeURIComponent(ownerIdForActions)}`
+                                            : `/mensajes?peer=${encodeURIComponent(ownerIdForActions)}`
+                                        : resolvedChannelId
+                                            ? `/login?redirectTo=${encodeURIComponent(`/mensajes?scope=channel&channelId=${encodeURIComponent(resolvedChannelId)}&peer=${encodeURIComponent(ownerIdForActions)}`)}`
+                                            : `/login?redirectTo=${encodeURIComponent(`/mensajes?peer=${ownerIdForActions}`)}`
                                 }
                                 className="inline-flex flex-1 sm:flex-initial min-w-0 sm:min-w-[10rem] items-center justify-center gap-2 rounded-lg border border-teal-200 bg-white px-3.5 py-2 text-[13px] font-semibold text-teal-900 hover:bg-teal-50/80 transition-colors shadow-[0_1px_0_rgba(0,0,0,0.04)]"
                             >

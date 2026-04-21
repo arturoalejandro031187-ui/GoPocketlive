@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { supabase } from '@/lib/supabase/client';
 import { supabaseLive } from '@/lib/supabase/multi-client';
@@ -18,6 +18,9 @@ type SenderSnippet = {
     full_name: string | null;
     nickname: string | null;
     avatar_url: string | null;
+    acting_as?: 'business' | 'channel';
+    acting_id?: string;
+    acting_handle?: string | null;
 };
 
 type Att = {
@@ -55,22 +58,138 @@ function resolveSenderSnippet(
     peerProfile: SenderSnippet | null
 ): SenderSnippet {
     const base = m.sender;
-    if (base?.full_name || base?.nickname || base?.avatar_url) return base;
-    if (me && m.sender_id === me && myProfile) return myProfile;
-    if (peerProfile && m.sender_id === peerProfile.id) return peerProfile;
+
+    // Yo: identidad explícita del API (canal/empresa) o snapshot del perfil
+    if (me && m.sender_id === me) {
+        if (base?.acting_as === 'business' || base?.acting_as === 'channel') {
+            return base as SenderSnippet;
+        }
+        if (base?.full_name || base?.nickname || base?.avatar_url) {
+            return base as SenderSnippet;
+        }
+        if (myProfile) return myProfile;
+        return (base ?? { id: m.sender_id, full_name: null, nickname: null, avatar_url: null }) as SenderSnippet;
+    }
+
+    // Otro participante: el API suele adjuntar solo el perfil personal del host; para visitantes
+    // la lista de conversaciones ya enriqueció peer con nombre/foto de canal o empresa.
+    if (peerProfile && m.sender_id === peerProfile.id) {
+        if (base?.acting_as === 'business' || base?.acting_as === 'channel') {
+            return {
+                ...peerProfile,
+                ...base,
+                full_name: base.full_name ?? peerProfile.full_name,
+                nickname: base.nickname ?? peerProfile.nickname,
+                avatar_url: base.avatar_url ?? peerProfile.avatar_url,
+            };
+        }
+        return peerProfile;
+    }
+
+    if (base?.acting_as || base?.full_name || base?.nickname || base?.avatar_url) return base as SenderSnippet;
     return base ?? { id: m.sender_id, full_name: null, nickname: null, avatar_url: null };
+}
+
+/** Si el API no trae marca de empresa/canal en el mensaje, alineamos nombre y foto con la bandeja activa. */
+function resolveSenderSnippetForThread(
+    m: Msg,
+    me: string | null,
+    myProfile: SenderSnippet | null,
+    peerProfile: SenderSnippet | null,
+    opts: {
+        sendActingChannelId: string | null;
+        sendActingBusinessId: string | null;
+        actingChannelPreview: { id: string; displayName: string; avatar_url: string | null } | null;
+        actingBusinessPreview: { id: string; name: string; avatar_url: string | null; handle?: string | null } | null;
+    }
+): SenderSnippet {
+    const base = resolveSenderSnippet(m, me, myProfile, peerProfile);
+    if (!me || m.sender_id !== me) return base;
+
+    const { sendActingChannelId, sendActingBusinessId, actingChannelPreview, actingBusinessPreview } = opts;
+
+    if (sendActingChannelId && actingChannelPreview?.id === sendActingChannelId) {
+        const apiOk =
+            m.sender?.acting_as === 'channel' && m.sender?.acting_id === sendActingChannelId;
+        if (apiOk) return base;
+        return {
+            id: me,
+            full_name: actingChannelPreview.displayName,
+            nickname: null,
+            avatar_url: actingChannelPreview.avatar_url,
+            acting_as: 'channel',
+            acting_id: sendActingChannelId,
+        };
+    }
+
+    if (sendActingBusinessId && actingBusinessPreview?.id === sendActingBusinessId) {
+        const apiOk =
+            m.sender?.acting_as === 'business' && m.sender?.acting_id === sendActingBusinessId;
+        if (apiOk) return base;
+        return {
+            id: me,
+            full_name: actingBusinessPreview.name,
+            nickname: null,
+            avatar_url: actingBusinessPreview.avatar_url,
+            acting_as: 'business',
+            acting_id: sendActingBusinessId,
+            acting_handle: actingBusinessPreview.handle ?? null,
+        };
+    }
+
+    return base;
+}
+
+function senderLinkHref(s: SenderSnippet): string {
+    if (s.acting_as === 'channel' && s.acting_id) {
+        return `/canal/${encodeURIComponent(s.acting_id)}`;
+    }
+    const h = s.acting_handle?.trim();
+    if (s.acting_as === 'business' && h) {
+        return `/negocio/${encodeURIComponent(h)}`;
+    }
+    return `/perfil/${encodeURIComponent(s.id)}`;
+}
+
+function MessageAvatar({ url, label }: { url: string | null | undefined; label: string }) {
+    const initial = (label.trim()[0] || '?').toUpperCase();
+    return (
+        <div className="w-8 h-8 rounded-full overflow-hidden bg-gray-200 shrink-0 ring-1 ring-gray-100">
+            {url ? (
+                <img src={url} alt="" className="w-full h-full object-cover" />
+            ) : (
+                <div className="w-full h-full flex items-center justify-center text-[11px] font-bold text-gray-500">{initial}</div>
+            )}
+        </div>
+    );
 }
 
 export function MensajesThread({
     conversationId,
     peerLabel,
     peerProfile = null,
+    threadAvatarUrl = null,
+    threadInboxKind = null,
+    sendActingBusinessId = null,
+    sendActingChannelId = null,
+    actingChannelPreview = null,
+    actingBusinessPreview = null,
     onBackMobile,
     onCollapseList,
 }: {
     conversationId: string;
     peerLabel: string;
     peerProfile?: SenderSnippet | null;
+    /** Avatar del contexto del hilo (empresa/canal), si aplica; si no, se usa el peer. */
+    threadAvatarUrl?: string | null;
+    /** inbox_kind del hilo (visitante en DM con canal/empresa). */
+    threadInboxKind?: string | null;
+    /** En bandeja empresa/canal: el servidor marca el mensaje como enviado en ese nombre. */
+    sendActingBusinessId?: string | null;
+    sendActingChannelId?: string | null;
+    /** Datos de UI para alinear remitente y barra “Enviando como…” con la bandeja canal. */
+    actingChannelPreview?: { id: string; displayName: string; avatar_url: string | null } | null;
+    actingBusinessPreview?: { id: string; name: string; avatar_url: string | null; handle?: string | null } | null;
     /** Vuelve a la lista de chats sin salir de /mensajes (móvil y escritorio). */
     onBackMobile?: () => void;
     /** Solo escritorio: oculta el panel izquierdo de conversaciones para ganar espacio. */
@@ -90,6 +209,16 @@ export function MensajesThread({
     const [peerOnline, setPeerOnline] = useState<boolean | null>(null);
     const bottomRef = useRef<HTMLDivElement>(null);
     const listRef = useRef<HTMLDivElement>(null);
+
+    const threadActingOpts = useMemo(
+        () => ({
+            sendActingChannelId: sendActingChannelId ?? null,
+            sendActingBusinessId: sendActingBusinessId ?? null,
+            actingChannelPreview: actingChannelPreview ?? null,
+            actingBusinessPreview: actingBusinessPreview ?? null,
+        }),
+        [sendActingChannelId, sendActingBusinessId, actingChannelPreview, actingBusinessPreview]
+    );
 
     useEffect(() => {
         supabase.auth.getSession().then(({ data }) => {
@@ -199,13 +328,14 @@ export function MensajesThread({
                     const { data: session } = await supabase.auth.getSession();
                     const tok = session.session?.access_token;
                     if (!tok) return;
-                    const res = await fetch(`/api/dm/conversations/${conversationId}/messages?limit=1`, {
+                    const res = await fetch(`/api/dm/conversations/${conversationId}/messages?limit=40`, {
                         headers: { authorization: `Bearer ${tok}` },
                     });
                     const j = await res.json().catch(() => ({}));
-                    const last = j.messages?.[j.messages.length - 1];
-                    if (last && last.id === id) {
-                        appendMessage(last);
+                    const list: Msg[] = Array.isArray(j.messages) ? j.messages : [];
+                    const found = list.find((x) => x.id === id);
+                    if (found) {
+                        appendMessage(found);
                     } else {
                         const sid = row.sender_id as string;
                         const snippet: SenderSnippet =
@@ -317,7 +447,12 @@ export function MensajesThread({
                     authorization: `Bearer ${token}`,
                     'Content-Type': 'application/json',
                 },
-                body: JSON.stringify({ body: t, attachments: pending }),
+                body: JSON.stringify({
+                    body: t,
+                    attachments: pending,
+                    ...(sendActingBusinessId ? { actingBusinessProfileId: sendActingBusinessId } : {}),
+                    ...(sendActingChannelId ? { actingChannelId: sendActingChannelId } : {}),
+                }),
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data.error || 'Error');
@@ -355,8 +490,12 @@ export function MensajesThread({
                             title="Ver perfil"
                         >
                             <div className="h-10 w-10 rounded-full overflow-hidden bg-gray-200 ring-1 ring-gray-100">
-                                {peerProfile.avatar_url ? (
-                                    <img src={peerProfile.avatar_url} alt="" className="h-full w-full object-cover" />
+                                {threadAvatarUrl || peerProfile.avatar_url ? (
+                                    <img
+                                        src={threadAvatarUrl || peerProfile.avatar_url || ''}
+                                        alt=""
+                                        className="h-full w-full object-cover"
+                                    />
                                 ) : (
                                     <div className="h-full w-full flex items-center justify-center text-sm font-bold text-gray-500">
                                         {peerLabel[0]?.toUpperCase() ?? '?'}
@@ -374,12 +513,20 @@ export function MensajesThread({
                                 />
                             ) : null}
                         </Link>
+                    ) : threadAvatarUrl ? (
+                        <div className="relative shrink-0 h-10 w-10 rounded-full overflow-hidden bg-gray-200 ring-1 ring-gray-100">
+                            <img src={threadAvatarUrl} alt="" className="h-full w-full object-cover" />
+                        </div>
                     ) : null}
                     <div className="min-w-0 flex-1">
                         <p className="font-bold text-gray-900 truncate">{peerLabel}</p>
                         <p className="text-[11px] text-gray-500">
                             {!peerProfile?.id
-                                ? 'Mensajes privados'
+                                ? threadInboxKind === 'channel'
+                                    ? 'Canal'
+                                    : threadInboxKind === 'business'
+                                      ? 'Empresa'
+                                      : 'Mensajes privados'
                                 : peerOnline === null
                                   ? 'Comprobando estado…'
                                   : peerOnline
@@ -422,15 +569,18 @@ export function MensajesThread({
                 ) : (
                     messages.map((m) => {
                         const mine = m.sender_id === me;
-                        const sender = resolveSenderSnippet(m, me, myProfile, peerProfile);
-                        const label = mine ? dmSenderLabel(myProfile) || 'Tú' : dmSenderLabel(sender);
-                        const profileHref = `/perfil/${encodeURIComponent(sender.id)}`;
+                        const sender = resolveSenderSnippetForThread(m, me, myProfile, peerProfile, threadActingOpts);
+                        let label = dmSenderLabel(sender);
+                        if (mine && (label === 'Usuario' || !label.trim())) label = 'Tú';
+                        const profileHref = senderLinkHref(sender);
+                        const avatarUrl = sender.avatar_url;
 
                         return (
                             <div
                                 key={m.id}
-                                className={`flex items-end ${mine ? 'justify-end' : 'justify-start'}`}
+                                className={`flex items-end gap-2 ${mine ? 'justify-end' : 'justify-start'}`}
                             >
+                                {!mine ? <MessageAvatar url={avatarUrl} label={label} /> : null}
                                 <div className={`min-w-0 max-w-[min(85%,28rem)] flex flex-col gap-0.5 ${mine ? 'items-end' : 'items-start'}`}>
                                     <Link
                                         href={profileHref}
@@ -478,6 +628,7 @@ export function MensajesThread({
                                         <p className="text-[10px] mt-1 text-gray-400">{formatDmTime(m.created_at)}</p>
                                     </div>
                                 </div>
+                                {mine ? <MessageAvatar url={avatarUrl} label={label} /> : null}
                             </div>
                         );
                     })
@@ -504,6 +655,39 @@ export function MensajesThread({
                     ))}
                 </div>
             )}
+
+            {(sendActingChannelId && actingChannelPreview) || (sendActingBusinessId && actingBusinessPreview) ? (
+                <div className="shrink-0 px-3 pt-2 pb-1.5 border-t border-gray-100 bg-[#fafafa] flex items-center gap-2">
+                    <span className="text-[10px] text-gray-500 shrink-0">Enviando como</span>
+                    {sendActingChannelId && actingChannelPreview ? (
+                        <>
+                            <MessageAvatar
+                                url={actingChannelPreview.avatar_url}
+                                label={actingChannelPreview.displayName}
+                            />
+                            <span className="text-xs font-semibold text-gray-800 truncate min-w-0">
+                                {actingChannelPreview.displayName}
+                            </span>
+                            <span className="text-[10px] text-pink-600 font-medium ml-auto shrink-0 hidden sm:inline">
+                                Canal
+                            </span>
+                        </>
+                    ) : sendActingBusinessId && actingBusinessPreview ? (
+                        <>
+                            <MessageAvatar
+                                url={actingBusinessPreview.avatar_url}
+                                label={actingBusinessPreview.name}
+                            />
+                            <span className="text-xs font-semibold text-gray-800 truncate min-w-0">
+                                {actingBusinessPreview.name}
+                            </span>
+                            <span className="text-[10px] text-pink-600 font-medium ml-auto shrink-0 hidden sm:inline">
+                                Empresa
+                            </span>
+                        </>
+                    ) : null}
+                </div>
+            ) : null}
 
             <div className="shrink-0 p-3 border-t border-gray-200 bg-white flex items-end gap-2">
                 <input

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireAuth } from '@/lib/auth/middleware';
+import { requireAuth, tryRequireAuth } from '@/lib/auth/middleware';
 import { UnauthorizedError } from '@/lib/utils/errors';
 import { supabaseAdminLive, supabaseAdminAuth } from '@/lib/supabase/multi-client';
 import { mergeLiveAuthProfilesPreferNewest } from '@/lib/creator/mergeProfileRows';
@@ -18,8 +18,11 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ channelId: 
         const id = String(channelId || '').trim();
         if (!id) return NextResponse.json({ error: 'Falta channelId' }, { status: 400 });
 
+        const authOpt = await tryRequireAuth(req);
+        const viewerId = authOpt?.effectiveUserId ?? null;
+
         const admin = supabaseAdminLive();
-        const resolved = await resolvePublicChannel(admin, id);
+        const resolved = await resolvePublicChannel(admin, id, { viewerUserId: viewerId });
         if ('error' in resolved) {
             return NextResponse.json({ error: resolved.error }, { status: resolved.status });
         }
@@ -100,7 +103,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ channelId:
         if (text.length > 500) return NextResponse.json({ error: 'Mensaje muy largo' }, { status: 400 });
 
         const admin = supabaseAdminLive();
-        const resolved = await resolvePublicChannel(admin, id);
+        const resolved = await resolvePublicChannel(admin, id, { viewerUserId: userId });
         if ('error' in resolved) {
             return NextResponse.json({ error: resolved.error }, { status: resolved.status });
         }

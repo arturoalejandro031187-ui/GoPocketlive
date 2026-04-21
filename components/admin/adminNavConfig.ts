@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react';
-import { LayoutDashboard, Shield, Percent, Radio, Wallet, Megaphone, ShieldAlert, Store } from 'lucide-react';
+import { LayoutDashboard, Shield, Percent, Radio, Wallet, Megaphone, ShieldAlert, Store, Users } from 'lucide-react';
 
 export type AdminNavEntry = {
     href: string;
@@ -18,6 +18,12 @@ export const ADMIN_PLATFORM_NAV: AdminNavEntry[] = [
         label: 'Inicio del panel',
         description: 'Resumen y acceso al menú de administración',
         Icon: LayoutDashboard,
+    },
+    {
+        href: '/dashboard/admin/usuarios',
+        label: 'Usuarios y GoCoins',
+        description: 'Listado, seguidores, sanciones, saldo GoCoins y compras',
+        Icon: Users,
     },
     {
         href: '/dashboard/admin/verificaciones',

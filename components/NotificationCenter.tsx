@@ -224,7 +224,7 @@ export function NotificationCenter({
       supabase.removeChannel(ch);
       clearInterval(t);
     };
-  }, [userId, load]);
+  }, [userId, load, businessProfileId]);
 
   useEffect(() => {
     if (!userId) return;

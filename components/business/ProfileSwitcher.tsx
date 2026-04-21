@@ -2,19 +2,31 @@
 
 import { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { type BusinessProfile } from './BusinessProfileContext';
 import { useActiveProfile } from '@/hooks/useBusinessProfile';
 import { ChevronDown, Plus, Store, User, Check, Building2 } from 'lucide-react';
 
+function normBusinessPathHandle(h: string) {
+    return String(h || '')
+        .replace(/^@+/, '')
+        .trim()
+        .toLowerCase();
+}
+
 export function ProfileSwitcher({ 
     userAvatar, 
     userName,
+    userId,
     compact = false
 }: { 
     userAvatar?: string | null; 
     userName?: string | null;
+    /** UUID del usuario: necesario para ir al muro personal `/perfil/...` al cambiar de modo empresa. */
+    userId?: string | null;
     compact?: boolean;
 }) {
+    const router = useRouter();
     const { activeBusinessProfile, businessProfiles, switchProfile, loading } = useActiveProfile();
     const [open, setOpen] = useState(false);
     const ref = useRef<HTMLDivElement>(null);
@@ -73,7 +85,15 @@ export function ProfileSwitcher({
                     <div className="p-2 border-b border-gray-100">
                         <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider px-2 mb-1">Perfil personal</p>
                         <button
-                            onClick={() => { switchProfile(null); setOpen(false); }}
+                            type="button"
+                            onClick={() => {
+                                switchProfile(null);
+                                setOpen(false);
+                                const uid = userId?.trim();
+                                if (uid) {
+                                    router.push(`/perfil/${encodeURIComponent(uid)}`);
+                                }
+                            }}
                             className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-colors ${!current ? 'bg-pink-50 text-pink-700' : 'hover:bg-gray-50 text-gray-700'}`}
                         >
                             <div className="w-8 h-8 rounded-full bg-gradient-to-br from-pink-500 to-purple-600 flex items-center justify-center flex-shrink-0 overflow-hidden">
@@ -96,8 +116,16 @@ export function ProfileSwitcher({
                             <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider px-2 mb-1">Mis empresas</p>
                             {businessProfiles.map((bp: BusinessProfile) => (
                                 <button
+                                    type="button"
                                     key={bp.id}
-                                    onClick={() => { switchProfile(bp); setOpen(false); }}
+                                    onClick={() => {
+                                        switchProfile(bp);
+                                        setOpen(false);
+                                        const h = normBusinessPathHandle(bp.handle);
+                                        if (h) {
+                                            router.push(`/negocio/${encodeURIComponent(h)}`);
+                                        }
+                                    }}
                                     className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-colors ${current?.id === bp.id ? 'bg-pink-50 text-pink-700' : 'hover:bg-gray-50 text-gray-700'}`}
                                 >
                                     <div className="w-8 h-8 rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center flex-shrink-0 overflow-hidden">

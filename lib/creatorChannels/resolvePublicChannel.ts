@@ -17,6 +17,9 @@ export type CreatorChannelRow = {
     canal_subscription_price_weekly: number | null;
     canal_subscription_price_monthly: number | null;
     canal_subscription_price_six_months: number | null;
+    /** Si true, solo el dueño ve el canal en rutas públicas (espectadores reciben 404). */
+    publication_paused?: boolean;
+    deletion_scheduled_at?: string | null;
 };
 
 export type OwnerProfileMini = {
@@ -24,6 +27,12 @@ export type OwnerProfileMini = {
     nickname: string;
     full_name: string;
     avatar_url: string | null;
+    /** Respaldo visual si `creator_channels` aún no tiene portada/nombre (misma fuente que el dueño ve al editar perfil). */
+    canal_name?: string | null;
+    canal_avatar_url?: string | null;
+    canal_cover_url?: string | null;
+    canal_cover_focal_x?: unknown;
+    canal_cover_focal_y?: unknown;
 };
 
 export type ResolvedPublicChannel = {
@@ -32,7 +41,47 @@ export type ResolvedPublicChannel = {
 };
 
 function numFocal(v: unknown, fallback: number): number {
-    return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+    if (typeof v === 'string' && v.trim()) {
+        const n = parseFloat(v);
+        if (Number.isFinite(n)) return n;
+    }
+    return fallback;
+}
+
+function nonEmpty(s: string | null | undefined): string | null {
+    const t = (s || '').trim();
+    return t ? t : null;
+}
+
+/**
+ * Una sola vista pública: si la fila del canal no tiene portada/logo pero el perfil sí
+ * (migración o datos previos a `creator_channels`), los espectadores ven lo mismo que el host.
+ */
+function mergeChannelWithProfileVisuals(ch: CreatorChannelRow, p: OwnerProfileMini): CreatorChannelRow {
+    const coverFromRow = nonEmpty(ch.cover_url);
+    const avatarFromRow = nonEmpty(ch.avatar_url);
+    const nameFromRow = nonEmpty(ch.display_name);
+
+    const mergedCover = coverFromRow ?? nonEmpty(p.canal_cover_url);
+    const mergedAvatar = avatarFromRow ?? nonEmpty(p.canal_avatar_url);
+    const mergedName = nameFromRow ?? nonEmpty(p.canal_name);
+
+    const focalX = coverFromRow
+        ? ch.cover_focal_x
+        : numFocal(p.canal_cover_focal_x, ch.cover_focal_x);
+    const focalY = coverFromRow
+        ? ch.cover_focal_y
+        : numFocal(p.canal_cover_focal_y, ch.cover_focal_y);
+
+    return {
+        ...ch,
+        cover_url: mergedCover,
+        avatar_url: mergedAvatar,
+        display_name: mergedName,
+        cover_focal_x: focalX,
+        cover_focal_y: focalY,
+    };
 }
 
 function mapChannelRow(row: Record<string, unknown>): CreatorChannelRow {
@@ -51,13 +100,18 @@ function mapChannelRow(row: Record<string, unknown>): CreatorChannelRow {
         canal_subscription_price_weekly: row.canal_subscription_price_weekly as number | null,
         canal_subscription_price_monthly: row.canal_subscription_price_monthly as number | null,
         canal_subscription_price_six_months: row.canal_subscription_price_six_months as number | null,
+        publication_paused: Boolean(row.publication_paused),
+        deletion_scheduled_at:
+            typeof row.deletion_scheduled_at === 'string' ? row.deletion_scheduled_at : null,
     };
 }
 
 async function loadOwner(admin: SupabaseClient, ownerId: string): Promise<OwnerProfileMini | null> {
     const { data } = await admin
         .from('profiles')
-        .select('id, nickname, full_name, avatar_url')
+        .select(
+            'id, nickname, full_name, avatar_url, canal_name, canal_avatar_url, canal_cover_url, canal_cover_focal_x, canal_cover_focal_y',
+        )
         .eq('id', ownerId)
         .maybeSingle();
     if (!data) return null;
@@ -67,8 +121,37 @@ async function loadOwner(admin: SupabaseClient, ownerId: string): Promise<OwnerP
         nickname: typeof p.nickname === 'string' ? p.nickname : '',
         full_name: typeof p.full_name === 'string' ? p.full_name : '',
         avatar_url: typeof p.avatar_url === 'string' ? p.avatar_url : null,
+        canal_name: typeof p.canal_name === 'string' ? p.canal_name : null,
+        canal_avatar_url: typeof p.canal_avatar_url === 'string' ? p.canal_avatar_url : null,
+        canal_cover_url: typeof p.canal_cover_url === 'string' ? p.canal_cover_url : null,
+        canal_cover_focal_x: p.canal_cover_focal_x,
+        canal_cover_focal_y: p.canal_cover_focal_y,
     };
 }
+
+function isSyntheticLegacyChannel(ch: CreatorChannelRow): boolean {
+    return ch.id === ch.owner_id;
+}
+
+/**
+ * Canal con publicación pausada: invisible para cualquiera que no sea el dueño.
+ */
+function applyPublicationVisibility(
+    result: ResolvedPublicChannel,
+    opts?: { viewerUserId?: string | null },
+): ResolvedPublicChannel | { error: string; status: number } {
+    const ch = result.channel;
+    if (isSyntheticLegacyChannel(ch) || !ch.publication_paused) return result;
+    const v = (opts?.viewerUserId || '').trim().toLowerCase();
+    const owner = ch.owner_id.trim().toLowerCase();
+    if (v && v === owner) return result;
+    return { error: 'Canal no disponible', status: 404 };
+}
+
+export type ResolvePublicChannelOptions = {
+    /** Usuario autenticado (JWT); el dueño sigue viendo el canal aunque esté pausado. */
+    viewerUserId?: string | null;
+};
 
 /**
  * Resuelve un canal público por:
@@ -79,6 +162,7 @@ async function loadOwner(admin: SupabaseClient, ownerId: string): Promise<OwnerP
 export async function resolvePublicChannel(
     admin: SupabaseClient,
     channelRef: string,
+    opts?: ResolvePublicChannelOptions,
 ): Promise<ResolvedPublicChannel | { error: string; status: number }> {
     const ref = String(channelRef || '').trim();
     if (!ref) return { error: 'Parámetro vacío', status: 400 };
@@ -91,7 +175,7 @@ export async function resolvePublicChannel(
                 const ch = mapChannelRow(byChannelId as Record<string, unknown>);
                 const owner = await loadOwner(admin, ch.owner_id);
                 if (!owner) return null;
-                return { channel: ch, ownerProfile: owner };
+                return { channel: mergeChannelWithProfileVisuals(ch, owner), ownerProfile: owner };
             }
             const { data: defaultForOwner, error: e2 } = await admin
                 .from('creator_channels')
@@ -104,7 +188,7 @@ export async function resolvePublicChannel(
                 const ch = mapChannelRow(defaultForOwner as Record<string, unknown>);
                 const owner = await loadOwner(admin, ch.owner_id);
                 if (!owner) return null;
-                return { channel: ch, ownerProfile: owner };
+                return { channel: mergeChannelWithProfileVisuals(ch, owner), ownerProfile: owner };
             }
             return null;
         }
@@ -115,13 +199,17 @@ export async function resolvePublicChannel(
             const ch = mapChannelRow(bySlug as Record<string, unknown>);
             const owner = await loadOwner(admin, ch.owner_id);
             if (!owner) return null;
-            return { channel: ch, ownerProfile: owner };
+            return { channel: mergeChannelWithProfileVisuals(ch, owner), ownerProfile: owner };
         }
         return null;
     };
 
     const resolved = await tryTable();
-    if (resolved) return resolved;
+    if (resolved) {
+        const vis = applyPublicationVisibility(resolved, opts);
+        if ('error' in vis) return vis;
+        return vis;
+    }
 
     // Fallback sin tabla creator_channels: comportamiento antiguo (solo perfil)
     if (!UUID_RE.test(ref)) {
@@ -145,8 +233,10 @@ export async function resolvePublicChannel(
         canal_subscription_price_weekly: row.canal_subscription_price_weekly as number | null,
         canal_subscription_price_monthly: row.canal_subscription_price_monthly as number | null,
         canal_subscription_price_six_months: row.canal_subscription_price_six_months as number | null,
+        publication_paused: false,
+        deletion_scheduled_at: null,
     };
     const owner = await loadOwner(admin, ref);
     if (!owner) return { error: 'Usuario no encontrado', status: 404 };
-    return { channel: synthetic, ownerProfile: owner };
+    return applyPublicationVisibility({ channel: synthetic, ownerProfile: owner }, opts);
 }

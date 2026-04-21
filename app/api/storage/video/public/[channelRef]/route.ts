@@ -5,6 +5,15 @@ import { resolvePublicChannel } from '@/lib/creatorChannels/resolvePublicChannel
 
 export const dynamic = 'force-dynamic';
 
+/** Misma portada/logo para todos los viewers: canal + perfil como respaldo. */
+function firstNonEmptyUrl(...candidates: (string | null | undefined)[]): string | null {
+    for (const c of candidates) {
+        const t = typeof c === 'string' ? c.trim() : '';
+        if (t) return t;
+    }
+    return null;
+}
+
 /**
  * GET /api/storage/video/public/:channelRef
  * channelRef: UUID de `creator_channels`, UUID de perfil (canal por defecto), o slug del canal.
@@ -20,7 +29,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ channelRef:
     const viewerId = auth?.effectiveUserId?.toLowerCase() ?? null;
 
     const admin = supabaseLiveDataAdmin();
-    const resolved = await resolvePublicChannel(admin, channelRef);
+    const resolved = await resolvePublicChannel(admin, channelRef, { viewerUserId: viewerId });
     if ('error' in resolved) {
         return NextResponse.json({ error: resolved.error }, { status: resolved.status });
     }
@@ -131,8 +140,8 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ channelRef:
             full_name: ownerProfile.full_name,
             avatar_url: ownerProfile.avatar_url,
             canal_name: displayName,
-            canal_avatar_url: channel.avatar_url ?? ownerProfile.avatar_url,
-            canal_cover_url: channel.cover_url,
+            canal_avatar_url: firstNonEmptyUrl(channel.avatar_url, ownerProfile.canal_avatar_url, ownerProfile.avatar_url),
+            canal_cover_url: firstNonEmptyUrl(channel.cover_url, ownerProfile.canal_cover_url),
             canal_cover_focal_x: channel.cover_focal_x,
             canal_cover_focal_y: channel.cover_focal_y,
             subscription_mode: channel.subscription_mode,

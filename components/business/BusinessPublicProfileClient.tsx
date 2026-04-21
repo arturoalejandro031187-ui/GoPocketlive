@@ -16,6 +16,7 @@ import {
     UserCheck,
     Sparkles,
     Wallet,
+    MessageCircle,
 } from 'lucide-react';
 import PostCard from '@/components/social/PostCard';
 import { PublicLiveFeedCard } from '@/components/social/PublicLiveFeedCard';
@@ -482,23 +483,32 @@ export function BusinessPublicProfileClient({ profile }: Props) {
                                 Editar negocio
                             </Link>
                         ) : !isOwner && currentUser ? (
-                            <button
-                                onClick={handleToggleFollow}
-                                disabled={followLoading}
-                                className={`mt-3 w-full py-2.5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all active:scale-95 disabled:opacity-50 ${
-                                    isFollowing
-                                        ? 'bg-gray-100 hover:bg-gray-200 text-gray-700'
-                                        : 'bg-[#E91E63] hover:bg-[#d81756] text-white shadow-md shadow-pink-200'
-                                }`}
-                            >
-                                {followLoading ? (
-                                    <Loader2 className="w-4 h-4 animate-spin" />
-                                ) : isFollowing ? (
-                                    <><UserCheck className="w-4 h-4" /> Siguiendo</>
-                                ) : (
-                                    <><UserPlus className="w-4 h-4" /> Seguir</>
-                                )}
-                            </button>
+                            <div className="mt-3 flex flex-col gap-2">
+                                <button
+                                    onClick={handleToggleFollow}
+                                    disabled={followLoading}
+                                    className={`w-full py-2.5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all active:scale-95 disabled:opacity-50 ${
+                                        isFollowing
+                                            ? 'bg-gray-100 hover:bg-gray-200 text-gray-700'
+                                            : 'bg-[#E91E63] hover:bg-[#d81756] text-white shadow-md shadow-pink-200'
+                                    }`}
+                                >
+                                    {followLoading ? (
+                                        <Loader2 className="w-4 h-4 animate-spin" />
+                                    ) : isFollowing ? (
+                                        <><UserCheck className="w-4 h-4" /> Siguiendo</>
+                                    ) : (
+                                        <><UserPlus className="w-4 h-4" /> Seguir</>
+                                    )}
+                                </button>
+                                <Link
+                                    href={`/mensajes?scope=business&businessProfileId=${encodeURIComponent(profile.id)}&peer=${encodeURIComponent(profile.owner_id)}`}
+                                    className="w-full py-2.5 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 border border-teal-200 bg-white text-teal-900 hover:bg-teal-50/80 transition-colors"
+                                >
+                                    <MessageCircle className="w-4 h-4 shrink-0 text-teal-600" />
+                                    Mensaje
+                                </Link>
+                            </div>
                         ) : null}
                     </div>
 
@@ -559,6 +569,18 @@ export function BusinessPublicProfileClient({ profile }: Props) {
                             </p>
                         </div>
                     </div>
+
+                    {!isOwner && currentUser && token ? (
+                        <div className="lg:hidden -mt-1">
+                            <Link
+                                href={`/mensajes?scope=business&businessProfileId=${encodeURIComponent(profile.id)}&peer=${encodeURIComponent(profile.owner_id)}`}
+                                className="flex w-full items-center justify-center gap-2 rounded-xl border border-teal-200 bg-white py-2.5 text-sm font-semibold text-teal-900 shadow-sm hover:bg-teal-50/80 transition-colors"
+                            >
+                                <MessageCircle className="h-4 w-4 shrink-0 text-teal-600" />
+                                Mensaje a la empresa
+                            </Link>
+                        </div>
+                    ) : null}
 
                     {isOwner && !profile.subscription_enabled ? (
                         <div className="rounded-2xl border border-dashed border-gray-200 bg-gray-50/80 p-4">

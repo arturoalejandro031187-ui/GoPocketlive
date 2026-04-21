@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase/client';
 import { Building2, ExternalLink, Loader2, Pencil } from 'lucide-react';
+import { toast } from 'sonner';
 import {
     BusinessProfileEditForm,
     type BusinessDashboardEditRow,
@@ -16,6 +17,8 @@ type Row = BusinessDashboardEditRow & {
     cover_url?: string | null;
     is_active: boolean;
     unread_notifications_count?: number;
+    publication_paused?: boolean;
+    deletion_scheduled_at?: string | null;
 };
 
 function NegociosInner() {
@@ -27,6 +30,7 @@ function NegociosInner() {
     const [loading, setLoading] = useState(true);
     const [err, setErr] = useState<string | null>(null);
     const [token, setToken] = useState<string | null>(null);
+    const [actionId, setActionId] = useState<string | null>(null);
 
     const reload = useCallback(async () => {
         setLoading(true);
@@ -58,6 +62,33 @@ function NegociosInner() {
     }, [reload]);
 
     const editing = highlightId ? rows.find((p) => p.id === highlightId) : undefined;
+
+    const patchBusiness = useCallback(
+        async (profileId: string, body: Record<string, unknown>) => {
+            if (!token) return;
+            setActionId(profileId);
+            try {
+                const res = await fetch(`/api/business-profiles/${encodeURIComponent(profileId)}`, {
+                    method: 'PATCH',
+                    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body),
+                });
+                const j = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    toast.error(typeof j.error === 'string' ? j.error : 'Error');
+                    return;
+                }
+                toast.success('Cambios guardados');
+                await reload();
+                if (j.profile) {
+                    refreshProfiles();
+                }
+            } finally {
+                setActionId(null);
+            }
+        },
+        [token, reload, refreshProfiles],
+    );
 
     const handleSaved = useCallback(
         (p: BusinessDashboardEditRow) => {
@@ -153,8 +184,22 @@ function NegociosInner() {
                                 <div className="flex-1 min-w-0">
                                     <p className="font-bold text-gray-900 truncate">{p.name}</p>
                                     <p className="text-sm text-gray-500">@{slug}</p>
+                                    {p.publication_paused ? (
+                                        <p className="text-[11px] font-bold text-amber-700 mt-1">
+                                            Publicación pausada (solo tú ves el muro público)
+                                        </p>
+                                    ) : null}
+                                    {p.deletion_scheduled_at ? (
+                                        <p className="text-[11px] font-bold text-red-600 mt-0.5">
+                                            Borrado definitivo el{' '}
+                                            {new Date(p.deletion_scheduled_at).toLocaleString('es-MX', {
+                                                dateStyle: 'medium',
+                                                timeStyle: 'short',
+                                            })}
+                                        </p>
+                                    ) : null}
                                 </div>
-                                <div className="flex flex-col sm:flex-row gap-2 shrink-0">
+                                <div className="flex flex-col sm:flex-row gap-2 shrink-0 items-stretch sm:items-end">
                                     <Link
                                         href={`/negocio/${encodeURIComponent(slug)}`}
                                         className="inline-flex items-center justify-center gap-1 rounded-xl border border-gray-200 px-3 py-2 text-xs font-bold text-gray-700 hover:bg-gray-50"
@@ -169,6 +214,49 @@ function NegociosInner() {
                                         <Pencil className="w-3.5 h-3.5" />
                                         Editar datos
                                     </Link>
+                                    <div className="flex flex-wrap gap-1.5 justify-end">
+                                        <button
+                                            type="button"
+                                            disabled={actionId === p.id}
+                                            onClick={() =>
+                                                void patchBusiness(p.id, { publication_paused: !p.publication_paused })
+                                            }
+                                            className="rounded-lg border border-gray-200 bg-gray-50 px-2 py-1.5 text-[10px] font-bold text-gray-800 hover:bg-gray-100 disabled:opacity-50"
+                                        >
+                                            {p.publication_paused ? 'Reanudar' : 'Pausar'}
+                                        </button>
+                                        {p.deletion_scheduled_at ? (
+                                            <button
+                                                type="button"
+                                                disabled={actionId === p.id}
+                                                onClick={() =>
+                                                    void patchBusiness(p.id, { cancel_scheduled_deletion: true })
+                                                }
+                                                className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1.5 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+                                            >
+                                                Cancelar borrado
+                                            </button>
+                                        ) : (
+                                            <button
+                                                type="button"
+                                                disabled={actionId === p.id}
+                                                onClick={() => {
+                                                    if (
+                                                        typeof window !== 'undefined' &&
+                                                        !window.confirm(
+                                                            'Se programará el borrado total del perfil de empresa en 7 días (contenido en R2). ¿Continuar?',
+                                                        )
+                                                    ) {
+                                                        return;
+                                                    }
+                                                    void patchBusiness(p.id, { schedule_deletion: true });
+                                                }}
+                                                className="rounded-lg border border-red-200 bg-red-50 px-2 py-1.5 text-[10px] font-bold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                                            >
+                                                Borrar en 7 días
+                                            </button>
+                                        )}
+                                    </div>
                                 </div>
                             </li>
                         );

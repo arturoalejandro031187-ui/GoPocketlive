@@ -3,6 +3,7 @@ import { requireAuth } from '@/lib/auth/middleware';
 import { UnauthorizedError } from '@/lib/utils/errors';
 import { supabaseLiveDataAdmin } from '@/lib/supabase/multi-client';
 import { normalizeChannelDisplayNameForUniqueness } from '@/lib/creatorChannels/normalizeDisplayName';
+import { deletionDueDateFromNowIso } from '@/lib/purge/deletionSchedule';
 
 export const dynamic = 'force-dynamic';
 
@@ -26,7 +27,7 @@ export async function GET(
         const { data: row, error } = await admin
             .from('creator_channels')
             .select(
-                'id, owner_id, slug, display_name, avatar_url, cover_url, cover_focal_x, cover_focal_y, is_default, created_at, subscription_mode, canal_subscription_benefits, canal_subscription_price_daily, canal_subscription_price_weekly, canal_subscription_price_monthly, canal_subscription_price_six_months',
+                'id, owner_id, slug, display_name, avatar_url, cover_url, cover_focal_x, cover_focal_y, is_default, created_at, subscription_mode, canal_subscription_benefits, canal_subscription_price_daily, canal_subscription_price_weekly, canal_subscription_price_monthly, canal_subscription_price_six_months, publication_paused, deletion_scheduled_at',
             )
             .eq('id', id)
             .eq('owner_id', userId)
@@ -151,6 +152,16 @@ export async function PATCH(
         }
         if ('canal_subscription_price_six_months' in body) {
             updates.canal_subscription_price_six_months = parsePrice(body.canal_subscription_price_six_months);
+        }
+
+        if (typeof body.publication_paused === 'boolean') {
+            updates.publication_paused = body.publication_paused;
+        }
+        if (body.cancel_scheduled_deletion === true) {
+            updates.deletion_scheduled_at = null;
+        }
+        if (body.schedule_deletion === true) {
+            updates.deletion_scheduled_at = deletionDueDateFromNowIso();
         }
 
         if (Object.keys(updates).length === 0) {

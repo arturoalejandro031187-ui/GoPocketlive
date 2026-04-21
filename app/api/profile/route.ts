@@ -181,17 +181,13 @@ export async function PUT(req: NextRequest) {
             liveAdmin.from('profiles').select('*').eq('id', user.id).maybeSingle(),
         ]);
 
-        const storedFn = sanitizePersonName(current?.first_name ?? '', NAME_FIELD_MAX);
-        const storedLn = sanitizePersonName(current?.last_name ?? '', NAME_FIELD_MAX);
-        const nameLocked = storedFn.length > 0 || storedLn.length > 0;
-
         const fnBody = validatePersonNamePart(body.first_name ?? '', 'El nombre');
         if (!fnBody.ok) return NextResponse.json({ error: fnBody.error }, { status: 400 });
         const lnBody = validatePersonNamePart(body.last_name ?? '', 'Los apellidos');
         if (!lnBody.ok) return NextResponse.json({ error: lnBody.error }, { status: 400 });
 
-        const fnValue = nameLocked ? storedFn : fnBody.value;
-        const lnValue = nameLocked ? storedLn : lnBody.value;
+        const fnValue = fnBody.value;
+        const lnValue = lnBody.value;
 
         let fullName = sanitizePersonName(body.full_name, FULL_NAME_MAX);
         if (fnValue || lnValue) {

@@ -116,6 +116,67 @@ export async function POST(req: NextRequest) {
 
         }
 
+        // ── CREATE PLATFORM PROMO (admin only, $0, sin débito — mismo esquema que create) ──
+        if (action === 'create_platform_promo') {
+            if (!(await isAdmin(user.id, admin))) {
+                return NextResponse.json({ error: 'Sin permisos' }, { status: 403 });
+            }
+
+            const ensured = await ensureUserProfilesInAuthAndLive(user);
+            if (!ensured.ok) {
+                return NextResponse.json({ error: ensured.error || 'No se pudo preparar el perfil' }, { status: 500 });
+            }
+            if (!ensured.liveOk) {
+                return NextResponse.json(
+                    {
+                        error:
+                            'No se pudo sincronizar el perfil en la base Live. Recarga o vuelve a iniciar sesión.',
+                    },
+                    { status: 503 },
+                );
+            }
+
+            const billingModel = 'fixed';
+
+            const { data: campaign, error } = await adminLive
+                .from('live_ad_campaigns')
+                .insert({
+                    type: data.type || 'overlay',
+                    title: data.title,
+                    subtitle: data.subtitle || null,
+                    caption: data.caption || null,
+                    content_url: data.content_url,
+                    target_url: data.target_url || null,
+                    cta_text: data.cta_text || 'Ver más',
+                    duration_secs: data.duration_secs || 10,
+                    frequency_mins: data.frequency_mins || 5,
+                    advertiser_name: data.advertiser_name || 'GoPocket',
+                    advertiser_id: user.id,
+                    priority: data.priority || 1,
+                    objective: data.objective || 'impressions',
+                    budget_mxn: 0,
+                    budget_spent: 0,
+                    billing_model: billingModel,
+                    cost_per_impression: (await getConfig(adminLive)).cpi || 0.05,
+                    show_in_feed: data.show_in_feed !== false,
+                    show_in_live_sidebar: data.show_in_live_sidebar !== false,
+                    is_active: true,
+                    approval_status: 'approved',
+                    impressions: 0,
+                    clicks: 0,
+                    start_date: data.start_date || null,
+                    end_date: data.end_date || null,
+                    is_platform_promo: true,
+                })
+                .select()
+                .single();
+
+            if (error) throw error;
+            if (!campaign?.id) throw new Error('La campaña no se guardó (sin id)');
+
+            return NextResponse.json({ campaign });
+        }
+
         // ── UPDATE ──────────────────────────────────────────────────────────────
         if (action === 'update') {
             const { id, ...updates } = data;
@@ -200,9 +261,12 @@ export async function POST(req: NextRequest) {
         if (action === 'deduct_budget') {
             const { campaign_id } = data;
             const { data: camp } = await adminLive.from('live_ad_campaigns')
-                .select('id, budget_mxn, budget_spent, cost_per_impression, billing_model, advertiser_id, title')
+                .select('id, budget_mxn, budget_spent, cost_per_impression, billing_model, advertiser_id, title, is_platform_promo')
                 .eq('id', campaign_id).single();
             if (!camp || camp.billing_model !== 'per_impression') return NextResponse.json({ ok: true });
+            if (camp.is_platform_promo === true) {
+                return NextResponse.json({ ok: true, skipped: 'platform_promo' });
+            }
 
             const cpi = camp.cost_per_impression || 0.05;
             const newSpent = (camp.budget_spent || 0) + cpi;

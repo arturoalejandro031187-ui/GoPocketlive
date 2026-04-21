@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase/admin';
-import { supabaseLiveDataAdmin } from '@/lib/supabase/multi-client';
+import { supabaseAdminLive, supabaseLiveDataAdmin } from '@/lib/supabase/multi-client';
+import { validateGlobalAdmin } from '@/lib/admin/adminAuth';
 
 export const dynamic = 'force-dynamic';
 
-async function isAdmin(userId: string): Promise<boolean> {
+async function isPlatformAdmin(userId: string): Promise<boolean> {
+    const { isAdmin } = await validateGlobalAdmin(userId, supabaseAdminLive());
+    if (isAdmin) return true;
     const admin = supabaseAdmin();
     const { data } = await admin.from('admin_users').select('user_id').eq('user_id', userId).maybeSingle();
     return !!data;
@@ -22,7 +25,7 @@ export async function POST(req: NextRequest) {
         const { data: { user } } = await admin.auth.getUser(token);
         if (!user) return NextResponse.json({ error: 'Token inválido' }, { status: 401 });
 
-        if (!(await isAdmin(user.id))) {
+        if (!(await isPlatformAdmin(user.id))) {
             return NextResponse.json({ error: 'Sin permisos de administrador' }, { status: 403 });
         }
 

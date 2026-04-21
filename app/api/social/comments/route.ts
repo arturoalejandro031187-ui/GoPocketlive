@@ -484,25 +484,7 @@ export async function POST(req: NextRequest) {
         });
     }
 
-    if (pf?.business_profile_id) {
-        const { data: bpOwner } = await db
-            .from('business_profiles')
-            .select('owner_id')
-            .eq('id', pf.business_profile_id)
-            .maybeSingle();
-        const ownerId = bpOwner?.owner_id as string | undefined;
-        if (ownerId && ownerId !== user.id) {
-            await emitNotification({
-                recipientId: ownerId,
-                kind: 'social_post_comment',
-                title: `${displayName} comentó tu publicación`,
-                body: snippet,
-                linkTo: postPermalink,
-                data: richData,
-                emailHtml: commentEmailHtml,
-            });
-        }
-    }
+    // Publicaciones de empresa: la alerta va solo a `business_notifications` (arriba), no duplicar en `notifications` del dueño.
 
     if (parentStr) {
         const { data: parentAuthorRow } = await db

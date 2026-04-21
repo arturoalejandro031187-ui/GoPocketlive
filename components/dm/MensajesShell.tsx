@@ -1,15 +1,21 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase/client';
-import { ChevronRight, MessageCircle, Plus, Search, Loader2, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, MessageCircle, Plus, Search, Loader2, X } from 'lucide-react';
 import { MensajesThread } from '@/components/dm/MensajesThread';
 import { formatDmTime } from '@/lib/dm/format';
+import { useBusinessProfile } from '@/hooks/useBusinessProfile';
 
 type Conv = {
     id: string;
+    inbox_kind?: string;
+    business_profile_id?: string | null;
+    channel_id?: string | null;
+    thread_title?: string | null;
+    thread_avatar_url?: string | null;
     peer: {
         id: string;
         full_name: string | null;
@@ -20,6 +26,30 @@ type Conv = {
     last_message_at: string | null;
     unread_count: number;
 };
+
+export type InboxScope =
+    | 'personal'
+    | { type: 'business'; id: string; name?: string }
+    | { type: 'channel'; id: string; name?: string };
+
+function inboxScopeFromSearch(sp: URLSearchParams): InboxScope {
+    const s = (sp.get('scope') || 'personal').toLowerCase();
+    if (s === 'business') {
+        const id = (sp.get('businessProfileId') || '').trim();
+        if (id) return { type: 'business', id };
+    }
+    if (s === 'channel') {
+        const id = (sp.get('channelId') || '').trim();
+        if (id) return { type: 'channel', id };
+    }
+    return 'personal';
+}
+
+function inboxQuery(scope: InboxScope): string {
+    if (scope === 'personal') return 'scope=personal';
+    if (scope.type === 'business') return `scope=business&businessProfileId=${encodeURIComponent(scope.id)}`;
+    return `scope=channel&channelId=${encodeURIComponent(scope.id)}`;
+}
 
 type SearchUser = { id: string; full_name: string | null; nickname: string | null; avatar_url: string | null };
 
@@ -34,9 +64,42 @@ function parseConversationId(pathname: string): string | null {
     return seg;
 }
 
-function peerLabel(p: Conv['peer']) {
+function peerLabel(p: Conv['peer'], threadTitle?: string | null) {
+    if (threadTitle?.trim()) return threadTitle.trim();
     if (!p) return 'Usuario';
     return p.full_name?.trim() || p.nickname?.replace(/^@/, '') || 'Usuario';
+}
+
+function conversationHref(c: Conv, scope: InboxScope): string {
+    const q = inboxQuery(scope);
+    return `/mensajes/${c.id}?${q}`;
+}
+
+/** Avatar compacto en el selector de bandeja (perfil, empresa o canal). */
+function BandejaScopeAvatar({
+    imageUrl,
+    label,
+    selected,
+}: {
+    imageUrl: string | null | undefined;
+    label: string;
+    selected: boolean;
+}) {
+    const initial = (label.trim()[0] || '?').toUpperCase();
+    return (
+        <span
+            className={[
+                'shrink-0 w-7 h-7 rounded-full overflow-hidden bg-gray-100 flex items-center justify-center text-[10px] font-bold text-gray-500',
+                selected ? 'ring-2 ring-pink-400 ring-offset-1' : 'ring-1 ring-gray-200',
+            ].join(' ')}
+        >
+            {imageUrl ? (
+                <img src={imageUrl} alt="" className="w-full h-full object-cover" />
+            ) : (
+                initial
+            )}
+        </span>
+    );
 }
 
 export function MensajesShell({ children }: { children: React.ReactNode }) {
@@ -44,6 +107,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
     const router = useRouter();
     const searchParams = useSearchParams();
     const conversationId = parseConversationId(pathname || '');
+    const { businessProfiles } = useBusinessProfile();
 
     const [token, setToken] = useState<string | null>(null);
     const [conversations, setConversations] = useState<Conv[]>([]);
@@ -58,10 +122,63 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
     const [peerBootstrap, setPeerBootstrap] = useState(false);
     /** Escritorio: oculta la columna de conversaciones para ampliar el hilo (se reabre con la pestaña). */
     const [listCollapsed, setListCollapsed] = useState(false);
+    const [inboxScope, setInboxScope] = useState<InboxScope>('personal');
+    const [bandejaDropdownOpen, setBandejaDropdownOpen] = useState(false);
+    const bandejaDropdownRef = useRef<HTMLDivElement>(null);
+    const [channels, setChannels] = useState<Array<{ id: string; display_name: string | null; avatar_url: string | null }>>([]);
+    const [personalBandeja, setPersonalBandeja] = useState<{ avatar_url: string | null; initialLabel: string }>({
+        avatar_url: null,
+        initialLabel: 'P',
+    });
+
+    useEffect(() => {
+        setInboxScope(inboxScopeFromSearch(searchParams));
+        setBandejaDropdownOpen(false);
+    }, [searchParams]);
+
+    useEffect(() => {
+        let cancelled = false;
+        void (async () => {
+            const { data: sessionData } = await supabase.auth.getSession();
+            const uid = sessionData.session?.user?.id;
+            if (!uid) {
+                if (!cancelled) setPersonalBandeja({ avatar_url: null, initialLabel: 'P' });
+                return;
+            }
+            const { data } = await supabase
+                .from('profiles')
+                .select('avatar_url, full_name, nickname')
+                .eq('id', uid)
+                .maybeSingle();
+            if (cancelled) return;
+            const name =
+                data?.full_name?.trim() ||
+                data?.nickname?.replace(/^@/, '').trim() ||
+                'Personal';
+            setPersonalBandeja({
+                avatar_url: data?.avatar_url ?? null,
+                initialLabel: name,
+            });
+        })();
+        return () => {
+            cancelled = true;
+        };
+    }, [token]);
 
     useEffect(() => {
         if (!conversationId) setListCollapsed(false);
     }, [conversationId]);
+
+    useEffect(() => {
+        if (!bandejaDropdownOpen) return;
+        const onDoc = (e: MouseEvent) => {
+            if (bandejaDropdownRef.current && !bandejaDropdownRef.current.contains(e.target as Node)) {
+                setBandejaDropdownOpen(false);
+            }
+        };
+        document.addEventListener('mousedown', onDoc);
+        return () => document.removeEventListener('mousedown', onDoc);
+    }, [bandejaDropdownOpen]);
 
     useEffect(() => {
         supabase.auth.getSession().then(({ data }) => setToken(data.session?.access_token ?? null));
@@ -79,7 +196,8 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
         }
         setLoadingList(true);
         try {
-            const res = await fetch('/api/dm/conversations', { headers: { authorization: `Bearer ${token}` } });
+            const q = inboxQuery(inboxScope);
+            const res = await fetch(`/api/dm/conversations?${q}`, { headers: { authorization: `Bearer ${token}` } });
             const data = await res.json().catch(() => ({}));
             setConversations(Array.isArray(data.conversations) ? data.conversations : []);
         } catch {
@@ -87,6 +205,28 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
         } finally {
             setLoadingList(false);
         }
+    }, [token, inboxScope]);
+
+    useEffect(() => {
+        if (!token) {
+            setChannels([]);
+            return;
+        }
+        let cancelled = false;
+        void (async () => {
+            try {
+                const res = await fetch('/api/creator-channels', {
+                    headers: { authorization: `Bearer ${token}` },
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!cancelled && Array.isArray(data.channels)) setChannels(data.channels);
+            } catch {
+                if (!cancelled) setChannels([]);
+            }
+        })();
+        return () => {
+            cancelled = true;
+        };
     }, [token]);
 
     useEffect(() => {
@@ -127,6 +267,9 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
         if (conversationId) return;
         if (!pathname?.endsWith('/mensajes') && pathname?.split('/').pop() !== 'mensajes') return;
 
+        const biz = (searchParams.get('businessProfileId') || '').trim();
+        const ch = (searchParams.get('channelId') || '').trim();
+
         setPeerBootstrap(true);
         (async () => {
             try {
@@ -136,11 +279,18 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                         authorization: `Bearer ${token}`,
                         'Content-Type': 'application/json',
                     },
-                    body: JSON.stringify({ peerId: peer }),
+                    body: JSON.stringify({
+                        peerId: peer,
+                        ...(biz ? { businessProfileId: biz } : {}),
+                        ...(ch ? { channelId: ch } : {}),
+                    }),
                 });
                 const data = await res.json().catch(() => ({}));
                 if (data.conversationId) {
-                    router.replace(`/mensajes/${data.conversationId}`);
+                    let q = 'scope=personal';
+                    if (ch) q = `scope=channel&channelId=${encodeURIComponent(ch)}`;
+                    else if (biz) q = `scope=business&businessProfileId=${encodeURIComponent(biz)}`;
+                    router.replace(`/mensajes/${data.conversationId}?${q}`);
                 }
             } finally {
                 setPeerBootstrap(false);
@@ -196,20 +346,26 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
         if (!token) return;
         setOpeningPeer(true);
         try {
+            const body: Record<string, string> = { peerId };
+            if (inboxScope !== 'personal' && inboxScope.type === 'business') {
+                body.businessProfileId = inboxScope.id;
+            } else if (inboxScope !== 'personal' && inboxScope.type === 'channel') {
+                body.channelId = inboxScope.id;
+            }
             const res = await fetch('/api/dm/conversations', {
                 method: 'POST',
                 headers: {
                     authorization: `Bearer ${token}`,
                     'Content-Type': 'application/json',
                 },
-                body: JSON.stringify({ peerId }),
+                body: JSON.stringify(body),
             });
             const data = await res.json().catch(() => ({}));
             if (data.conversationId) {
                 setModalOpen(false);
                 setSearchQ('');
                 await refreshList();
-                router.push(`/mensajes/${data.conversationId}`);
+                router.push(`/mensajes/${data.conversationId}?${inboxQuery(inboxScope)}`);
             }
         } finally {
             setOpeningPeer(false);
@@ -217,7 +373,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
     };
 
     const activeConv = conversations.find((c) => c.id === conversationId);
-    const activeLabel = activeConv ? peerLabel(activeConv.peer) : '';
+    const activeLabel = activeConv ? peerLabel(activeConv.peer, activeConv.thread_title) : '';
 
     const onlinePeers = useMemo(
         () =>
@@ -229,14 +385,105 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
         const s = q.trim().toLowerCase();
         if (!s) return conversations;
         return conversations.filter((c) => {
-            const label = peerLabel(c.peer).toLowerCase();
+            const label = peerLabel(c.peer, c.thread_title).toLowerCase();
             const nick = (c.peer?.nickname || '').toLowerCase();
             return label.includes(s) || nick.includes(s);
         });
     }, [conversations, q]);
 
+    /** Canal/empresa efectivos: bandeja en URL o hilo abierto (dueño puede tener scope=personal y seguir en un DM de canal). */
+    const effectiveChannelIdForDm = useMemo(() => {
+        if (inboxScope !== 'personal' && inboxScope.type === 'channel') {
+            const id = inboxScope.id;
+            if (channels.some((ch) => ch.id === id) || activeConv?.channel_id === id) return id;
+            return null;
+        }
+        const cid = activeConv?.channel_id;
+        if (cid && channels.some((ch) => ch.id === cid)) return cid;
+        return null;
+    }, [inboxScope, activeConv, channels]);
+
+    const effectiveBusinessIdForDm = useMemo(() => {
+        if (inboxScope !== 'personal' && inboxScope.type === 'business') {
+            const id = inboxScope.id;
+            if (businessProfiles.some((bp) => bp.id === id) || activeConv?.business_profile_id === id) return id;
+            return null;
+        }
+        const bid = activeConv?.business_profile_id;
+        if (bid && businessProfiles.some((bp) => bp.id === bid)) return bid;
+        return null;
+    }, [inboxScope, activeConv, businessProfiles]);
+
+    const actingChannelPreviewForThread = useMemo(() => {
+        const id = effectiveChannelIdForDm;
+        if (!id) return null;
+        const ch = channels.find((c) => c.id === id);
+        if (ch) {
+            return {
+                id: ch.id,
+                displayName: ch.display_name?.trim() || 'Canal',
+                avatar_url: ch.avatar_url,
+            };
+        }
+        if (activeConv?.channel_id === id) {
+            return {
+                id,
+                displayName: activeConv.thread_title?.trim() || 'Canal',
+                avatar_url: activeConv.thread_avatar_url,
+            };
+        }
+        return null;
+    }, [effectiveChannelIdForDm, channels, activeConv]);
+
+    const actingBusinessPreviewForThread = useMemo(() => {
+        const id = effectiveBusinessIdForDm;
+        if (!id) return null;
+        const bp = businessProfiles.find((b) => b.id === id);
+        if (bp) {
+            return {
+                id: bp.id,
+                name: bp.name,
+                avatar_url: bp.avatar_url,
+                handle: bp.handle,
+            };
+        }
+        if (activeConv?.business_profile_id === id) {
+            return {
+                id,
+                name: activeConv.thread_title?.trim() || 'Empresa',
+                avatar_url: activeConv.thread_avatar_url,
+                handle: undefined,
+            };
+        }
+        return null;
+    }, [effectiveBusinessIdForDm, businessProfiles, activeConv]);
+
     const showMobileThread = Boolean(conversationId);
     const hideDesktopList = Boolean(conversationId) && listCollapsed;
+
+    const bandejaSelectionDisplay = useMemo(() => {
+        if (inboxScope === 'personal') {
+            return {
+                label: 'Personal',
+                imageUrl: personalBandeja.avatar_url,
+                initialLabel: personalBandeja.initialLabel,
+            };
+        }
+        if (inboxScope.type === 'business') {
+            const bp = businessProfiles.find((b) => b.id === inboxScope.id);
+            return {
+                label: bp?.name || 'Empresa',
+                imageUrl: bp?.avatar_url ?? null,
+                initialLabel: bp?.name || 'E',
+            };
+        }
+        const ch = channels.find((c) => c.id === inboxScope.id);
+        return {
+            label: ch?.display_name?.trim() || 'Canal',
+            imageUrl: ch?.avatar_url ?? null,
+            initialLabel: ch?.display_name?.trim() || 'Canal',
+        };
+    }, [inboxScope, businessProfiles, channels, personalBandeja]);
 
     return (
         <div className="flex flex-col lg:flex-row lg:h-[calc(100dvh-0px)] min-h-[calc(100dvh-4rem)] -mx-0 lg:mx-0 relative">
@@ -274,6 +521,107 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                     </div>
                 </div>
 
+                <div className="px-3 pb-2 shrink-0 border-b border-gray-50">
+                    <p className="text-[10px] font-extrabold uppercase tracking-widest text-gray-400 mb-1.5">Bandeja</p>
+                    <div className="relative" ref={bandejaDropdownRef}>
+                        <button
+                            type="button"
+                            onClick={() => setBandejaDropdownOpen((o) => !o)}
+                            aria-expanded={bandejaDropdownOpen}
+                            aria-haspopup="listbox"
+                            className="w-full inline-flex items-center justify-between gap-2 rounded-xl border border-gray-200 bg-white pl-1.5 pr-2 py-1.5 text-left text-[12px] font-semibold text-gray-800 shadow-sm hover:bg-gray-50/80 transition-colors"
+                        >
+                            <span className="flex items-center gap-2 min-w-0">
+                                <BandejaScopeAvatar
+                                    imageUrl={bandejaSelectionDisplay.imageUrl}
+                                    label={bandejaSelectionDisplay.initialLabel}
+                                    selected={false}
+                                />
+                                <span className="truncate">{bandejaSelectionDisplay.label}</span>
+                            </span>
+                            <ChevronDown
+                                className={`w-4 h-4 shrink-0 text-gray-500 transition-transform ${bandejaDropdownOpen ? 'rotate-180' : ''}`}
+                                aria-hidden
+                            />
+                        </button>
+                        {bandejaDropdownOpen ? (
+                            <ul
+                                role="listbox"
+                                className="absolute left-0 right-0 z-50 mt-1 max-h-[min(16rem,calc(100dvh-12rem))] overflow-y-auto rounded-xl border border-gray-200 bg-white py-1 shadow-lg ring-1 ring-black/5"
+                            >
+                                <li role="option" aria-selected={inboxScope === 'personal'}>
+                                    <button
+                                        type="button"
+                                        className={`w-full flex items-center gap-2 px-3 py-2 text-left text-[12px] font-medium ${
+                                            inboxScope === 'personal' ? 'bg-pink-50 text-pink-900' : 'text-gray-700 hover:bg-gray-50'
+                                        }`}
+                                        onClick={() => {
+                                            router.push('/mensajes?scope=personal');
+                                            setBandejaDropdownOpen(false);
+                                        }}
+                                    >
+                                        <BandejaScopeAvatar
+                                            imageUrl={personalBandeja.avatar_url}
+                                            label={personalBandeja.initialLabel}
+                                            selected={inboxScope === 'personal'}
+                                        />
+                                        <span className="truncate">Personal</span>
+                                    </button>
+                                </li>
+                                {businessProfiles.map((bp) => {
+                                    const sel =
+                                        inboxScope !== 'personal' && inboxScope.type === 'business' && inboxScope.id === bp.id;
+                                    return (
+                                        <li key={bp.id} role="option" aria-selected={sel}>
+                                            <button
+                                                type="button"
+                                                className={`w-full flex items-center gap-2 px-3 py-2 text-left text-[12px] font-medium ${
+                                                    sel ? 'bg-pink-50 text-pink-900' : 'text-gray-700 hover:bg-gray-50'
+                                                }`}
+                                                onClick={() => {
+                                                    router.push(
+                                                        `/mensajes?scope=business&businessProfileId=${encodeURIComponent(bp.id)}`,
+                                                    );
+                                                    setBandejaDropdownOpen(false);
+                                                }}
+                                            >
+                                                <BandejaScopeAvatar imageUrl={bp.avatar_url} label={bp.name} selected={sel} />
+                                                <span className="truncate">{bp.name}</span>
+                                            </button>
+                                        </li>
+                                    );
+                                })}
+                                {channels.map((ch) => {
+                                    const sel =
+                                        inboxScope !== 'personal' &&
+                                        inboxScope.type === 'channel' &&
+                                        inboxScope.id === ch.id;
+                                    const label = ch.display_name?.trim() || 'Canal';
+                                    return (
+                                        <li key={ch.id} role="option" aria-selected={sel}>
+                                            <button
+                                                type="button"
+                                                className={`w-full flex items-center gap-2 px-3 py-2 text-left text-[12px] font-medium ${
+                                                    sel ? 'bg-pink-50 text-pink-900' : 'text-gray-700 hover:bg-gray-50'
+                                                }`}
+                                                onClick={() => {
+                                                    router.push(
+                                                        `/mensajes?scope=channel&channelId=${encodeURIComponent(ch.id)}`,
+                                                    );
+                                                    setBandejaDropdownOpen(false);
+                                                }}
+                                            >
+                                                <BandejaScopeAvatar imageUrl={ch.avatar_url} label={label} selected={sel} />
+                                                <span className="truncate">{label}</span>
+                                            </button>
+                                        </li>
+                                    );
+                                })}
+                            </ul>
+                        ) : null}
+                    </div>
+                </div>
+
                 <div className="px-3 pt-3 pb-2 shrink-0">
                     <p className="text-[10px] font-extrabold uppercase tracking-widest text-gray-400 mb-2">
                         En línea
@@ -289,7 +637,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                                 return (
                                     <Link
                                         key={c.id}
-                                        href={`/mensajes/${c.id}`}
+                                        href={conversationHref(c, inboxScope)}
                                         className="flex flex-col items-center gap-1 shrink-0 w-14"
                                     >
                                         <div className="relative shrink-0">
@@ -298,7 +646,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                                                     <img src={p.avatar_url} alt="" className="w-full h-full object-cover" />
                                                 ) : (
                                                     <div className="w-full h-full bg-gradient-to-br from-gray-200 to-gray-300 flex items-center justify-center text-sm font-bold text-gray-600">
-                                                        {peerLabel(c.peer)[0]?.toUpperCase()}
+                                                        {peerLabel(c.peer, c.thread_title)[0]?.toUpperCase()}
                                                     </div>
                                                 )}
                                             </div>
@@ -332,7 +680,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                                 return (
                                     <li key={c.id}>
                                         <Link
-                                            href={`/mensajes/${c.id}`}
+                                            href={conversationHref(c, inboxScope)}
                                             className={[
                                                 'flex items-center gap-3 px-3 py-2.5 rounded-xl transition-colors',
                                                 active ? 'bg-pink-50 ring-1 ring-pink-100' : 'hover:bg-gray-50',
@@ -344,7 +692,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                                                         <img src={p.avatar_url} alt="" className="w-full h-full object-cover" />
                                                     ) : (
                                                         <div className="w-full h-full flex items-center justify-center text-sm font-bold text-gray-500">
-                                                            {peerLabel(p)[0]?.toUpperCase()}
+                                                            {peerLabel(p, c.thread_title)[0]?.toUpperCase()}
                                                         </div>
                                                     )}
                                                 </div>
@@ -353,7 +701,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                                             <div className="min-w-0 flex-1">
                                                 <div className="flex justify-between gap-2 items-baseline">
                                                     <span className="font-semibold text-sm text-gray-900 truncate">
-                                                        {peerLabel(p)}
+                                                        {peerLabel(p, c.thread_title)}
                                                     </span>
                                                     <span className="text-[10px] text-gray-400 shrink-0">
                                                         {formatDmTime(c.last_message_at)}
@@ -404,7 +752,13 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                         conversationId={conversationId}
                         peerLabel={activeLabel || 'Chat'}
                         peerProfile={activeConv?.peer ?? null}
-                        onBackMobile={() => router.push('/mensajes')}
+                        threadAvatarUrl={activeConv?.thread_avatar_url ?? null}
+                        threadInboxKind={activeConv?.inbox_kind ?? null}
+                        sendActingBusinessId={effectiveBusinessIdForDm}
+                        sendActingChannelId={effectiveChannelIdForDm}
+                        actingChannelPreview={actingChannelPreviewForThread}
+                        actingBusinessPreview={actingBusinessPreviewForThread}
+                        onBackMobile={() => router.push(`/mensajes?${inboxQuery(inboxScope)}`)}
                         onCollapseList={() => setListCollapsed(true)}
                     />
                 ) : (

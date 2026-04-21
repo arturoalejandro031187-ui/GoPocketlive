@@ -14,6 +14,8 @@ interface ChRow {
     avatar_url?: string | null;
     is_default?: boolean;
     created_at?: string;
+    publication_paused?: boolean;
+    deletion_scheduled_at?: string | null;
 }
 
 export default function MisCanalesPage() {
@@ -22,6 +24,7 @@ export default function MisCanalesPage() {
     const [channels, setChannels] = useState<ChRow[]>([]);
     const [name, setName] = useState('');
     const [busy, setBusy] = useState(false);
+    const [actionId, setActionId] = useState<string | null>(null);
 
     const authHeaders = useCallback(() => {
         if (!token) return null;
@@ -102,6 +105,28 @@ export default function MisCanalesPage() {
             await load();
         } finally {
             setBusy(false);
+        }
+    }
+
+    async function patchChannel(channelId: string, body: Record<string, unknown>) {
+        const h = authHeaders();
+        if (!h) return;
+        setActionId(channelId);
+        try {
+            const res = await fetch(`/api/creator-channels/${encodeURIComponent(channelId)}`, {
+                method: 'PATCH',
+                headers: { ...h, 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+            });
+            const j = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                toast.error(typeof j.error === 'string' ? j.error : 'Error');
+                return;
+            }
+            toast.success('Cambios guardados');
+            await load();
+        } finally {
+            setActionId(null);
         }
     }
 
@@ -215,9 +240,24 @@ export default function MisCanalesPage() {
                                         /canal/{c.slug}
                                         {c.is_default ? ' · principal' : ''}
                                     </p>
+                                    {c.publication_paused ? (
+                                        <p className="text-[11px] font-bold text-amber-700 mt-0.5">
+                                            Publicación pausada (solo tú ves el canal público)
+                                        </p>
+                                    ) : null}
+                                    {c.deletion_scheduled_at ? (
+                                        <p className="text-[11px] font-bold text-red-600 mt-0.5">
+                                            Borrado definitivo el{' '}
+                                            {new Date(c.deletion_scheduled_at).toLocaleString('es-MX', {
+                                                dateStyle: 'medium',
+                                                timeStyle: 'short',
+                                            })}
+                                        </p>
+                                    ) : null}
                                     </div>
                                 </div>
-                                <div className="flex flex-wrap items-center gap-2">
+                                <div className="flex flex-col items-end gap-2">
+                                <div className="flex flex-wrap items-center justify-end gap-2">
                                     <Link
                                         href={`/dashboard/canal-videos?channel=${encodeURIComponent(c.id)}`}
                                         className="text-xs font-bold text-[#E91E63] hover:underline"
@@ -231,6 +271,48 @@ export default function MisCanalesPage() {
                                     >
                                         Ver público
                                     </Link>
+                                </div>
+                                <div className="flex flex-wrap justify-end gap-1.5">
+                                    <button
+                                        type="button"
+                                        disabled={actionId === c.id}
+                                        onClick={() =>
+                                            void patchChannel(c.id, { publication_paused: !c.publication_paused })
+                                        }
+                                        className="rounded-lg border border-gray-200 bg-gray-50 px-2 py-1 text-[10px] font-bold text-gray-700 hover:bg-gray-100 disabled:opacity-50"
+                                    >
+                                        {c.publication_paused ? 'Reanudar publicación' : 'Pausar publicación'}
+                                    </button>
+                                    {c.deletion_scheduled_at ? (
+                                        <button
+                                            type="button"
+                                            disabled={actionId === c.id}
+                                            onClick={() => void patchChannel(c.id, { cancel_scheduled_deletion: true })}
+                                            className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+                                        >
+                                            Cancelar borrado
+                                        </button>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            disabled={actionId === c.id}
+                                            onClick={() => {
+                                                if (
+                                                    typeof window !== 'undefined' &&
+                                                    !window.confirm(
+                                                        'Se programará el borrado total del canal en 7 días (vídeos R2 incluidos). ¿Continuar?',
+                                                    )
+                                                ) {
+                                                    return;
+                                                }
+                                                void patchChannel(c.id, { schedule_deletion: true });
+                                            }}
+                                            className="rounded-lg border border-red-200 bg-red-50 px-2 py-1 text-[10px] font-bold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                                        >
+                                            Programar eliminación (7 días)
+                                        </button>
+                                    )}
+                                </div>
                                 </div>
                             </li>
                             );
