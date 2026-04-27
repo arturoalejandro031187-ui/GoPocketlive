@@ -5,7 +5,7 @@ import Image from 'next/image';
 import { supabase } from '@/lib/supabase/client';
 import {
     Smile, Sparkles, ShoppingCart, Check,
-    Search, Crown
+    Search, Crown, Smartphone, Download
 } from 'lucide-react';
 
 /* ─── Catálogo local (base de datos en Supabase + seed hardcoded) ─────────── */
@@ -31,6 +31,30 @@ interface EmojiPack {
     rarity: 'común' | 'raro' | 'épico' | 'legendario';
     gradient: string;
 }
+
+/* Pack Husky Kawaii — 6 huskies tiernos */
+const PACK_HUSKY_KAWAII: EmojiPack = {
+    id: 'husky-kawaii-v1',
+    name: 'Husky Kawaii',
+    description: '¡Los huskies más tiernos han llegado! 6 expresiones Kawaii para derretir corazones en tus lives. 🐾✨',
+    category: 'stickers',
+    price_coins: 350,
+    preview_emoji: '🐶',
+    preview_image: '/emojis/husky-kawaii/HUSKY KAWAI LETRERO.jpg',
+    is_featured: true,
+    is_new: true,
+    rarity: 'épico',
+    gradient: 'from-blue-400 via-indigo-300 to-cyan-500',
+    tags: ['husky', 'kawaii', 'perritos', 'cute', 'nuevo'],
+    reactions: [
+        { name: 'Husky Dormido',    emoji: '😴', image: '/emojis/husky-kawaii/DORMIDO.png' },
+        { name: 'Husky Feliz',      emoji: '😄', image: '/emojis/husky-kawaii/FELIZ.png' },
+        { name: 'Husky Amigos',     emoji: '🫂', image: '/emojis/husky-kawaii/FRIENDS.png' },
+        { name: 'Husky Invierno',   emoji: '❄️', image: '/emojis/husky-kawaii/INVERNAL.png' },
+        { name: 'Husky Jugando',    emoji: '⚽', image: '/emojis/husky-kawaii/JUGANDO.png' },
+        { name: 'Husky Hola',       emoji: '👋', image: '/emojis/husky-kawaii/KONICHIGUA.png' },
+    ],
+};
 
 /* Pack Chetitos — 12 emojis crunchies y picantes */
 const PACK_CHETITOS: EmojiPack = {
@@ -93,6 +117,7 @@ const PACK_CAPIBARAS: EmojiPack = {
 };
 
 const LOCAL_PACKS: EmojiPack[] = [
+    PACK_HUSKY_KAWAII,
     PACK_CHETITOS,
     {
         id: 'cat-pack-v1',
@@ -340,6 +365,17 @@ export default function TiendaEmojisPage() {
     const [purchasing, setPurchasing] = useState<string | null>(null);
     const [purchaseSuccess, setPurchaseSuccess] = useState<string | null>(null);
 
+    type AndroidPublic = {
+        available: boolean;
+        version_name?: string;
+        version_code?: number;
+        download_url?: string;
+        file_size_bytes?: number | null;
+        release_notes?: string | null;
+        published_at?: string;
+    };
+    const [androidApp, setAndroidApp] = useState<AndroidPublic | null>(null);
+
     /* ── Auth, balance y packs comprados ──────────────────────── */
     useEffect(() => {
         supabase.auth.getSession().then(({ data }) => {
@@ -350,6 +386,21 @@ export default function TiendaEmojisPage() {
                 fetchOwnedPacks(token);
             }
         });
+    }, []);
+
+    useEffect(() => {
+        let cancelled = false;
+        fetch('/api/mobile-app/android')
+            .then(r => r.json())
+            .then((data: AndroidPublic) => {
+                if (!cancelled) setAndroidApp(data);
+            })
+            .catch(() => {
+                if (!cancelled) setAndroidApp({ available: false });
+            });
+        return () => {
+            cancelled = true;
+        };
     }, []);
 
     const fetchBalance = async (token: string) => {
@@ -464,7 +515,7 @@ export default function TiendaEmojisPage() {
                 {/* ── Featured Banner (Pack Chetitos) ────────────────── */}
                 <div
                     className="relative rounded-3xl overflow-hidden mb-8 cursor-pointer group"
-                    onClick={() => setSelectedPack(PACK_CHETITOS)}
+                    onClick={() => setSelectedPack(PACK_HUSKY_KAWAII)}
                 >
                     <div className="absolute inset-0 bg-gradient-to-r from-orange-600 via-red-500 to-amber-500 opacity-95" />
                     <div className="absolute inset-0" style={{ backgroundImage: 'radial-gradient(circle at 80% 50%, rgba(255,255,255,0.12) 0%, transparent 60%)' }} />
@@ -472,11 +523,11 @@ export default function TiendaEmojisPage() {
                         {/* Imagen principal del pack */}
                         <div className="relative shrink-0 group-hover:scale-105 transition-transform duration-300 drop-shadow-2xl">
                             <Image
-                                src="/emojis/chetitos/chetito_lit.png"
-                                alt="Pack Chetitos"
-                                width={90}
-                                height={90}
-                                className="object-contain"
+                                src="/emojis/husky-kawaii/HUSKY KAWAI LETRERO.jpg"
+                                alt="Pack Husky Kawaii"
+                                width={120}
+                                height={80}
+                                className="object-contain rounded-xl"
                             />
                         </div>
                         <div className="text-center sm:text-left flex-1">
@@ -484,29 +535,29 @@ export default function TiendaEmojisPage() {
                                 <span className="bg-white/25 text-white text-[10px] font-bold uppercase tracking-widest px-2 py-1 rounded-full">✨ DESTACADO</span>
                                 <span className="bg-white/25 text-white text-[10px] font-bold uppercase tracking-widest px-2 py-1 rounded-full">🆕 NUEVO</span>
                             </div>
-                            <h2 className="text-3xl font-black text-white drop-shadow-sm mb-1">Pack Chetitos</h2>
-                            <p className="text-white/85 text-sm mb-4 max-w-md">¡El sabor más picante ha llegado! 12 emojis crunchies y picantes para darle fuego a tus lives. 🔥🌶️</p>
+                            <h2 className="text-3xl font-black text-white drop-shadow-sm mb-1">Pack Husky Kawaii</h2>
+                            <p className="text-white/85 text-sm mb-4 max-w-md">¡Los huskies más tiernos han llegado! 6 expresiones Kawaii para derretir corazones en tus lives. 🐾✨</p>
                             {/* Preview de todos los emojis del pack */}
                             <div className="flex flex-wrap gap-3 mb-6">
-                                {PACK_CHETITOS.reactions.map((r, i) => (
+                                {PACK_HUSKY_KAWAII.reactions.map((r, i) => (
                                     <EmojiThumb key={i} reaction={r} size="sm" />
                                 ))}
                             </div>
                             <div className="flex items-center justify-center sm:justify-start gap-3 flex-wrap">
                                 <div className="flex items-center gap-2 bg-white/20 rounded-full px-4 py-2 backdrop-blur-sm">
                                     <span className="text-yellow-200 text-sm">🪙</span>
-                                    <span className="text-white font-black text-xl">{PACK_CHETITOS.price_coins}</span>
+                                    <span className="text-white font-black text-xl">{PACK_HUSKY_KAWAII.price_coins}</span>
                                     <span className="text-white/70 text-xs">GoCoins</span>
                                 </div>
                                 <button
-                                    onClick={(e) => { e.stopPropagation(); handleBuy(PACK_CHETITOS); }}
-                                    disabled={ownedPacks.has(PACK_CHETITOS.id) || purchasing === PACK_CHETITOS.id}
-                                    className="flex items-center gap-2 bg-white text-orange-600 font-bold text-sm px-6 py-2.5 rounded-full hover:bg-orange-50 transition-all shadow-lg disabled:opacity-60 active:scale-95"
+                                    onClick={(e) => { e.stopPropagation(); handleBuy(PACK_HUSKY_KAWAII); }}
+                                    disabled={ownedPacks.has(PACK_HUSKY_KAWAII.id) || purchasing === PACK_HUSKY_KAWAII.id}
+                                    className="flex items-center gap-2 bg-white text-blue-600 font-bold text-sm px-6 py-2.5 rounded-full hover:bg-blue-50 transition-all shadow-lg disabled:opacity-60 active:scale-95"
                                 >
-                                    {ownedPacks.has(PACK_CHETITOS.id) ? (
+                                    {ownedPacks.has(PACK_HUSKY_KAWAII.id) ? (
                                         <><Check className="w-4 h-4" /> Obtenido</>
-                                    ) : purchasing === PACK_CHETITOS.id ? (
-                                        <span className="inline-block w-4 h-4 border-2 border-orange-600 border-t-transparent rounded-full animate-spin" />
+                                    ) : purchasing === PACK_HUSKY_KAWAII.id ? (
+                                        <span className="inline-block w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
                                     ) : (
                                         <><ShoppingCart className="w-4 h-4" /> Comprar Pack</>
                                     )}
@@ -515,6 +566,57 @@ export default function TiendaEmojisPage() {
                         </div>
                     </div>
                 </div>
+
+                {/* ── App Android (descarga directa) ─────────────────── */}
+                {androidApp && (
+                    <div className="mb-8 rounded-2xl border border-emerald-500/25 bg-gradient-to-br from-emerald-950/40 to-[#1a1730] overflow-hidden">
+                        <div className="p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center gap-4">
+                            <div className="flex items-center gap-3 shrink-0">
+                                <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center">
+                                    <Smartphone className="w-6 h-6 text-emerald-300" />
+                                </div>
+                                <div>
+                                    <h2 className="text-white font-bold text-lg leading-tight">App GoPocket (Android)</h2>
+                                    <p className="text-emerald-200/70 text-xs mt-0.5">Instala la app oficial desde aquí</p>
+                                </div>
+                            </div>
+                            <div className="flex-1 min-w-0">
+                                {androidApp.available && androidApp.download_url ? (
+                                    <>
+                                        <p className="text-white/90 text-sm mb-1">
+                                            Versión{' '}
+                                            <span className="font-bold text-emerald-300">{androidApp.version_name}</span>
+                                            {androidApp.version_code != null && (
+                                                <span className="text-white/50 text-xs ml-1">({androidApp.version_code})</span>
+                                            )}
+                                        </p>
+                                        {androidApp.file_size_bytes != null && (
+                                            <p className="text-white/40 text-[11px] mb-2">
+                                                Tamaño aprox.{' '}
+                                                {(androidApp.file_size_bytes / (1024 * 1024)).toFixed(1)} MB
+                                            </p>
+                                        )}
+                                        {androidApp.release_notes && (
+                                            <p className="text-white/55 text-xs line-clamp-2 mb-3">{androidApp.release_notes}</p>
+                                        )}
+                                        <a
+                                            href={androidApp.download_url}
+                                            download
+                                            className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-white font-bold text-sm px-5 py-2.5 shadow-lg shadow-emerald-900/40 transition-colors"
+                                        >
+                                            <Download className="w-4 h-4" />
+                                            Descargar APK
+                                        </a>
+                                    </>
+                                ) : (
+                                    <p className="text-white/50 text-sm">
+                                        Pronto podrás descargar la app desde aquí. Vuelve más tarde.
+                                    </p>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                )}
 
                 {/* ── Filtros + Buscador ───────────────────────────────── */}
                 <div className="flex flex-col sm:flex-row gap-3 mb-6">
