@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireGlobalAdminApi } from '@/lib/admin/requireGlobalAdminApi';
+import { requireGlobalOrStaffMenuApi } from '@/lib/admin/requireGlobalAdminApi';
 
 export const dynamic = 'force-dynamic';
 
@@ -7,7 +7,7 @@ export const dynamic = 'force-dynamic';
  * GET /api/admin/users/[userId]/subscriptions — suscripciones de canal y de muros de negocio (como suscriptor).
  */
 export async function GET(req: NextRequest, ctx: { params: Promise<{ userId: string }> }) {
-    const auth = await requireGlobalAdminApi(req);
+    const auth = await requireGlobalOrStaffMenuApi(req, 'admin_usuarios');
     if (auth instanceof NextResponse) return auth;
     const { db } = auth;
 

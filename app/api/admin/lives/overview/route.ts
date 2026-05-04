@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireAdmin } from '@/lib/auth/middleware';
+import { requireAdminForLiveData } from '@/lib/auth/middleware';
 import { buildAdminSessionsOverview } from '@/lib/live/build-admin-sessions-overview';
 
 export const dynamic = 'force-dynamic';
@@ -10,7 +10,7 @@ export const dynamic = 'force-dynamic';
  */
 export async function GET(req: NextRequest) {
     try {
-        await requireAdmin(req);
+        await requireAdminForLiveData(req, { staffMenuKey: 'admin_lives' });
         const data = await buildAdminSessionsOverview(300);
         return NextResponse.json(data);
     } catch (e: any) {

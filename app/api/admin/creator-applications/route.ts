@@ -36,7 +36,7 @@ function pickExportedProfile(row: Record<string, unknown>) {
 
 export async function GET(req: NextRequest) {
     try {
-        await requireAdminForLiveData(req);
+        await requireAdminForLiveData(req, { staffMenuKey: 'admin_verificaciones' });
         const { searchParams } = new URL(req.url);
         const status = (searchParams.get('status') || 'pending').toLowerCase();
         const q = searchParams.get('q')?.trim() || '';
@@ -112,7 +112,7 @@ export async function GET(req: NextRequest) {
 /** POST { userId, action, note? } */
 export async function POST(req: NextRequest) {
     try {
-        const auth = await requireAdminForLiveData(req);
+        const auth = await requireAdminForLiveData(req, { staffMenuKey: 'admin_verificaciones' });
         const body = await req.json().catch(() => ({}));
         const userId = String(body.userId || '').trim();
         const action = String(body.action || '').trim();

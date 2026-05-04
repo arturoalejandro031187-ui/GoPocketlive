@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireGlobalAdminApi } from '@/lib/admin/requireGlobalAdminApi';
+import { requireGlobalOrStaffMenuApi } from '@/lib/admin/requireGlobalAdminApi';
 import { getRegistrationEmailsByUserIds } from '@/lib/admin/getRegistrationEmailsByUserIds';
 
 export const dynamic = 'force-dynamic';
@@ -8,7 +8,7 @@ export const dynamic = 'force-dynamic';
  * GET /api/admin/users/[userId] — resumen admin: perfil, conteos, sanción activa.
  */
 export async function GET(req: NextRequest, ctx: { params: Promise<{ userId: string }> }) {
-    const auth = await requireGlobalAdminApi(req);
+    const auth = await requireGlobalOrStaffMenuApi(req, 'admin_usuarios');
     if (auth instanceof NextResponse) return auth;
     const { db } = auth;
 

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireGlobalAdminApi } from '@/lib/admin/requireGlobalAdminApi';
+import { requireGlobalOrStaffMenuApi } from '@/lib/admin/requireGlobalAdminApi';
 import { supabaseLiveDataAdmin } from '@/lib/supabase/multi-client';
 
 export const dynamic = 'force-dynamic';
@@ -9,7 +9,7 @@ export const dynamic = 'force-dynamic';
  * body: { ledger_entry_id: uuid, note?: string } — revierte una fila del libro (solo movimientos registrados ahí).
  */
 export async function POST(req: NextRequest, ctx: { params: Promise<{ userId: string }> }) {
-    const auth = await requireGlobalAdminApi(req);
+    const auth = await requireGlobalOrStaffMenuApi(req, 'admin_usuarios');
     if (auth instanceof NextResponse) return auth;
     const { user: adminUser } = auth;
 

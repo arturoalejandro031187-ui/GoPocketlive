@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireGlobalAdminApi } from '@/lib/admin/requireGlobalAdminApi';
+import { requireGlobalOrStaffMenuApi } from '@/lib/admin/requireGlobalAdminApi';
 import { getRegistrationEmailsByUserIds } from '@/lib/admin/getRegistrationEmailsByUserIds';
 
 export const dynamic = 'force-dynamic';
@@ -12,7 +12,7 @@ const MAX_PAGE_SIZE = 100;
  * Lista perfiles con conteos de canales, seguidores perfil y seguidores en canales (suma).
  */
 export async function GET(req: NextRequest) {
-    const auth = await requireGlobalAdminApi(req);
+    const auth = await requireGlobalOrStaffMenuApi(req, 'admin_usuarios');
     if (auth instanceof NextResponse) return auth;
     const { db } = auth;
 

@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireAdmin } from '@/lib/auth/middleware';
+import { requireAdminForLiveData } from '@/lib/auth/middleware';
 import { supabaseLiveDataAdmin } from '@/lib/supabase/multi-client';
 
 /** GET: resumen de la cuenta tesorería (balance + últimos ingresos platform_fee). Solo admins. */
 export async function GET(req: NextRequest) {
   try {
-    await requireAdmin(req);
+    await requireAdminForLiveData(req, { staffMenuKey: 'admin_monetizacion' });
     const admin = supabaseLiveDataAdmin();
 
     const { data: treasuryRow } = await admin

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireGlobalAdminApi } from '@/lib/admin/requireGlobalAdminApi';
+import { requireGlobalOrStaffMenuApi } from '@/lib/admin/requireGlobalAdminApi';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,7 +19,7 @@ type UnifiedMovement = {
  * GET /api/admin/users/[userId]/gocoins — saldo + movimientos unificados (libro admin + regalos en posts/vídeo).
  */
 export async function GET(req: NextRequest, ctx: { params: Promise<{ userId: string }> }) {
-    const auth = await requireGlobalAdminApi(req);
+    const auth = await requireGlobalOrStaffMenuApi(req, 'admin_usuarios');
     if (auth instanceof NextResponse) return auth;
     const { db } = auth;
 

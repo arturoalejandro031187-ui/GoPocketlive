@@ -1,21 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { supabaseAdminAuth, supabaseAdminLive } from '@/lib/supabase/multi-client';
-import { validateGlobalAdmin } from '@/lib/admin/adminAuth';
+import { requireGlobalOrStaffMenuApi } from '@/lib/admin/requireGlobalAdminApi';
 
 export async function GET(req: NextRequest) {
-    const authHeader = req.headers.get('authorization');
-    if (!authHeader) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    const token = authHeader.replace('Bearer ', '');
+    const auth = await requireGlobalOrStaffMenuApi(req, 'admin_tienda_digital');
+    if (auth instanceof NextResponse) return auth;
+    const db = auth.db;
 
-    const adminAuth = supabaseAdminAuth();
-    const { data: { user }, error: authError } = await adminAuth.auth.getUser(token);
-    if (authError || !user) return NextResponse.json({ error: 'Sesión inválida' }, { status: 401 });
-
-    const db = supabaseAdminLive();
-    const { isAdmin, error: adminErr } = await validateGlobalAdmin(user.id, db);
-    if (!isAdmin) return NextResponse.json({ error: adminErr || 'Permisos insuficientes' }, { status: 403 });
-
-    // Cargar todo el catálogo (incluyendo inactivos) ordenado por reciente
     const { data: items, error } = await db
         .from('live_skins_catalog')
         .select('*')
@@ -29,22 +19,13 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-    const authHeader = req.headers.get('authorization');
-    if (!authHeader) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-    const token = authHeader.replace('Bearer ', '');
-
-    const adminAuth = supabaseAdminAuth();
-    const { data: { user }, error: authError } = await adminAuth.auth.getUser(token);
-    if (authError || !user) return NextResponse.json({ error: 'Sesión inválida' }, { status: 401 });
-
-    const db = supabaseAdminLive();
-    const { isAdmin, error: adminErr } = await validateGlobalAdmin(user.id, db);
-    if (!isAdmin) return NextResponse.json({ error: adminErr || 'Permisos insuficientes' }, { status: 403 });
+    const auth = await requireGlobalOrStaffMenuApi(req, 'admin_tienda_digital');
+    if (auth instanceof NextResponse) return auth;
+    const db = auth.db;
 
     const body = await req.json();
     const { action, item_id, is_active, name, type, price_coins, url } = body;
 
-    // Acción para habilitar/deshabilitar existente
     if (action === 'toggle_active') {
         if (!item_id) return NextResponse.json({ error: 'Falta item_id' }, { status: 400 });
         const { error: upErr } = await db.from('live_skins_catalog').update({ is_active }).eq('id', item_id);
@@ -52,18 +33,17 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: true });
     }
 
-    // Acción para crear nuevo
     if (action === 'create') {
         if (!name || !type || price_coins == null || !url) {
             return NextResponse.json({ error: 'Campos incompletos para crear artículo' }, { status: 400 });
         }
-        
+
         const { error: insErr } = await db.from('live_skins_catalog').insert({
             name,
             type,
             price_coins: Number(price_coins),
             url,
-            is_active: true
+            is_active: true,
         });
 
         if (insErr) {

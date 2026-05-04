@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireAdmin } from '@/lib/auth/middleware';
+import { requireAdminForLiveData } from '@/lib/auth/middleware';
 import { supabaseLiveDataAdmin } from '@/lib/supabase/multi-client';
 
 export async function GET(req: NextRequest) {
   try {
-    await requireAdmin(req);
+    await requireAdminForLiveData(req, { staffMenuKey: 'admin_monetizacion' });
     const admin = supabaseLiveDataAdmin();
 
     const { data: rows } = await admin
@@ -41,7 +41,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    await requireAdmin(req);
+    await requireAdminForLiveData(req, { staffMenuKey: 'admin_monetizacion' });
     const body = await req.json();
     const { bps, treasury_user_id, post_gift_fee_bps, post_gift_iva_on_fee_bps } = body;
 

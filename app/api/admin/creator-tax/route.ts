@@ -9,7 +9,7 @@ const KEY = 'creator_tax_rates';
 
 export async function GET(req: NextRequest) {
     try {
-        await requireAdminForLiveData(req);
+        await requireAdminForLiveData(req, { staffMenuKey: 'admin_verificaciones' });
         const admin = supabaseLiveDataAdmin();
         const { data } = await admin.from('platform_settings').select('value').eq('key', KEY).maybeSingle();
         const rates = parseTaxRatesFromJsonb((data as { value?: unknown } | null)?.value);
@@ -22,7 +22,7 @@ export async function GET(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
     try {
-        await requireAdminForLiveData(req);
+        await requireAdminForLiveData(req, { staffMenuKey: 'admin_verificaciones' });
         const body = await req.json().catch(() => ({}));
         const base = parseTaxRatesFromJsonb(body);
         const clamp = (n: number) => Math.min(100, Math.max(0, n));

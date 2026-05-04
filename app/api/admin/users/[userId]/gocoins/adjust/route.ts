@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireGlobalAdminApi } from '@/lib/admin/requireGlobalAdminApi';
+import { requireGlobalOrStaffMenuApi } from '@/lib/admin/requireGlobalAdminApi';
 import { supabaseLiveDataAdmin } from '@/lib/supabase/multi-client';
 
 export const dynamic = 'force-dynamic';
@@ -9,7 +9,7 @@ export const dynamic = 'force-dynamic';
  * body: { delta: number, note?: string } — delta entero ≠ 0 (positivo acredita, negativo descuenta).
  */
 export async function POST(req: NextRequest, ctx: { params: Promise<{ userId: string }> }) {
-    const auth = await requireGlobalAdminApi(req);
+    const auth = await requireGlobalOrStaffMenuApi(req, 'admin_usuarios');
     if (auth instanceof NextResponse) return auth;
     const { user: adminUser } = auth;
 

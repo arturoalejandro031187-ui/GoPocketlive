@@ -1,33 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { supabaseAdmin } from '@/lib/supabase/admin';
-import { supabaseAdminLive, supabaseLiveDataAdmin } from '@/lib/supabase/multi-client';
-import { validateGlobalAdmin } from '@/lib/admin/adminAuth';
+import { supabaseLiveDataAdmin } from '@/lib/supabase/multi-client';
+import { requireGlobalOrStaffMenuApi } from '@/lib/admin/requireGlobalAdminApi';
 
 export const dynamic = 'force-dynamic';
-
-async function isPlatformAdmin(userId: string): Promise<boolean> {
-    const { isAdmin } = await validateGlobalAdmin(userId, supabaseAdminLive());
-    if (isAdmin) return true;
-    const admin = supabaseAdmin();
-    const { data } = await admin.from('admin_users').select('user_id').eq('user_id', userId).maybeSingle();
-    return !!data;
-}
 
 // POST /api/admin/ban-user
 // body: { action: 'suspend' | 'permanent' | 'unban', user_id, days?, reason? }
 export async function POST(req: NextRequest) {
     try {
-        const authHeader = req.headers.get('authorization');
-        const token = authHeader?.replace('Bearer ', '');
-        if (!token) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-
-        const admin = supabaseAdmin();
-        const { data: { user } } = await admin.auth.getUser(token);
-        if (!user) return NextResponse.json({ error: 'Token inválido' }, { status: 401 });
-
-        if (!(await isPlatformAdmin(user.id))) {
-            return NextResponse.json({ error: 'Sin permisos de administrador' }, { status: 403 });
-        }
+        const auth = await requireGlobalOrStaffMenuApi(req, 'admin_usuarios');
+        if (auth instanceof NextResponse) return auth;
+        const { user } = auth;
 
         const body = await req.json();
         const { action, user_id, days, reason } = body;
