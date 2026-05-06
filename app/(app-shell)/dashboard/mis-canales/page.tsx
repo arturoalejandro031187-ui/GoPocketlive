@@ -134,7 +134,7 @@ export default function MisCanalesPage() {
         return (
             <div className="mx-auto max-w-lg px-4 py-16 text-center">
                 <p className="text-gray-600">Inicia sesión para gestionar tus canales.</p>
-                <Link href="/login" className="mt-4 inline-flex items-center gap-2 text-[#E91E63] font-bold">
+                <Link href="/login" className="mt-4 inline-flex items-center gap-2 adm-text font-bold">
                     Entrar <ChevronRight className="h-4 w-4" />
                 </Link>
             </div>
@@ -145,9 +145,9 @@ export default function MisCanalesPage() {
         <div className="mx-auto max-w-3xl px-4 py-10">
             <div className="flex items-start justify-between gap-4 mb-8">
                 <div>
-                    <p className="text-[10px] font-black uppercase tracking-widest text-[#E91E63]">Creador</p>
+                    <p className="text-[10px] font-black uppercase tracking-widest adm-text">Creador</p>
                     <h1 className="text-2xl font-black text-gray-900 flex items-center gap-2">
-                        <Tv className="h-7 w-7 text-violet-600" />
+                        <Tv className="h-7 w-7 adm-icon" />
                         Mis canales
                     </h1>
                     <p className="mt-2 text-sm text-gray-600">
@@ -165,13 +165,13 @@ export default function MisCanalesPage() {
 
             {loading ? (
                 <div className="flex justify-center py-20">
-                    <Loader2 className="h-10 w-10 animate-spin text-violet-600" />
+                    <Loader2 className="h-10 w-10 animate-spin adm-icon" />
                 </div>
             ) : (
                 <div className="space-y-8">
                     <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
                         <h2 className="text-sm font-black text-gray-800 mb-3 flex items-center gap-2">
-                            <Plus className="h-4 w-4 text-[#E91E63]" />
+                            <Plus className="h-4 w-4 adm-icon" />
                             Crear otro canal
                         </h2>
                         {channels.length >= 6 ? (
@@ -196,7 +196,7 @@ export default function MisCanalesPage() {
                                     type="button"
                                     disabled={busy}
                                     onClick={() => void createChannel()}
-                                    className="rounded-xl bg-[#E91E63] px-4 py-2.5 text-sm font-black text-white hover:bg-pink-700 disabled:opacity-50"
+                                    className="rounded-xl gom-accent-bg px-4 py-2.5 text-sm font-black disabled:opacity-50"
                                 >
                                     {busy ? 'Creando…' : 'Crear'}
                                 </button>
@@ -215,9 +215,9 @@ export default function MisCanalesPage() {
                                 className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-gray-100 bg-white px-4 py-3 shadow-sm"
                             >
                                 <div className="flex min-w-0 flex-1 items-center gap-3">
-                                    <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-full border border-gray-200 bg-gradient-to-br from-violet-100 to-gray-100 shadow-inner">
+                                    <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-full border border-gray-200 adm-gradient-soft-br shadow-inner">
                                         <div
-                                            className="absolute inset-0 flex items-center justify-center text-lg font-black text-violet-700/90"
+                                            className="absolute inset-0 flex items-center justify-center text-lg font-black adm-text-ink"
                                             aria-hidden
                                         >
                                             {initial}
@@ -260,14 +260,14 @@ export default function MisCanalesPage() {
                                 <div className="flex flex-wrap items-center justify-end gap-2">
                                     <Link
                                         href={`/dashboard/canal-videos?channel=${encodeURIComponent(c.id)}`}
-                                        className="text-xs font-bold text-[#E91E63] hover:underline"
+                                        className="text-xs font-bold adm-text hover:underline"
                                     >
                                         Gestionar
                                     </Link>
                                     <span className="text-gray-300">·</span>
                                     <Link
                                         href={`/canal/${encodeURIComponent(c.id)}`}
-                                        className="text-xs font-bold text-violet-600 hover:underline"
+                                        className="text-xs font-bold adm-text-ink hover:underline"
                                     >
                                         Ver público
                                     </Link>

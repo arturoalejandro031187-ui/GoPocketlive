@@ -3,6 +3,7 @@
 import { useEffect, useState, Suspense } from 'react';
 import { supabase } from '@/lib/supabase/client';
 import { useSearchParams } from 'next/navigation';
+import { isProfileMissingRequiredData } from '@/lib/auth/requiredProfile';
 
 /**
  * Callback OAuth / magic link con flujo PKCE (`@supabase/ssr` + cookies).
@@ -13,6 +14,37 @@ function AuthCallbackHandler() {
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
+        const routeAfterSession = async (redirectTo: string, accessToken: string, email: string | null | undefined) => {
+            try {
+                await fetch('/api/auth/ensure-profile', {
+                    method: 'POST',
+                    headers: { authorization: `Bearer ${accessToken}` },
+                }).catch(() => undefined);
+
+                const profileRes = await fetch('/api/profile', {
+                    headers: { authorization: `Bearer ${accessToken}` },
+                });
+                const profileJson = await profileRes.json().catch(() => ({}));
+                const p = (profileJson?.profile || {}) as Record<string, unknown>;
+                const missing = isProfileMissingRequiredData(
+                    {
+                        first_name: String(p.first_name || ''),
+                        last_name: String(p.last_name || ''),
+                        nickname: String(p.nickname || ''),
+                        phone: String(p.phone || ''),
+                    },
+                    email
+                );
+                if (missing) {
+                    window.location.href = `/complete-profile?redirectTo=${encodeURIComponent(redirectTo)}`;
+                    return;
+                }
+            } catch {
+                // Si falla la consulta del perfil, dejamos avanzar al redirect original.
+            }
+            window.location.href = redirectTo;
+        };
+
         const handleCallback = async () => {
             try {
                 const oauthError = searchParams.get('error_description') || searchParams.get('error');
@@ -29,14 +61,14 @@ function AuthCallbackHandler() {
                     console.error('[Auth Callback] getSession:', sessionErr);
                 }
                 if (initial) {
-                    window.location.href = redirectTo;
+                    await routeAfterSession(redirectTo, initial.access_token, initial.user?.email);
                     return;
                 }
 
                 const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
                     if (event === 'SIGNED_IN' && session) {
                         subscription.unsubscribe();
-                        window.location.href = redirectTo;
+                        void routeAfterSession(redirectTo, session.access_token, session.user?.email);
                     }
                 });
 

@@ -37,13 +37,14 @@ export default async function ProfilePage({ params }: { params: Promise<{ userId
     if (!isProfileUuid(raw)) {
         const row = await resolvePublicProfileBySlug(raw);
         if (row?.id) redirect(`/perfil/${row.id}`);
-        // Mismo criterio que UUID: el cliente puede reintentar con /api/social/resolve-profile
-        // y evita 404 genérico si el resolver en servidor falló por datos/desfase.
-        return <PublicProfileClient key={raw} initialProfile={null} />;
+        // En enlaces compartidos rotos (Threads/Facebook/X/Instagram), enviar al muro global
+        // para no romper la captación de usuarios.
+        redirect('/');
     }
 
     const row = await resolvePublicProfileBySlug(raw);
-    // Si aún no hay fila en profiles (usuario nuevo, migración pendiente, etc.),
-    // no devolver 404: el cliente puede crear fila con ensure-profile y cargar /api/profile.
-    return <PublicProfileClient key={raw} initialProfile={row?.id ? row : null} />;
+    if (!row?.id) {
+        redirect('/');
+    }
+    return <PublicProfileClient key={raw} initialProfile={row} />;
 }

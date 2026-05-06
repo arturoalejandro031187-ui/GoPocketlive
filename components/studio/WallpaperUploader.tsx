@@ -129,8 +129,9 @@ export function WallpaperUploader({ sessionId, onWallpaperChange }: WallpaperUpl
                 </div>
             )}
 
-            <p className="text-[9px] text-gray-600 text-center">
+            <p className="text-[9px] text-gray-600 text-center leading-relaxed">
                 ☁️ Imagen vía Cloudflare · Se elimina al terminar el live
+                <span className="block text-gray-500 mt-0.5">Si el live usa “fondo al apagar cámara”, la imagen solo se ve con la cámara apagada.</span>
             </p>
         </div>
     );

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from '@/lib/supabase/client';
 import { Loader2, Bell, Mail, Smartphone } from 'lucide-react';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
 
 function isIOSLike(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -47,6 +48,15 @@ export function NotificationChannelSettings() {
   const [emailEnabled, setEmailEnabled] = useState(true);
   const [pushBusy, setPushBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const fetchWithTimeout = async (input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 45000): Promise<Response> => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(input, { ...init, signal: controller.signal });
+    } finally {
+      window.clearTimeout(timer);
+    }
+  };
 
   const pushEnvOk = useMemo(() => webPushAvailableInThisContext(), []);
   const iosHint = useMemo(() => isIOSLike() && !isStandalonePWA(), []);
@@ -61,7 +71,7 @@ export function NotificationChannelSettings() {
         setLoading(false);
         return;
       }
-      const res = await fetch('/api/notifications/channel-settings', {
+      const res = await fetchWithTimeout('/api/notifications/channel-settings', {
         headers: { Authorization: `Bearer ${token}` },
         cache: 'no-store',
       });
@@ -70,6 +80,9 @@ export function NotificationChannelSettings() {
         setPushEnabled(json.push_enabled !== false);
         setEmailEnabled(json.email_enabled !== false);
       }
+    } catch {
+      logClientUiIssue({ eventType: 'ui_notification_channels_load_error' });
+      setMsg('No se pudieron cargar las preferencias en este momento.');
     } finally {
       setLoading(false);
     }
@@ -86,7 +99,7 @@ export function NotificationChannelSettings() {
       const { data: sess } = await supabase.auth.getSession();
       const token = sess.session?.access_token;
       if (!token) return;
-      const res = await fetch('/api/notifications/channel-settings', {
+      const res = await fetchWithTimeout('/api/notifications/channel-settings', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ push_enabled: nextPush, email_enabled: nextEmail }),
@@ -98,6 +111,9 @@ export function NotificationChannelSettings() {
       }
       setPushEnabled(nextPush);
       setEmailEnabled(nextEmail);
+    } catch {
+      logClientUiIssue({ eventType: 'ui_notification_channels_save_error' });
+      setMsg('No se pudieron guardar los cambios.');
     } finally {
       setSaving(false);
     }
@@ -128,7 +144,7 @@ export function NotificationChannelSettings() {
       await navigator.serviceWorker.register('/sw.js', { scope: '/' });
       const reg = await navigator.serviceWorker.ready;
 
-      const keyRes = await fetch('/api/notifications/vapid-public-key');
+      const keyRes = await fetchWithTimeout('/api/notifications/vapid-public-key');
       const keyJson = await keyRes.json();
       if (!keyJson.publicKey) {
         setMsg('Push no está configurado en el servidor (VAPID).');
@@ -150,7 +166,7 @@ export function NotificationChannelSettings() {
         return;
       }
 
-      const save = await fetch('/api/notifications/push/subscribe', {
+      const save = await fetchWithTimeout('/api/notifications/push/subscribe', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({
@@ -167,6 +183,7 @@ export function NotificationChannelSettings() {
       await saveChannels(true, emailEnabled);
       setMsg('Notificaciones push activadas.');
     } catch (e) {
+      logClientUiIssue({ eventType: 'ui_notification_push_activate_error' });
       setMsg(e instanceof Error ? e.message : 'Error al activar push');
     } finally {
       setPushBusy(false);
@@ -186,13 +203,13 @@ export function NotificationChannelSettings() {
         const sub = await reg.pushManager.getSubscription();
         const endpoint = sub?.endpoint;
         if (sub) await sub.unsubscribe();
-        await fetch('/api/notifications/push/unsubscribe', {
+        await fetchWithTimeout('/api/notifications/push/unsubscribe', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
           body: JSON.stringify({ endpoint: endpoint || undefined }),
         });
       } else {
-        await fetch('/api/notifications/push/unsubscribe', {
+        await fetchWithTimeout('/api/notifications/push/unsubscribe', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
           body: JSON.stringify({}),
@@ -201,6 +218,7 @@ export function NotificationChannelSettings() {
       await saveChannels(false, emailEnabled);
       setMsg('Push desactivado en esta cuenta.');
     } catch (e) {
+      logClientUiIssue({ eventType: 'ui_notification_push_deactivate_error' });
       setMsg(e instanceof Error ? e.message : 'Error al desactivar');
     } finally {
       setPushBusy(false);

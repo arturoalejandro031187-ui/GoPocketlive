@@ -22,11 +22,11 @@ export function ExtVideoPlayer({ videoId }: { videoId: string }) {
         const obs = new IntersectionObserver(
             (entries) => {
                 const e = entries[0];
-                if (e?.isIntersecting && e.intersectionRatio >= 0.28) {
+                if (e?.isIntersecting && e.intersectionRatio >= 0.12) {
                     setActive(true);
                 }
             },
-            { threshold: [0, 0.15, 0.28, 0.45, 0.7], rootMargin: '0px 0px 14% 0px' },
+            { threshold: [0, 0.06, 0.12, 0.2, 0.35, 0.55], rootMargin: '14% 0px 22% 0px' },
         );
         obs.observe(el);
         return () => obs.disconnect();

@@ -20,7 +20,7 @@ import {
     useParticipants,
     useRoomContext,
 } from '@livekit/components-react';
-import { Track, ConnectionState, RoomEvent } from 'livekit-client';
+import { Track, ConnectionState, RoomEvent, createLocalVideoTrack } from 'livekit-client';
 import { LocalRecorder } from '@/components/meeting/LocalRecorder';
 import { WhiteboardPanel } from '@/components/meeting/WhiteboardPanel';
 import { PDFReaderPanel } from '@/components/meeting/PDFReaderPanel';
@@ -181,6 +181,18 @@ function BlackjackInner({
         [rawCamTracks],
     );
     const screenTracks = useTracks([Track.Source.ScreenShare], { onlySubscribed: false });
+    const liveScreenShareTracks = useMemo(() => {
+        const arr = Array.isArray(screenTracks) ? (screenTracks as any[]) : [];
+        return arr.filter((tr) => {
+            const pub = tr?.publication;
+            if (!pub?.track) return false;
+            if (pub.isMuted) return false;
+            const mt = pub.track.mediaStreamTrack;
+            if (mt && mt.readyState === 'ended') return false;
+            return true;
+        });
+    }, [screenTracks]);
+    const hasLiveScreenShare = liveScreenShareTracks.length > 0;
     const videoPanelRef = useRef<HTMLDivElement>(null);
     /**
      * Ref al MediaStream del micrófono local para que LocalRecorder
@@ -202,9 +214,24 @@ function BlackjackInner({
     }, [localParticipant, isMicOn]);
 
     const [showBlackjackEmoji, setShowBlackjackEmoji] = useState(false);
-    const [drawerOpen, setDrawerOpen] = useState(false);
+    /** Móvil web: iniciar con panel abierto para mantener paridad con columna lateral de escritorio. */
+    const [drawerOpen, setDrawerOpen] = useState(true);
+    /** iOS/Android: compartir pantalla en navegador suele ser inconsistente; ocultamos en puntero táctil. */
+    const [coarsePointer, setCoarsePointer] = useState(false);
+    /** En modo presentación móvil, abrimos el mismo panel en hoja inferior. */
+    const [mobilePanelSheetOpen, setMobilePanelSheetOpen] = useState(false);
+    const despachoFacingRef = useRef<'user' | 'environment'>('user');
     const [pendingEnd, setPendingEnd] = useState(false);
     const pendingEndTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const mq = window.matchMedia('(pointer: coarse)');
+        const sync = () => setCoarsePointer(mq.matches);
+        sync();
+        mq.addEventListener('change', sync);
+        return () => mq.removeEventListener('change', sync);
+    }, []);
 
     // ── GAME STATE ENGINE (21 Black) ───────────────────────────────────────────
     const [gameState, setGameState] = useState<BlackjackGameState>({
@@ -392,7 +419,11 @@ function BlackjackInner({
     const effectivePdfUrl = isOwnStream ? pdfUrl : remoteHostState?.pdfUrl;
     
     // Si hay pantalla compartida, pizarra, o PDF (el orden es jerárquico solo para display)
-    const hasPresentation = effectiveWhiteboard || effectivePDFReader || screenTracks.length > 0;
+    const hasPresentation = effectiveWhiteboard || effectivePDFReader || hasLiveScreenShare;
+
+    useEffect(() => {
+        if (!hasPresentation) setMobilePanelSheetOpen(false);
+    }, [hasPresentation]);
 
     // ── Fullscreen + Landscape lock (YouTube style) ────────────────────────
     const [isPortrait, setIsPortrait] = useState(false);
@@ -495,6 +526,26 @@ function BlackjackInner({
 
     const isConnected = connectionState === ConnectionState.Connected;
 
+    const handleFlipDespachoCamera = useCallback(async () => {
+        if (!localParticipant || !isCamOn || !isConnected) return;
+        despachoFacingRef.current = despachoFacingRef.current === 'user' ? 'environment' : 'user';
+        try {
+            const pub = localParticipant.getTrackPublication(Track.Source.Camera);
+            const prev = pub?.track;
+            if (prev) {
+                await localParticipant.unpublishTrack(prev);
+                prev.stop();
+            }
+            const vt = await createLocalVideoTrack({
+                facingMode: despachoFacingRef.current,
+                resolution: { width: 1280, height: 720, frameRate: 24 },
+            });
+            await localParticipant.publishTrack(vt, { source: Track.Source.Camera });
+        } catch (e) {
+            console.warn('[Despacho] Voltear cámara:', e);
+        }
+    }, [localParticipant, isCamOn, isConnected]);
+
     const count = allCamTracks.length;
     /** Local a la izquierda, remotos a la derecha — mismo orden que “mitad y mitad” en escritorio */
     const cameraTracksSorted = [...allCamTracks].sort((a: any, b: any) => {
@@ -574,9 +625,9 @@ function BlackjackInner({
 
     const videoSectionChrome =
         hasPresentation && count >= 2
-            ? 'min-w-0 min-h-0 flex-shrink-0 h-full p-2 w-[min(100%,24rem)] sm:w-[min(100%,26rem)] xl:min-w-[22rem] xl:max-w-[28rem] xl:w-[26rem]'
+            ? 'min-w-0 min-h-0 flex-shrink-0 h-full p-2 w-[min(100%,24rem)] sm:w-[min(100%,26rem)] lg:min-w-[22rem] lg:max-w-[28rem] lg:w-[26rem]'
             : hasPresentation
-                ? 'w-48 xl:w-64 flex-shrink-0 h-full p-2'
+                ? 'w-48 lg:w-64 flex-shrink-0 h-full p-2'
                 : 'w-full h-full';
 
     const fauxFsClasses = isFullscreen ? 'max-lg:!fixed max-lg:!inset-0 max-lg:!z-[99999] max-lg:!w-screen max-lg:!h-[100dvh] max-lg:!rounded-none max-lg:!m-0 max-lg:!p-0 max-lg:shadow-none' : '';
@@ -735,19 +786,19 @@ function BlackjackInner({
     );
 
     const presentationSection = hasPresentation ? (
-        <div className="flex-1 w-full min-w-0 min-h-0 h-full relative rounded-2xl overflow-hidden bg-white border border-gray-800 flex items-center justify-center">
-            {screenTracks.length > 0 && (
-                <VideoTrack trackRef={screenTracks[0]} className="w-full h-full object-contain bg-black" />
+        <div className="flex-1 w-full min-w-0 min-h-0 h-full relative z-0 rounded-2xl overflow-hidden border border-gray-800 bg-white lg:min-h-[min(42vh,620px)]">
+            {hasLiveScreenShare && (
+                <VideoTrack trackRef={liveScreenShareTracks[0]} className="w-full h-full object-contain bg-black" />
             )}
-            {effectiveWhiteboard && screenTracks.length === 0 && (
+            {effectiveWhiteboard && !hasLiveScreenShare && (
                 <div className="w-full h-full absolute inset-0">
-                    <WhiteboardPanel sessionId={sessionId} isHost={isOwnStream} onClose={() => setShowWhiteboard(false)} />
+                    <WhiteboardPanel sessionId={activeSessionId} isHost={isOwnStream} onClose={() => setShowWhiteboard(false)} />
                 </div>
             )}
-            {effectivePDFReader && screenTracks.length === 0 && !effectiveWhiteboard && (
+            {effectivePDFReader && !hasLiveScreenShare && !effectiveWhiteboard && (
                 <div className="w-full h-full absolute inset-0 bg-[#323639]">
                     <PDFReaderPanel 
-                         sessionId={sessionId}
+                         sessionId={activeSessionId}
                          isHost={isOwnStream}
                          onClose={() => setShowPDFReader(false)}
                          externalPdfUrl={effectivePdfUrl}
@@ -766,7 +817,7 @@ function BlackjackInner({
     ) : null;
 
     const mainStage = (
-        <div className="w-full h-full min-h-0 min-w-0 flex flex-col xl:flex-row gap-2">
+        <div className="flex h-full min-h-0 w-full min-w-0 flex-col gap-2 lg:flex-row lg:items-stretch">
             {presentationSection}
             {videoSection}
         </div>
@@ -797,11 +848,13 @@ function BlackjackInner({
             }, isCamOn)}
             {ctrlBtn(isMicOn ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />, isMicOn ? 'Mic' : 'Silenciado', () => setMic((p: boolean) => !p), isMicOn)}
             
-            {isOwnStream && ctrlBtn(<MonitorUp className="w-5 h-5" />, localParticipant?.isScreenShareEnabled ? 'Detener' : 'Compartir', async () => {
+            {isOwnStream && !coarsePointer && ctrlBtn(<MonitorUp className="w-5 h-5" />, localParticipant?.isScreenShareEnabled ? 'Detener' : 'Compartir', async () => {
                 if (localParticipant) {
                     await localParticipant.setScreenShareEnabled(!localParticipant.isScreenShareEnabled, { audio: true });
                 }
             }, !!localParticipant?.isScreenShareEnabled)}
+
+            {isOwnStream && coarsePointer && isCamOn && isConnected && ctrlBtn(<RefreshCw className="w-5 h-5" />, 'Voltear', () => { void handleFlipDespachoCamera(); }, false)}
 
             {isOwnStream && ctrlBtn(<Pencil className="w-5 h-5" />, showWhiteboard ? 'Cerrar' : 'Pizarra', () => {
                 setShowWhiteboard(!showWhiteboard);
@@ -869,13 +922,15 @@ function BlackjackInner({
     // ── Right panel content ────────────────────────────────────────────────────
     const tabs = (
         <div
-            className="flex border-b flex-shrink-0 overflow-x-auto"
+            className="scrollbar-none flex touch-pan-x border-b flex-shrink-0 overflow-x-auto"
             style={{ borderColor: 'rgba(255,255,255,0.08)' }}
+            role="tablist"
+            aria-label="Panel de sala (despacho)"
         >
             {([
                 { id: 'chat' as const, label: 'Chat', icon: MessageSquare },
                 { id: 'qa' as const, label: 'Q&A', icon: HelpCircle },
-                { id: 'participantes' as const, label: 'Gente', icon: Users },
+                { id: 'participantes' as const, label: 'Personas', icon: Users },
                 ...(isOwnStream ? [{ id: 'estudio' as const, label: 'Estudio', icon: SlidersHorizontal }] : []),
                 ...(isOwnStream ? [{ id: 'acceso' as const, label: 'Acceso', icon: Lock }] : []),
             ]).map(t => (
@@ -883,7 +938,7 @@ function BlackjackInner({
                     key={t.id}
                     type="button"
                     onClick={() => setRightTab(t.id)}
-                    className="flex-shrink-0 flex items-center justify-center gap-0.5 px-2 py-2.5 text-[10px] font-bold transition-all min-w-[3.25rem]"
+                    className="flex min-h-[44px] min-w-[3.25rem] flex-shrink-0 items-center justify-center gap-0.5 px-2.5 py-2 text-[10px] font-bold transition-all"
                     style={{
                         color: rightTab === t.id ? TEAL_LIGHT : '#6B7280',
                         borderBottom: rightTab === t.id ? `2px solid ${TEAL_LIGHT}` : '2px solid transparent',
@@ -1282,19 +1337,19 @@ function BlackjackInner({
                     >
                         {/* === Presentation content — fills fixed container === */}
                         <div className="flex-1 relative min-h-0 overflow-hidden">
-                        {screenTracks.length > 0 && (
-                            <VideoTrack trackRef={screenTracks[0]} className="absolute inset-0 w-full h-full object-contain bg-black" />
+                        {hasLiveScreenShare && (
+                            <VideoTrack trackRef={liveScreenShareTracks[0]} className="absolute inset-0 w-full h-full object-contain bg-black" />
                         )}
-                        {effectiveWhiteboard && screenTracks.length === 0 && (
+                        {effectiveWhiteboard && !hasLiveScreenShare && (
                             /* Deja hueco inferior para barra de controles móvil + píxeles seguros — la pizarra se ve completa (hojas + herramientas) */
                             <div className="absolute inset-x-0 top-0 bottom-[calc(9.5rem+env(safe-area-inset-bottom,0px))]">
-                                <WhiteboardPanel sessionId={sessionId} isHost={isOwnStream} onClose={() => setShowWhiteboard(false)} />
+                                <WhiteboardPanel sessionId={activeSessionId} isHost={isOwnStream} onClose={() => setShowWhiteboard(false)} />
                             </div>
                         )}
-                        {effectivePDFReader && screenTracks.length === 0 && !effectiveWhiteboard && (
+                        {effectivePDFReader && !hasLiveScreenShare && !effectiveWhiteboard && (
                             <div className="absolute inset-x-0 top-0 bottom-[calc(9.5rem+env(safe-area-inset-bottom,0px))] bg-[#323639]">
                                 <PDFReaderPanel
-                                    sessionId={sessionId}
+                                    sessionId={activeSessionId}
                                     isHost={isOwnStream}
                                     onClose={() => setShowPDFReader(false)}
                                     externalPdfUrl={effectivePdfUrl}
@@ -1324,21 +1379,36 @@ function BlackjackInner({
                             style={{ opacity: showMobileControls ? 1 : 0 }}
                         >
                             {/* Top gradient + fullscreen button */}
-                            <div className="pointer-events-auto flex items-center justify-between px-3 pt-3 pb-8"
+                            <div className="pointer-events-auto flex items-center justify-between gap-2 px-3 pt-3 pb-8"
                                 style={{ background: 'linear-gradient(to bottom, rgba(0,0,0,0.7) 0%, transparent 100%)' }}>
-                                <span className="text-white text-xs font-bold opacity-80">
+                                <span className="min-w-0 truncate text-white text-xs font-bold opacity-80">
                                     {effectiveWhiteboard ? '✏️ Pizarra' : effectivePDFReader ? '📄 PDF' : '🖥 Pantalla'}
                                 </span>
-                                <button
-                                    onClick={(e) => { e.stopPropagation(); isFullscreen ? exitFullscreenLandscape() : enterFullscreenLandscape(); }}
-                                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-white text-xs font-bold active:scale-95 touch-manipulation"
-                                    style={{ background: 'rgba(0,137,123,0.92)', border: '1px solid rgba(255,255,255,0.3)' }}
-                                >
-                                    {isFullscreen
-                                        ? <><span style={{ fontSize: 14 }}>✕</span><span>Salir</span></>
-                                        : <><span style={{ fontSize: 14 }}>⛶</span><span>Pantalla completa</span></>
-                                    }
-                                </button>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                    <button
+                                        type="button"
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            setDrawerOpen(true);
+                                            setMobilePanelSheetOpen(true);
+                                        }}
+                                        className="flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[10px] font-bold text-white active:scale-95 touch-manipulation"
+                                        style={{ background: 'rgba(255,255,255,0.12)', border: '1px solid rgba(255,255,255,0.25)' }}
+                                    >
+                                        <Users className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                                        Sala
+                                    </button>
+                                    <button
+                                        onClick={(e) => { e.stopPropagation(); isFullscreen ? exitFullscreenLandscape() : enterFullscreenLandscape(); }}
+                                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-white text-xs font-bold active:scale-95 touch-manipulation"
+                                        style={{ background: 'rgba(0,137,123,0.92)', border: '1px solid rgba(255,255,255,0.3)' }}
+                                    >
+                                        {isFullscreen
+                                            ? <><span style={{ fontSize: 14 }}>✕</span><span>Salir</span></>
+                                            : <><span style={{ fontSize: 14 }}>⛶</span><span>Pantalla completa</span></>
+                                        }
+                                    </button>
+                                </div>
                             </div>
 
                             {/* Bottom gradient + control bar */}
@@ -1372,8 +1442,8 @@ function BlackjackInner({
                                 color: drawerOpen ? TEAL_LIGHT : '#6B7280'
                             }}>
                             {drawerOpen
-                                ? <><ChevronDown className="w-4 h-4" /><span className="text-[11px] font-bold">Ocultar</span></>
-                                : <><ChevronUp className="w-4 h-4" /><span className="text-[11px] font-bold">Panel lateral</span></>
+                                ? <><ChevronDown className="w-4 h-4" /><span className="text-[11px] font-bold">Ocultar panel</span></>
+                                : <><ChevronUp className="w-4 h-4" /><span className="text-[11px] font-bold">Chat y herramientas</span></>
                             }
                         </button>
 
@@ -1387,6 +1457,40 @@ function BlackjackInner({
                     </>
                 )}
             </div>
+
+            {mobilePanelSheetOpen && (
+                <div className="lg:hidden">
+                    <button
+                        type="button"
+                        aria-label="Cerrar panel de sala"
+                        className="fixed inset-0 z-[1100] bg-black/55"
+                        onClick={() => setMobilePanelSheetOpen(false)}
+                    />
+                    <div
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label="Panel de sala"
+                        className="fixed inset-x-0 bottom-0 z-[1110] flex max-h-[min(85dvh,640px)] flex-col rounded-t-2xl border border-white/10 shadow-2xl"
+                        style={{
+                            background: '#0A1628',
+                            paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))',
+                        }}
+                    >
+                        <div className="flex flex-shrink-0 items-center justify-between border-b border-white/10 px-3 py-2.5">
+                            <span className="text-xs font-bold text-white">Chat, Q&A y personas (igual que escritorio)</span>
+                            <button
+                                type="button"
+                                onClick={() => setMobilePanelSheetOpen(false)}
+                                className="rounded-lg p-2 text-gray-400 hover:bg-white/10 hover:text-white"
+                            >
+                                <X className="h-5 w-5" aria-hidden />
+                            </button>
+                        </div>
+                        {tabs}
+                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{panelBody}</div>
+                    </div>
+                </div>
+            )}
         </>
     );
 }

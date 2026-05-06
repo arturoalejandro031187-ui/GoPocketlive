@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { Send, Image as ImageIcon, Loader2, MessageSquare } from 'lucide-react';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
 
 type Message = {
     id: string;
@@ -16,6 +17,16 @@ type Message = {
     } | null;
 };
 
+async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 45000): Promise<Response> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(input, { ...init, signal: controller.signal });
+    } finally {
+        window.clearTimeout(timer);
+    }
+}
+
 export default function CommunityChat({ communityId, token, userId }: { communityId: string, token: string | null, userId: string | null }) {
     const [messages, setMessages] = useState<Message[]>([]);
     const [loading, setLoading] = useState(true);
@@ -28,7 +39,7 @@ export default function CommunityChat({ communityId, token, userId }: { communit
     const fetchMessages = async () => {
         if (!token) return;
         try {
-            const res = await fetch(`/api/communities/${communityId}/chat`, {
+            const res = await fetchWithTimeout(`/api/communities/${communityId}/chat`, {
                 headers: { authorization: `Bearer ${token}` }
             });
             const data = await res.json();
@@ -37,6 +48,7 @@ export default function CommunityChat({ communityId, token, userId }: { communit
             }
         } catch (err) {
             console.error('Error fetching chat messages:', err);
+            logClientUiIssue({ eventType: 'ui_community_chat_load_error' });
         } finally {
             setLoading(false);
         }
@@ -60,7 +72,7 @@ export default function CommunityChat({ communityId, token, userId }: { communit
 
         setSending(true);
         try {
-            const res = await fetch(`/api/communities/${communityId}/chat`, {
+            const res = await fetchWithTimeout(`/api/communities/${communityId}/chat`, {
                 method: 'POST',
                 headers: { 
                     'Content-Type': 'application/json',
@@ -77,6 +89,7 @@ export default function CommunityChat({ communityId, token, userId }: { communit
             }
         } catch (err) {
             console.error('Error sending message:', err);
+            logClientUiIssue({ eventType: 'ui_community_chat_send_error' });
         } finally {
             setSending(false);
         }
@@ -92,7 +105,7 @@ export default function CommunityChat({ communityId, token, userId }: { communit
             formData.append('files', files[0]);
             formData.append('purpose', 'post');
 
-            const res = await fetch('/api/social/upload', {
+            const res = await fetchWithTimeout('/api/social/upload', {
                 method: 'POST',
                 headers: { authorization: `Bearer ${token}` },
                 body: formData
@@ -109,6 +122,7 @@ export default function CommunityChat({ communityId, token, userId }: { communit
                 alert(d.error || 'Error al subir imagen');
             }
         } catch (err) {
+            logClientUiIssue({ eventType: 'ui_community_chat_upload_error' });
             alert('Error de red al subir imagen');
         } finally {
             setUploadingImage(false);

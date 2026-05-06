@@ -7,6 +7,7 @@ import { useParams, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { ParticipantsPanelWithData } from '@/components/meeting/ParticipantsPanelWithData';
 import { supabase, supabaseLive } from '@/lib/supabase/multi-client';
+import { supabaseLiveBrowser } from '@/lib/supabase/client';
 import {
     Radio, Users, Send, ShoppingBag, ArrowLeft,
     ExternalLink, WifiOff, UserPlus, UserCheck, Smile, X, RefreshCw,
@@ -16,7 +17,7 @@ import {
     FileText, Upload, Lock, Timer, Plus, Award, BookOpen, ChevronRight, ChevronLeft, ChevronDown,
     ShoppingCart, AlertTriangle, Target, Headphones, MessageCircle, ThumbsUp, CalendarPlus,
     Presentation, ScreenShare, Hand, Smartphone, User, Maximize2, Monitor, GripVertical, Settings, History, Sparkles, AppWindow,
-    Briefcase, Megaphone, BarChart3, AlertCircle
+    Briefcase, Megaphone,     BarChart3, AlertCircle, SlidersHorizontal
 } from 'lucide-react';
 import {
     LiveKitRoom,
@@ -61,6 +62,9 @@ import { VideoFilters } from '@/components/studio/VideoFilters';
 import { AudioEqualizer } from '@/components/studio/AudioEqualizer';
 import { VoiceYoutubeMixer } from '@/components/live/VoiceYoutubeMixer';
 import { WallpaperUploader } from '@/components/studio/WallpaperUploader';
+import { PodcastOverlayUploader } from '@/components/studio/PodcastOverlayUploader';
+import { VideoOverlayLayer } from '@/components/live/VideoOverlayLayer';
+import type { VideoOverlayItem } from '@/lib/video-overlay-types';
 import { AccessGateOverlay } from '@/components/live/AccessGateOverlay';
 import { HostAccessControlBar } from '@/components/live/HostAccessControlBar';
 import { HostAccessPanel } from '@/components/meeting/HostAccessPanel';
@@ -86,6 +90,8 @@ import { redirectToLivePreviewAfterEnd } from '@/lib/live/postEndRedirect';
 import { resolveHlsPlaybackUrl } from '@/lib/hls/resolveHlsPlaybackUrl';
 import { moderateLiveChatMessage } from '@/lib/live/liveChatMessageModerate';
 import { liveChatAvatarSrc, liveChatDisplayName } from '@/lib/live/liveChatProfileDisplay';
+import { resolveGiftMediaUrl } from '@/lib/gifts/resolveGiftMediaUrl';
+import { GOCOINS_GIFT_MAX } from '@/lib/gocoins/packages';
 import { extractProfileUserIdFromLiveKitIdentity, liveKitHostIdentityForRoom } from '@/lib/live/livekitIdentity';
 import ServicioLiveRoom from './ServicioLiveRoom';
 import BlackjackLiveRoom from './BlackjackLiveRoom';
@@ -304,8 +310,21 @@ function FeaturedProductBanner({ sessionId, products }: { sessionId: string; pro
 
 function getViewerId(sid: string): string {
     const key = `live_viewer_id_${sid}`;
+    const createUuid = () => {
+        if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+            return crypto.randomUUID();
+        }
+        if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+            const bytes = crypto.getRandomValues(new Uint8Array(16));
+            bytes[6] = (bytes[6] & 0x0f) | 0x40;
+            bytes[8] = (bytes[8] & 0x3f) | 0x80;
+            const hex = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+            return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+        }
+        return `00000000-0000-4000-8000-${Date.now().toString(16).slice(-12).padStart(12, '0')}`;
+    };
     let id = sessionStorage.getItem(key);
-    if (!id) { id = `${Date.now()}-${Math.random().toString(36).slice(2)}`; sessionStorage.setItem(key, id); }
+    if (!id) { id = createUuid(); sessionStorage.setItem(key, id); }
     return id;
 }
 
@@ -487,7 +506,9 @@ function pickDisplayedCameraTrack(args: {
     if (fromAll) return fromAll;
     const fromRemote = tryList(remoteCameraTracks);
     if (fromRemote) return fromRemote;
-    if (effectiveCamId) return remoteCameraTracks[0] ?? null;
+    // Host: nunca forzar la primera cámara remota si el id elegido aún no matchea (p. ej. iOS: publicación local tarda);
+    // el fallback a cámara local en LiveVideo debe aplicar. Espectador: último recurso útil.
+    if (effectiveCamId && !isOwnStream) return remoteCameraTracks[0] ?? null;
     if (!isOwnStream) return remoteCameraTracks[0] ?? null;
     return null;
 }
@@ -495,10 +516,15 @@ function pickDisplayedCameraTrack(args: {
 // ─── Video LiveKit (DENTRO del único LiveKitRoom) ─────────────────────────────
 function LiveVideo({
     hostAvatar, hostName, sessionTitle, isLive, className, sessionId, isConcert, isOwnStream,
-    isCamOn, isMicOn, cameraOnly, broadcastMode, hlsUrl, videoFilter, wallpaperUrl, cameraDisplayMode: cameraDisplayModeProp,
+    isCamOn, isMicOn, cameraOnly, broadcastMode, hlsUrl, videoFilter, wallpaperUrl,
+    cameraWallpaperEnabled: cameraWallpaperEnabledProp,
+    hostCameraOn: hostCameraOnProp,
+    cameraDisplayMode: cameraDisplayModeProp,
     isMobile,
     activeCameraIdentity: activeCameraIdentityProp,
     hostProfileUserId,
+    podcastVideoOverlays,
+    onPodcastVideoOverlaysChange,
 }: {
     hostAvatar?: string | null; hostName: string; sessionTitle: string;
     isLive: boolean; className?: string; sessionId: string; isConcert?: boolean;
@@ -506,6 +532,10 @@ function LiveVideo({
     cameraOnly?: boolean; broadcastMode?: string | null; hlsUrl?: string | null;
     videoFilter?: string;
     wallpaperUrl?: string | null;
+    /** Si es false, no se aplica imagen de fondo aunque haya URL. */
+    cameraWallpaperEnabled?: boolean;
+    /** Cámara del anfitrión encendida: si true, se oculta el fondo (solo aplica con URL y fondo activado). */
+    hostCameraOn?: boolean;
     /** Host override: cómo mostrar la cámara (celular = frame completo, pantalla = llenar). Si no se pasa, se usa metadata del participante. */
     cameraDisplayMode?: CameraDisplayMode | null;
     /** Si estamos en dispositivo móvil — para portal de cámara QR sobre header */
@@ -514,6 +544,9 @@ function LiveVideo({
     activeCameraIdentity?: string | null;
     /** Perfil del host (live_sessions.host_id): alinea identidad LiveKit `uuid-sala` con selección/DB en UUID plano. */
     hostProfileUserId?: string | null;
+    /** Podcast/beneficencia: PNG encima del video (posición %). */
+    podcastVideoOverlays?: VideoOverlayItem[] | null;
+    onPodcastVideoOverlaysChange?: (items: VideoOverlayItem[]) => void;
 }) {
     // Siempre el mismo número de hooks (#310): nunca try/catch alrededor de hooks de LiveKit.
     const room = useMaybeRoomContext();
@@ -542,6 +575,8 @@ function LiveVideo({
     /** Posiciones de cámaras QR flotantes (arrastrables): identity -> { x, y } en px relativos al contenedor */
     const [qrCamPositions, setQrCamPositions] = useState<Record<string, { x: number; y: number }>>({});
     const qrCamContainerRef = useRef<HTMLDivElement>(null);
+    /** Host: un solo republish si la cámara no llega a publicarse (iOS / pizarra). */
+    const hostCamStuckRecoveryRef = useRef(false);
     const [secs, setSecs] = useState(0);
     const [buffering, setBuffering] = useState(false);
 
@@ -662,18 +697,48 @@ function LiveVideo({
                 }
             }
             if (isCamOn) {
-                localParticipant.setCameraEnabled(true, {
-                    resolution: { width: 1280, height: 720, frameRate: 30 },
-                    facingMode: 'user'
-                }, {
-                    simulcast: false,
-                    videoEncoding: { maxBitrate: 4_000_000, maxFramerate: 30 },
-                }).catch((e) => {
-                    console.warn('[LiveVideo] HQ camera profile failed, falling back to default constraints:', e);
-                    return localParticipant.setCameraEnabled(true).catch((fallbackErr) => {
-                        console.error('[LiveVideo] fallback setCameraEnabled failed:', fallbackErr);
-                    });
-                });
+                const camPub = localParticipant.getTrackPublication(Track.Source.Camera) as { track?: unknown } | undefined;
+                const alreadyHasVideo = !!camPub?.track;
+                // Si LiveKitRoom ya publicó video, no volver a setCameraEnabled con perfil duro: en iOS/Safari
+                // puede cortar el track y dejar PiP en "Conectando al live..." hasta recargar.
+                if (alreadyHasVideo) {
+                    // noop — solo metadata/filtro arriba
+                } else {
+                    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+                    const isMobileUA = /iPhone|iPad|iPod|Android/i.test(ua);
+                    if (isMobileUA) {
+                        localParticipant
+                            .setCameraEnabled(true, { facingMode: 'user' } as any, {
+                                simulcast: false,
+                                videoEncoding: { maxBitrate: 2_500_000, maxFramerate: 30 },
+                            })
+                            .catch((e) => {
+                                console.warn('[LiveVideo] Mobile camera options failed, minimal enable:', e);
+                                return localParticipant.setCameraEnabled(true).catch((fallbackErr) => {
+                                    console.error('[LiveVideo] mobile setCameraEnabled failed:', fallbackErr);
+                                });
+                            });
+                    } else {
+                        localParticipant
+                            .setCameraEnabled(
+                                true,
+                                {
+                                    resolution: { width: 1280, height: 720, frameRate: 30 },
+                                    facingMode: 'user',
+                                } as any,
+                                {
+                                    simulcast: false,
+                                    videoEncoding: { maxBitrate: 4_000_000, maxFramerate: 30 },
+                                },
+                            )
+                            .catch((e) => {
+                                console.warn('[LiveVideo] HQ camera profile failed, falling back to default constraints:', e);
+                                return localParticipant.setCameraEnabled(true).catch((fallbackErr) => {
+                                    console.error('[LiveVideo] fallback setCameraEnabled failed:', fallbackErr);
+                                });
+                            });
+                    }
+                }
             } else {
                 localParticipant.setCameraEnabled(false).catch((e) => console.error('[LiveVideo] setCameraEnabled(false) failed:', e));
             }
@@ -686,6 +751,33 @@ function LiveVideo({
             localParticipant.setMicrophoneEnabled(isMicOn).catch(e => console.error('[LiveVideo] setMicrophoneEnabled failed:', e));
         }
     }, [isOwnStream, localParticipant, shouldSyncMedia, isCamOn, isMicOn, videoFilter, activeFilterId]);
+
+    useEffect(() => {
+        if (remoteTrack) hostCamStuckRecoveryRef.current = false;
+    }, [remoteTrack]);
+
+    useEffect(() => {
+        if (!isCamOn) hostCamStuckRecoveryRef.current = false;
+    }, [isCamOn]);
+
+    useEffect(() => {
+        if (!isOwnStream || !isCamOn || isOBS || !localParticipant || !room) return;
+        if (remoteTrack) return;
+        if (connectionState !== ConnectionState.Connected) return;
+        if (hostCamStuckRecoveryRef.current) return;
+        const tid = window.setTimeout(() => {
+            if (hostCamStuckRecoveryRef.current) return;
+            const pub = localParticipant.getTrackPublication(Track.Source.Camera);
+            if (pub?.track) return;
+            hostCamStuckRecoveryRef.current = true;
+            console.warn('[LiveVideo] Host camera publish recovery (no track after wait)');
+            void localParticipant
+                .setCameraEnabled(false)
+                .then(() => localParticipant.setCameraEnabled(true).catch(() => {}))
+                .catch(() => {});
+        }, 6000);
+        return () => window.clearTimeout(tid);
+    }, [isOwnStream, isCamOn, isOBS, localParticipant, room, connectionState, remoteTrack]);
 
     // Force-subscribe to the active track (iOS Safari fix)
     useEffect(() => {
@@ -797,13 +889,21 @@ function LiveVideo({
     const videoFitClass = mainVideoObjectFit === 'cover' ? 'object-cover' : 'object-contain';
     const cameraStyle = { objectFit: mainVideoObjectFit, backgroundColor: 'transparent' as const };
 
+    const cameraWallpaperOn = cameraWallpaperEnabledProp !== false;
+    const hostCamOn = hostCameraOnProp !== false;
+    // Host: siempre ve el fondo detrás del video (contain / preview). Espectadores: solo con cámara del host apagada.
+    const effectiveWallpaperUrl =
+        cameraWallpaperOn && wallpaperUrl
+            ? (isOwnStream || !hostCamOn ? wallpaperUrl : null)
+            : null;
+
     return (
         <div
             className={`w-full h-full min-h-0 min-w-0 overflow-hidden relative bg-black ${className ?? ''}`}
             style={
-                wallpaperUrl
+                effectiveWallpaperUrl
                     ? {
-                        backgroundImage: `url(${wallpaperUrl})`,
+                        backgroundImage: `url(${effectiveWallpaperUrl})`,
                         backgroundSize: 'cover',
                         backgroundPosition: 'center',
                         backgroundRepeat: 'no-repeat',
@@ -862,12 +962,38 @@ function LiveVideo({
                             )}
                         </>
                     ) : (
-                        <div className={`w-full h-full flex items-center justify-center ${wallpaperUrl ? '' : 'bg-black'}`}>
+                        <div className={`w-full h-full flex items-center justify-center ${effectiveWallpaperUrl ? '' : 'bg-black'}`}>
                             {(() => {
                                 const totalCams = 1 + qrCamTracks.length;
 
                                 // Si no hay cámaras QR, renderizar fullscreen normal
                                 if (totalCams === 1) {
+                                    const letterboxHostWallpaper =
+                                        !!isOwnStream &&
+                                        !!effectiveWallpaperUrl &&
+                                        mainVideoObjectFit === 'contain';
+                                    const letterboxAspect =
+                                        cameraDisplayModeProp === 'phone' || isMobile === true ? '9/16' : '16/9';
+                                    if (letterboxHostWallpaper) {
+                                        return (
+                                            <div className="flex h-full w-full items-center justify-center overflow-hidden bg-transparent">
+                                                <div
+                                                    className="max-h-full max-w-full overflow-hidden bg-transparent"
+                                                    style={{ aspectRatio: letterboxAspect }}
+                                                >
+                                                    <VideoTrack
+                                                        trackRef={remoteTrack!}
+                                                        className="h-full w-full max-h-full max-w-full bg-transparent object-contain"
+                                                        style={{
+                                                            ...cameraStyle,
+                                                            objectFit: 'contain',
+                                                            filter: activeFilterCss !== 'none' ? activeFilterCss : undefined,
+                                                        }}
+                                                    />
+                                                </div>
+                                            </div>
+                                        );
+                                    }
                                     return (
                                         <VideoTrack
                                             trackRef={remoteTrack!}
@@ -961,7 +1087,11 @@ function LiveVideo({
                         </div>
                     )}
                     {buffering && (
-                        <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black gap-4 transition-all">
+                        <div
+                            className={`absolute inset-0 z-30 flex flex-col items-center justify-center gap-4 transition-all ${
+                                effectiveWallpaperUrl ? 'bg-black/50' : 'bg-black'
+                            }`}
+                        >
                             <div className="flex items-center gap-2">
                                 <GoPocketLiveBrand variant="splash" />
                             </div>
@@ -974,7 +1104,13 @@ function LiveVideo({
                 </>
             ) : (
                 (
-                    <div className="w-full h-full bg-gradient-to-br from-gray-800 to-gray-900 flex flex-col items-center justify-center px-4 text-center">
+                    <div
+                        className={`w-full h-full flex flex-col items-center justify-center px-4 text-center ${
+                            effectiveWallpaperUrl
+                                ? 'bg-black/40 backdrop-blur-sm'
+                                : 'bg-gradient-to-br from-gray-800 to-gray-900'
+                        }`}
+                    >
                         {hostAvatar
                             ? <img src={hostAvatar} alt="" className="w-20 h-20 rounded-full ring-4 ring-red-500/40 object-cover mb-3" />
                             : <div className="w-20 h-20 rounded-full bg-gradient-to-br from-red-500 to-orange-500 flex items-center justify-center text-white text-3xl font-bold ring-4 ring-red-500/40 mb-3">{hostName.charAt(0)}</div>
@@ -1035,6 +1171,15 @@ function LiveVideo({
                         )}
                     </div>
                 </div>
+            )}
+
+            {/* PNG sobre el video (podcast / beneficencia) — host: arrastrar / redimensionar */}
+            {podcastVideoOverlays != null && podcastVideoOverlays.length > 0 && (
+                <VideoOverlayLayer
+                    overlays={podcastVideoOverlays}
+                    editable={!!isOwnStream && !!onPodcastVideoOverlaysChange}
+                    onChange={onPodcastVideoOverlaysChange}
+                />
             )}
 
             {/* Professional Quality Badge (HD+ BytePlus Style) */}
@@ -1099,7 +1244,7 @@ function PocketCashBadge() {
 // ── One-Click Checkout Modal ────────────────────────────────────────────────
 function OneClickCheckoutModal({ isOpen, onClose, item, sessionId, onConfirm }: {
     isOpen: boolean; onClose: () => void;
-    item: { id?: string; giftId?: string; planId?: string; kind?: 'purchase' | 'gift' | 'subscription' | 'rifa'; name: string; price: number; description?: string; emoji?: string; isGift?: boolean; message?: string; totalTickets?: number; prefillTicketNumber?: number } | null;
+    item: { id?: string; giftId?: string; planId?: string; kind?: 'purchase' | 'gift' | 'subscription' | 'rifa'; name: string; price: number; description?: string; emoji?: string; isGift?: boolean; message?: string; totalTickets?: number; prefillTicketNumber?: number; giftQuantity?: number; giftUnitPrice?: number } | null;
     sessionId: string;
     onConfirm: () => void;
 }) {
@@ -1177,6 +1322,11 @@ function OneClickCheckoutModal({ isOpen, onClose, item, sessionId, onConfirm }: 
 
             const isSubscription = item.kind === 'subscription';
             const isRifa = item.kind === 'rifa';
+            if (isRifa && isFreeRifa) {
+                alert('La rifa gratuita se gestiona con «Pedir participar» en la boletera. El anfitrión debe aprobar tu solicitud.');
+                setProcessing(false);
+                return;
+            }
             if (isRifa) {
                 if (!rifaName.trim()) {
                     alert('Escribe tu nombre para la rifa');
@@ -1212,6 +1362,13 @@ function OneClickCheckoutModal({ isOpen, onClose, item, sessionId, onConfirm }: 
                     ticket_number: isRifa ? Number(rifaTicket) : undefined,
                     buyer_name: isRifa ? rifaName.trim() : undefined,
                     kind: isRifa ? 'rifa' : (isSubscription ? 'subscription' : undefined),
+                    ...(item.isGift && item.giftId
+                        ? (() => {
+                              const rawQ = Math.floor(Number(item.giftQuantity));
+                              const q = Number.isFinite(rawQ) && rawQ > 0 ? rawQ : 1;
+                              return { quantity: Math.min(999, Math.max(1, q)) };
+                          })()
+                        : {}),
                 }),
             });
 
@@ -1226,8 +1383,8 @@ function OneClickCheckoutModal({ isOpen, onClose, item, sessionId, onConfirm }: 
 
             if (data.ok) {
                 alert(isFreeRifa ? '¡Registro exitoso! Ya participas en la lotería.' : '¡Pago exitoso! Gracias por tu compra.');
-                // Dispatch event so the gift shop refreshes the balance
                 window.dispatchEvent(new CustomEvent('wallet-balance-changed'));
+                if (item.isGift) window.dispatchEvent(new CustomEvent('gocoins-balance-changed'));
                 onConfirm();
                 onClose();
             } else {
@@ -1252,8 +1409,25 @@ function OneClickCheckoutModal({ isOpen, onClose, item, sessionId, onConfirm }: 
                 <div className="bg-white/5 rounded-2xl p-4 mb-4 border border-white/5">
                     <p className="text-white font-semibold">{item.name}</p>
                     {item.description && <p className="text-gray-400 text-sm mt-1">{item.description}</p>}
+                    {item.isGift && item.giftQuantity && item.giftQuantity > 1 && typeof item.giftUnitPrice === 'number' ? (
+                        <p className="text-gray-500 text-[11px] mt-1">
+                            {item.giftQuantity}× a {item.giftUnitPrice.toLocaleString('es-MX')} GoCoins / ud.
+                        </p>
+                    ) : null}
                     <p className="text-emerald-400 text-2xl font-black mt-2">
-                        {isFreeRifa ? 'Gratis' : <>${item.price.toLocaleString('es-MX')} <span className="text-sm text-gray-500">MXN</span></>}
+                        {isFreeRifa ? (
+                            'Gratis'
+                        ) : item.isGift ? (
+                            <>
+                                {item.price.toLocaleString('es-MX')}{' '}
+                                <span className="text-sm text-gray-500">GoCoins</span>
+                            </>
+                        ) : (
+                            <>
+                                ${item.price.toLocaleString('es-MX')}{' '}
+                                <span className="text-sm text-gray-500">MXN</span>
+                            </>
+                        )}
                     </p>
                 </div>
                 {item.kind === 'rifa' && (
@@ -1289,12 +1463,17 @@ function OneClickCheckoutModal({ isOpen, onClose, item, sessionId, onConfirm }: 
                     </div>
                 )}
                 <div className="flex items-center gap-2 text-xs text-gray-500 mb-4">
-                    <Shield className="w-3.5 h-3.5" /> {isFreeRifa ? 'Registro seguro para participación gratuita' : 'Pago seguro con PocketCash / Mercado Pago'}
+                    <Shield className="w-3.5 h-3.5" />{' '}
+                    {isFreeRifa
+                        ? 'Registro seguro para participación gratuita'
+                        : item.isGift
+                          ? 'Se descontará de tu saldo GoCoins'
+                          : 'Pago seguro con PocketCash / Mercado Pago'}
                 </div>
                 <button onClick={handlePayment}
                     disabled={processing || (item.kind === 'rifa' && (!rifaAvailableTickets.length || loadingRifaTickets))}
                     className="w-full py-3.5 bg-gradient-to-r from-emerald-600 to-emerald-500 hover:from-emerald-500 hover:to-emerald-400 text-white rounded-2xl font-bold transition-all active:scale-95 disabled:opacity-60 shadow-lg shadow-emerald-600/20">
-                    {processing ? '⏳ Procesando...' : isFreeRifa ? 'Participar gratis' : `Pagar $${item.price.toLocaleString('es-MX')} MXN`}
+                    {processing ? '⏳ Procesando...' : isFreeRifa ? 'Participar gratis' : item.isGift ? `Pagar ${item.price.toLocaleString('es-MX')} GoCoins` : `Pagar $${item.price.toLocaleString('es-MX')} MXN`}
                 </button>
             </div>
         </div>
@@ -1335,12 +1514,16 @@ function GiftHistoryPanel({ sessionId, hideAmounts = false }: { sessionId: strin
                     🎁 HISTORIAL DE REGALOS
                 </h4>
                 <div className="flex items-center gap-2">
-                    <DonorAmountDisplay
-                        hideAmounts={hideAmounts}
-                        emoji="🎁"
-                        amountMxn={total}
-                        className="text-emerald-400 text-[11px] font-black"
-                    />
+                    {hideAmounts ? (
+                        <span className="text-[10px] font-black text-rose-300/90 uppercase tracking-wide">Gracias por apoyar</span>
+                    ) : (
+                        <DonorAmountDisplay
+                            hideAmounts={false}
+                            emoji="🎁"
+                            amountMxn={total}
+                            className="text-emerald-400 text-[11px] font-black"
+                        />
+                    )}
                     <span className="bg-red-500 text-white text-[8px] font-black px-1.5 py-0.5 rounded-full animate-pulse">LIVE</span>
                 </div>
             </div>
@@ -1350,26 +1533,39 @@ function GiftHistoryPanel({ sessionId, hideAmounts = false }: { sessionId: strin
                 <div className="space-y-2 max-h-[400px] overflow-y-auto live-scroll">
                     {gifts.map((g: any) => (
                         <div key={g.id} className="bg-white/5 rounded-xl p-3 border border-white/5">
-                            <div className="flex items-center gap-3">
-                                <span className="text-2xl">{g.emoji || '🎁'}</span>
-                                <div className="flex-1 min-w-0">
-                                    <p className="text-white text-[11px] font-bold truncate">{g.user}</p>
-                                    <p className="text-gray-500 text-[9px]">
-                                        Envió un <span className="text-pink-400">{g.gift}</span>
-                                        {g.time && <span className="ml-1 text-gray-600">{fmt(g.time)}</span>}
+                            {hideAmounts ? (
+                                <div className="min-w-0 space-y-1">
+                                    <p className="text-white text-[11px] font-bold leading-snug break-words">{g.user}</p>
+                                    <p className="text-[9px] text-sky-200/90 leading-snug break-words">
+                                        {(typeof g.userLocation === 'string' && g.userLocation.trim()) ||
+                                            'Sin ubicación en perfil'}
                                     </p>
+                                    {g.time && <p className="text-[9px] text-gray-600">{fmt(g.time)}</p>}
                                 </div>
-                                <DonorAmountDisplay
-                                    hideAmounts={hideAmounts}
-                                    emoji={g.emoji || '🎁'}
-                                    amountMxn={Number(g.price) || 0}
-                                    className="text-emerald-400 text-xs font-black shrink-0"
-                                />
-                            </div>
-                            {g.message && (
-                                <div className="mt-1.5 bg-yellow-500/10 border border-yellow-500/20 rounded-lg px-2.5 py-1.5">
-                                    <p className="text-yellow-200 text-[10px] italic">💬 &quot;{g.message}&quot;</p>
-                                </div>
+                            ) : (
+                                <>
+                                    <div className="flex items-center gap-3">
+                                        <span className="text-2xl">{g.emoji || '🎁'}</span>
+                                        <div className="flex-1 min-w-0">
+                                            <p className="text-white text-[11px] font-bold truncate">{g.user}</p>
+                                            <p className="text-gray-500 text-[9px]">
+                                                Envió un <span className="text-pink-400">{g.gift}</span>
+                                                {g.time && <span className="ml-1 text-gray-600">{fmt(g.time)}</span>}
+                                            </p>
+                                        </div>
+                                        <DonorAmountDisplay
+                                            hideAmounts={false}
+                                            emoji={g.emoji || '🎁'}
+                                            amountMxn={Number(g.price) || 0}
+                                            className="text-emerald-400 text-xs font-black shrink-0"
+                                        />
+                                    </div>
+                                    {g.message && (
+                                        <div className="mt-1.5 bg-yellow-500/10 border border-yellow-500/20 rounded-lg px-2.5 py-1.5">
+                                            <p className="text-yellow-200 text-[10px] italic">💬 &quot;{g.message}&quot;</p>
+                                        </div>
+                                    )}
+                                </>
                             )}
                         </div>
                     ))}
@@ -1379,16 +1575,60 @@ function GiftHistoryPanel({ sessionId, hideAmounts = false }: { sessionId: strin
     );
 }
 
+/** URLs de video de regalo (overlay estilo TikTok sobre el live). */
+function isGiftVideoMediaUrl(url: string): boolean {
+    const path = url.split('?')[0].toLowerCase();
+    return path.endsWith('.webm') || path.endsWith('.mp4') || path.endsWith('.mov') || path.endsWith('.m4v');
+}
+
 // ── Live Gift Overlay (alerts/combos) ─────────────────────────────────────────
 function LiveGiftOverlay({ sessionId }: { sessionId: string }) {
     const [alerts, setAlerts] = useState<{ id: string; user: string; gift: string; emoji: string; coins: number; combo: number; ts: number; message?: string | null }[]>([]);
+    const [videoQueue, setVideoQueue] = useState<{ id: string; src: string }[]>([]);
     const seenIdsRef = useRef<Set<string>>(new Set());
+    const seenVideoIdsRef = useRef<Set<string>>(new Set());
     const initializedRef = useRef(false);
 
-    const showGiftAlert = useCallback((g: { id: string; user: string; gift: string; emoji: string; price: number; message?: string | null }) => {
+    const currentVideo = videoQueue[0] ?? null;
+
+    const advanceVideoQueue = useCallback(() => {
+        setVideoQueue(q => q.slice(1));
+    }, []);
+
+    const tryEnqueueGiftVideo = useCallback((eventId: string, rawSrc: string | null | undefined) => {
+        const resolved =
+            typeof rawSrc === 'string' && rawSrc.trim()
+                ? resolveGiftMediaUrl(rawSrc.trim())
+                : null;
+        if (!resolved || !isGiftVideoMediaUrl(resolved)) return;
+        const vid = String(eventId);
+        if (seenVideoIdsRef.current.has(vid)) return;
+        seenVideoIdsRef.current.add(vid);
+        setVideoQueue(q => [...q, { id: vid, src: resolved }]);
+    }, []);
+
+    useEffect(() => {
+        const onLiveGiftVideo = (e: Event) => {
+            const d = (e as CustomEvent<{ id?: string; src?: string }>).detail;
+            if (!d?.id || !d?.src) return;
+            tryEnqueueGiftVideo(d.id, d.src);
+        };
+        window.addEventListener('live-gift-video', onLiveGiftVideo as EventListener);
+        return () => window.removeEventListener('live-gift-video', onLiveGiftVideo as EventListener);
+    }, [tryEnqueueGiftVideo]);
+
+    useEffect(() => {
+        if (!currentVideo) return;
+        const safety = window.setTimeout(advanceVideoQueue, 45000);
+        return () => window.clearTimeout(safety);
+    }, [currentVideo?.id, advanceVideoQueue]);
+
+    const showGiftAlert = useCallback((g: { id: string; user: string; gift: string; emoji: string; price: number; message?: string | null; mediaUrl?: string | null }) => {
         const gId = String(g.id);
         if (seenIdsRef.current.has(gId)) return;
         seenIdsRef.current.add(gId);
+
+        tryEnqueueGiftVideo(gId, g.mediaUrl ?? null);
 
         const user = g.user || 'Un Fan';
         const gift = g.gift || 'Regalo';
@@ -1412,7 +1652,7 @@ function LiveGiftOverlay({ sessionId }: { sessionId: string }) {
         setTimeout(() => {
             setAlerts(prev => prev.filter(a => a.id !== gId));
         }, 10000);
-    }, []);
+    }, [tryEnqueueGiftVideo]);
 
     useEffect(() => {
         if (!sessionId) return;
@@ -1450,10 +1690,35 @@ function LiveGiftOverlay({ sessionId }: { sessionId: string }) {
         return () => clearInterval(interval);
     }, [sessionId, showGiftAlert]);
 
-    if (!alerts.length) return null;
+    if (!alerts.length && !currentVideo) return null;
 
     return (
         <>
+            {/* ═══ Video de regalo (alpha / WebM) — centro, estilo TikTok ═══ */}
+            <AnimatePresence mode="wait">
+                {currentVideo && (
+                    <motion.div
+                        key={currentVideo.id}
+                        initial={{ opacity: 0, scale: 0.88 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        exit={{ opacity: 0, scale: 0.92 }}
+                        transition={{ type: 'spring', damping: 22, stiffness: 280 }}
+                        className="fixed inset-0 z-[99990] pointer-events-none flex items-center justify-center"
+                    >
+                        <video
+                            src={currentVideo.src}
+                            autoPlay
+                            muted
+                            playsInline
+                            className="max-h-[90vh] w-auto max-w-[min(94vw,560px)] object-contain [mix-blend-mode:screen]"
+                            style={{ filter: 'drop-shadow(0 12px 40px rgba(0,0,0,0.55))', backgroundColor: 'transparent' }}
+                            onEnded={advanceVideoQueue}
+                            onError={advanceVideoQueue}
+                        />
+                    </motion.div>
+                )}
+            </AnimatePresence>
+
             {/* ═══ ALERTA NEÓN — Sobre el video, esquina inferior izquierda ═══ */}
             <div className="fixed bottom-56 left-4 z-[100000] pointer-events-none max-w-[420px]">
                 <AnimatePresence>
@@ -1604,8 +1869,22 @@ function FloatingEmojiCanvas({ sessionId }: { sessionId: string }) {
                 const ev = payload.new as any;
                 if (!ev || ev.status !== 'ok') return;
 
-                const { data } = await supabaseLive.from('gift_catalog').select('emoji').eq('id', ev.gift_id).maybeSingle();
+                const { data } = await supabaseLive
+                    .from('gift_catalog')
+                    .select('emoji, media_url')
+                    .eq('id', ev.gift_id)
+                    .maybeSingle();
                 const char = data?.emoji || '🎁';
+                const rawMedia = data?.media_url;
+                const resolvedVideo =
+                    typeof rawMedia === 'string' && rawMedia.trim()
+                        ? resolveGiftMediaUrl(rawMedia.trim())
+                        : null;
+                if (resolvedVideo && isGiftVideoMediaUrl(resolvedVideo)) {
+                    window.dispatchEvent(
+                        new CustomEvent('live-gift-video', { detail: { id: String(ev.id), src: resolvedVideo } })
+                    );
+                }
 
                 // Trigger Naruto seal animation (if fire skin active)
                 window.dispatchEvent(new CustomEvent('gift-received'));
@@ -1854,13 +2133,19 @@ function ViewerRifaTools({
     onCheckout,
     /** Datos públicos de la sesión (API / estado padre). RLS suele bloquear SELECT directo a live_sessions para anónimos. */
     liveSessionSnapshot,
+    currentUserId,
+    /** Si el live es tipo rifa, mostramos la boletera aunque el host aún no haya guardado premio/fotos (para «pedir participar»). */
+    isRifaLive,
 }: {
     sessionId: string;
     onCheckout: (item: any) => void;
     liveSessionSnapshot?: { price?: number | null; event_config?: Record<string, unknown> | null } | null;
+    currentUserId?: string | null;
+    isRifaLive?: boolean;
 }) {
-    const FeriaBulbs = ({ count = 36 }: { count?: number }) => (
-        <div className="pointer-events-none absolute inset-0 rounded-2xl">
+    /** Luces perimetrales sin Framer en bucle (evita parpadeos / capas enormes en móvil). */
+    const FeriaBulbs = ({ count = 24 }: { count?: number }) => (
+        <div className="pointer-events-none absolute inset-0 z-0 rounded-2xl overflow-hidden">
             {Array.from({ length: count }).map((_, i) => {
                 const a = (i / count) * Math.PI * 2;
                 const x = 50 + Math.cos(a) * 49;
@@ -1868,36 +2153,33 @@ function ViewerRifaTools({
                 const colors = ['#22c55e', '#f59e0b', '#ec4899', '#3b82f6', '#a855f7', '#06b6d4'];
                 const c = colors[i % colors.length];
                 return (
-                    <motion.span
+                    <span
                         key={`bulb-${i}`}
-                        className="absolute w-[7px] h-[7px] rounded-full"
+                        className="absolute w-[6px] h-[6px] rounded-full opacity-80 motion-reduce:opacity-60 motion-reduce:animate-none animate-rifa-bulb"
                         style={{
                             left: `${x}%`,
                             top: `${y}%`,
                             transform: 'translate(-50%, -50%)',
                             background: c,
-                            boxShadow: `0 0 10px ${c}, 0 0 18px rgba(255,255,255,0.25)`,
+                            boxShadow: `0 0 8px ${c}, 0 0 14px rgba(255,255,255,0.2)`,
+                            animationDelay: `${(i % 10) * 0.14}s`,
                         }}
-                        animate={{ opacity: [0.35, 1, 0.35], scale: [0.9, 1.15, 0.9] }}
-                        transition={{ duration: 1.1, repeat: Infinity, ease: 'easeInOut', delay: (i % 12) * 0.06 }}
                     />
                 );
             })}
-            <motion.div
+            <div
                 aria-hidden
-                className="absolute inset-[3px] rounded-2xl"
-                animate={{ opacity: [0.3, 0.55, 0.3] }}
-                transition={{ duration: 1.3, repeat: Infinity, ease: 'easeInOut' }}
-                style={{ boxShadow: '0 0 22px rgba(236,72,153,0.18), 0 0 26px rgba(59,130,246,0.12)' }}
+                className="absolute inset-[3px] rounded-2xl opacity-40 motion-reduce:opacity-30"
+                style={{ boxShadow: '0 0 18px rgba(236,72,153,0.14), 0 0 22px rgba(59,130,246,0.1)' }}
             />
         </div>
     );
 
     const FeriaRifaFrame = ({ children, className }: { children: React.ReactNode; className?: string }) => (
-        <div className={`relative rounded-2xl overflow-hidden ${className ?? ''}`}>
+        <div className={`relative isolate rounded-2xl overflow-hidden ${className ?? ''}`}>
             <FeriaBulbs />
-            <div className="pointer-events-none absolute inset-0 rounded-2xl border-2 border-fuchsia-400/35" />
-            <div className="relative">{children}</div>
+            <div className="pointer-events-none absolute inset-0 z-[1] rounded-2xl border-2 border-fuchsia-400/35" />
+            <div className="relative z-[2] min-h-0">{children}</div>
         </div>
     );
 
@@ -1914,6 +2196,16 @@ function ViewerRifaTools({
     const [luckySoundEnabled, setLuckySoundEnabled] = useState(true);
     const luckySpinTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const fmtTicket = (n: number | string) => String(Number(n) || 0).padStart(4, '0');
+    const [rifaParticipation, setRifaParticipation] = useState<{
+        id: string;
+        status: string;
+        buyer_name?: string;
+        ticket_number?: number | null;
+        created_at?: string;
+    } | null>(null);
+    const [rifaRequestName, setRifaRequestName] = useState('');
+    const [rifaRequestedTicket, setRifaRequestedTicket] = useState<number | null>(null);
+    const [rifaRequestBusy, setRifaRequestBusy] = useState(false);
 
     useEffect(() => {
         return () => {
@@ -1943,6 +2235,37 @@ function ViewerRifaTools({
             } catch {
                 /* noop */
             }
+            try {
+                if (currentUserId) {
+                    const { data: authSess } = await supabase.auth.getSession();
+                    const tok = authSess?.session?.access_token;
+                    if (tok) {
+                        const pr = await fetch(
+                            `/api/live/rifa-participation?session_id=${encodeURIComponent(sessionId)}&scope=mine`,
+                            { headers: { Authorization: `Bearer ${tok}` } }
+                        );
+                        const prPayload = await pr.json().catch(() => ({}));
+                        if (pr.ok && prPayload?.request && typeof prPayload.request === 'object') {
+                            const r = prPayload.request as {
+                                id: string;
+                                status: string;
+                                buyer_name?: string;
+                                ticket_number?: number | null;
+                                created_at?: string;
+                            };
+                            setRifaParticipation(r);
+                        } else {
+                            setRifaParticipation(null);
+                        }
+                    } else {
+                        setRifaParticipation(null);
+                    }
+                } else {
+                    setRifaParticipation(null);
+                }
+            } catch {
+                setRifaParticipation(null);
+            }
             setLoading(false);
         };
         load();
@@ -1955,7 +2278,7 @@ function ViewerRifaTools({
             window.clearInterval(poll);
             supabaseLive.removeChannel(sessionSub);
         };
-    }, [sessionId]);
+    }, [sessionId, currentUserId]);
 
     const articleImagesForCarousel = useMemo(() => {
         const ecSnap = liveSessionSnapshot?.event_config && typeof liveSessionSnapshot.event_config === 'object'
@@ -2036,14 +2359,25 @@ function ViewerRifaTools({
         drawAt.trim().length > 0 ||
         prizesByPlace.length > 0 ||
         config.total_tickets != null;
-    // Si el anfitrión no configuró sorteo, no mostrar bloque de sorteo al espectador.
-    if (!hasAnyRifaConfig) return null;
+    // Sin datos de premio/fotos: ocultar salvo que el evento sea rifa (así siempre ven «pedir participar»).
+    if (!hasAnyRifaConfig && !isRifaLive) return null;
     const totalTicketsNumber = Number.isFinite(Number(total)) && Number(total) > 0 ? Number(total) : 100;
     const soldNumbers = new Set(
         tickets
             .map((t: any) => Number(t?.ticket_number || 0))
             .filter((n: number) => Number.isFinite(n) && n > 0)
     );
+    const myRifaTicketNumbers = currentUserId
+        ? [...tickets]
+              .map((t: any) => ({
+                  n: Number(t?.ticket_number || 0),
+                  uid: String(t?.buyer_id || t?.user_id || '').trim(),
+              }))
+              .filter((x) => x.uid === currentUserId && Number.isFinite(x.n) && x.n > 0)
+              .map((x) => x.n)
+              .sort((a, b) => a - b)
+        : [];
+    const hasRifaTicket = myRifaTicketNumbers.length > 0;
     const availableNumbers = Array.from({ length: totalTicketsNumber }, (_, i) => i + 1).filter((n) => !soldNumbers.has(n));
     // No usar useMemo aquí: está después de `if (loading) return` y violaría reglas de hooks (React #310).
     const qRaw = viewerTicketSearch.replace(/\D/g, '');
@@ -2065,11 +2399,18 @@ function ViewerRifaTools({
         }
         const start = Date.now();
         const totalDuration = 3200;
+        /** Evita decenas de setState/s con gradiente+clip: menos repintados (parpadeo en móvil). */
+        let lastPaintAt = 0;
         const tick = () => {
             const elapsed = Date.now() - start;
             const progress = Math.min(1, elapsed / totalDuration);
             if (elapsed < totalDuration - 340) {
-                setLuckyDisplay(fmtTicket(pool[Math.floor(Math.random() * pool.length)]));
+                const next = fmtTicket(pool[Math.floor(Math.random() * pool.length)]);
+                const now = Date.now();
+                if (now - lastPaintAt >= 110) {
+                    lastPaintAt = now;
+                    setLuckyDisplay(next);
+                }
                 if (luckySoundEnabled) playRifaRouletteTick(progress);
                 const eased = progress * progress;
                 const delay = Math.min(230, 22 + eased * 205);
@@ -2077,6 +2418,9 @@ function ViewerRifaTools({
             } else {
                 setLuckyDisplay(fmtTicket(finalPick));
                 setLuckyPick(finalPick);
+                if (isFreeRifa) {
+                    setRifaRequestedTicket(finalPick);
+                }
                 setLuckySpinning(false);
                 luckySpinTimerRef.current = null;
                 if (luckySoundEnabled) playRifaRouletteWin();
@@ -2101,8 +2445,57 @@ function ViewerRifaTools({
         setCarouselIdx((i) => (i + 1) % articleImages.length);
     };
 
+    const submitRifaParticipationRequest = async () => {
+        if (!rifaRequestName.trim()) {
+            alert('Escribe tu nombre para la rifa');
+            return;
+        }
+        const ticketForRequest =
+            rifaRequestedTicket != null && availableNumbers.includes(rifaRequestedTicket)
+                ? rifaRequestedTicket
+                : availableNumbers[0] ?? null;
+        if (ticketForRequest == null) {
+            alert('No hay números de boleto disponibles');
+            return;
+        }
+        setRifaRequestBusy(true);
+        try {
+            const { data: authSess } = await supabase.auth.getSession();
+            const tok = authSess?.session?.access_token;
+            if (!tok) {
+                alert('Inicia sesión para pedir participar');
+                return;
+            }
+            const res = await fetch('/api/live/rifa-participation/request', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
+                body: JSON.stringify({
+                    session_id: sessionId,
+                    buyer_name: rifaRequestName.trim(),
+                    ticket_number: ticketForRequest,
+                }),
+            });
+            const payload = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                throw new Error(typeof payload?.error === 'string' ? payload.error : `Error (${res.status})`);
+            }
+            if (payload?.request) setRifaParticipation(payload.request);
+        } catch (e: any) {
+            alert(e?.message || 'No se pudo enviar la solicitud');
+        } finally {
+            setRifaRequestBusy(false);
+        }
+    };
+
     return (
         <div className="rounded-2xl overflow-hidden border border-sky-500/25 bg-gradient-to-br from-slate-950 via-blue-950/55 to-slate-950 shadow-xl shadow-blue-950/30">
+            {isRifaLive && !hasAnyRifaConfig && (
+                <div className="px-3 py-2.5 bg-amber-500/15 border-b border-amber-400/25 text-[10px] text-amber-50/95 text-center leading-relaxed">
+                    Completa el premio y fotos en <strong className="text-white">Gestión de Rifa</strong> cuando puedas. Mientras
+                    tanto, en la pestaña <strong className="text-white">Info</strong> puedes <strong className="text-white">pedir participar</strong>{' '}
+                    (el anfitrión debe autorizar).
+                </div>
+            )}
             {/* Imagen principal grande arriba */}
             <div className="relative min-h-[280px] sm:min-h-[340px] border-b border-sky-500/25 bg-gradient-to-b from-blue-950/80 to-slate-950/90">
                 {articleImages.length > 0 ? (
@@ -2170,6 +2563,115 @@ function ViewerRifaTools({
 
             {/* Bloques apilados debajo de la imagen */}
             <div className="min-w-0 p-4 sm:p-5 space-y-3.5">
+                {isFreeRifa && (
+                    <div className="rounded-xl border-2 border-emerald-400/45 bg-gradient-to-b from-emerald-950/55 via-slate-900/90 to-slate-950 px-3.5 py-3.5 space-y-2.5 shadow-[0_0_28px_rgba(16,185,129,0.18)]">
+                        <p className="text-[10px] font-black uppercase tracking-widest text-emerald-200 flex items-center gap-2">
+                            <UserCheck className="w-4 h-4 text-emerald-300 shrink-0" />
+                            Solicitar participación
+                        </p>
+                        <p className="text-[10px] text-emerald-100/75 leading-snug">
+                            <strong className="text-white">Elige el número</strong> que quieres, escribe tu nombre y envía. El
+                            anfitrión debe <strong className="text-white">aprobar</strong> para que quede registrado. Solo una
+                            solicitud pendiente a la vez.
+                        </p>
+                        {!currentUserId ? (
+                            <p className="text-[11px] text-sky-100/90 text-center leading-relaxed py-1">
+                                <strong className="text-white">Inicia sesión</strong> para pedir participar.
+                            </p>
+                        ) : rifaParticipation?.status === 'pending' ? (
+                            <div className="text-center space-y-1 py-0.5">
+                                <p className="text-[11px] text-amber-200 font-bold">Solicitud en cola — esperando al anfitrión</p>
+                                <p className="text-[10px] text-slate-300/90 leading-relaxed">
+                                    Cuando la apruebe o rechace, podrás enviar otra. Esta ventana se actualiza sola.
+                                </p>
+                                {rifaParticipation.buyer_name ? (
+                                    <p className="text-[10px] text-slate-500">Nombre en solicitud: {rifaParticipation.buyer_name}</p>
+                                ) : null}
+                                {rifaParticipation.ticket_number != null && Number(rifaParticipation.ticket_number) > 0 ? (
+                                    <p className="text-[11px] font-black text-emerald-300 tabular-nums">
+                                        Boleto solicitado: #{fmtTicket(Number(rifaParticipation.ticket_number))}
+                                    </p>
+                                ) : null}
+                            </div>
+                        ) : (
+                            <div className="space-y-2.5">
+                                {rifaParticipation?.status === 'rejected' ? (
+                                    <p className="text-[10px] text-rose-200/90 text-center leading-relaxed">
+                                        La última solicitud no fue aprobada. Puedes enviar otra con el mismo u otro nombre.
+                                    </p>
+                                ) : null}
+                                {hasRifaTicket ? (
+                                    <div className="rounded-lg border border-emerald-500/30 bg-black/35 px-2.5 py-2">
+                                        <p className="text-[9px] font-black uppercase tracking-wider text-emerald-300/90 mb-1">
+                                            Tus boletos ya asignados
+                                        </p>
+                                        <p className="text-[12px] font-black text-white tabular-nums tracking-wide">
+                                            {myRifaTicketNumbers.map((n) => `#${fmtTicket(n)}`).join(' · ')}
+                                        </p>
+                                        <p className="text-[9px] text-slate-400 mt-1">
+                                            Para otro número, envía otra solicitud abajo.
+                                        </p>
+                                    </div>
+                                ) : null}
+                                {rifaParticipation?.status === 'approved' && !hasRifaTicket ? (
+                                    <p className="text-[11px] text-emerald-200/90 text-center py-1">
+                                        Autorizado — sincronizando tu boleto…
+                                    </p>
+                                ) : (
+                                    <>
+                                        <div className="space-y-1">
+                                            <label className="text-[9px] font-black uppercase tracking-wider text-emerald-200/90 block">
+                                                Número de boleto deseado
+                                            </label>
+                                            {availableNumbers.length === 0 ? (
+                                                <p className="text-[11px] text-amber-200/90">No quedan números libres.</p>
+                                            ) : (
+                                                <select
+                                                    value={
+                                                        rifaRequestedTicket != null &&
+                                                        availableNumbers.includes(rifaRequestedTicket)
+                                                            ? String(rifaRequestedTicket)
+                                                            : String(availableNumbers[0])
+                                                    }
+                                                    onChange={(e) => setRifaRequestedTicket(Number(e.target.value))}
+                                                    className="w-full bg-black/50 border border-emerald-500/35 rounded-lg px-2 py-2.5 text-white text-[12px] font-bold tabular-nums outline-none focus:ring-1 focus:ring-emerald-400/50"
+                                                >
+                                                    {availableNumbers.map((n) => (
+                                                        <option key={`req-ticket-${n}`} value={String(n)}>
+                                                            #{fmtTicket(n)} — disponible
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                            )}
+                                        </div>
+                                        <input
+                                            value={rifaRequestName}
+                                            onChange={(e) => setRifaRequestName(e.target.value)}
+                                            placeholder={
+                                                hasRifaTicket
+                                                    ? 'Nombre para la siguiente solicitud (puede ser el mismo)'
+                                                    : 'Tu nombre para la lista del anfitrión'
+                                            }
+                                            className="w-full bg-black/40 border border-emerald-500/25 rounded-lg px-2.5 py-2.5 text-white text-[12px] outline-none placeholder:text-slate-500"
+                                        />
+                                        <button
+                                            type="button"
+                                            disabled={rifaRequestBusy || availableNumbers.length === 0}
+                                            onClick={() => void submitRifaParticipationRequest()}
+                                            className="w-full py-3.5 rounded-xl text-sm font-black tracking-widest text-emerald-950 bg-gradient-to-r from-emerald-300 to-teal-300 hover:from-emerald-200 hover:to-teal-200 border border-emerald-100/50 shadow-lg disabled:opacity-50"
+                                        >
+                                            {rifaRequestBusy
+                                                ? 'Enviando…'
+                                                : hasRifaTicket
+                                                  ? 'SOLICITAR OTRO NÚMERO'
+                                                  : 'ENVIAR SOLICITUD'}
+                                        </button>
+                                    </>
+                                )}
+                            </div>
+                        )}
+                    </div>
+                )}
                 <div className="flex items-center gap-1 bg-black/30 border border-white/10 rounded-lg p-1">
                     <button
                         type="button"
@@ -2192,22 +2694,14 @@ function ViewerRifaTools({
                 </div>
                 {viewerRifaTab === 'available' && (
                     <FeriaRifaFrame>
-                    <motion.div
-                        initial={{ opacity: 0, y: 8 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        className="relative overflow-hidden rounded-xl border border-sky-500/30 bg-gradient-to-b from-indigo-950/70 via-slate-900/80 to-slate-950/85 px-3.5 py-3.5 space-y-2 shadow-[0_0_24px_rgba(59,130,246,0.22)]"
-                    >
-                        <motion.div
+                    <div className="relative overflow-hidden rounded-xl border border-sky-500/30 bg-gradient-to-b from-indigo-950/70 via-slate-900/80 to-slate-950/85 px-3.5 py-3.5 space-y-2 shadow-[0_0_24px_rgba(59,130,246,0.22)]">
+                        <div
                             aria-hidden
-                            className="pointer-events-none absolute -top-10 -left-10 w-36 h-36 rounded-full bg-fuchsia-500/20 blur-2xl"
-                            animate={{ x: [0, 18, 0], y: [0, 10, 0], opacity: [0.35, 0.6, 0.35] }}
-                            transition={{ duration: 4, repeat: Infinity, ease: 'easeInOut' }}
+                            className="pointer-events-none absolute -top-8 -left-8 w-28 h-28 rounded-full bg-fuchsia-500/18 blur-xl opacity-50 motion-reduce:opacity-35"
                         />
-                        <motion.div
+                        <div
                             aria-hidden
-                            className="pointer-events-none absolute -bottom-10 -right-8 w-36 h-36 rounded-full bg-cyan-400/20 blur-2xl"
-                            animate={{ x: [0, -14, 0], y: [0, -8, 0], opacity: [0.35, 0.65, 0.35] }}
-                            transition={{ duration: 4.8, repeat: Infinity, ease: 'easeInOut' }}
+                            className="pointer-events-none absolute -bottom-8 -right-6 w-28 h-28 rounded-full bg-cyan-400/18 blur-xl opacity-50 motion-reduce:opacity-35"
                         />
                         <p className="relative text-[10px] font-black uppercase tracking-wider text-sky-200/95 flex items-center gap-1.5">
                             <Sparkles className="w-3.5 h-3.5 text-cyan-300" />
@@ -2240,25 +2734,21 @@ function ViewerRifaTools({
                                 <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2 bg-gradient-to-t from-black/70 to-transparent z-10" />
                                 <div
                                     aria-hidden
-                                    className="pointer-events-none absolute inset-0 opacity-[0.12] bg-[repeating-linear-gradient(90deg,transparent,transparent_6px,rgba(244,114,182,0.25)_6px,rgba(244,114,182,0.25)_7px)]"
+                                    className={`pointer-events-none absolute inset-0 bg-[repeating-linear-gradient(90deg,transparent,transparent_6px,rgba(244,114,182,0.25)_6px,rgba(244,114,182,0.25)_7px)] ${luckySpinning ? 'opacity-[0.05]' : 'opacity-[0.1]'}`}
                                 />
-                                <motion.div
-                                    animate={
+                                <div
+                                    className={`relative z-[1] text-center text-3xl sm:text-[2.125rem] font-black tabular-nums min-h-[2.85rem] flex items-center justify-center tracking-[0.12em] py-1 ${
                                         luckySpinning
-                                            ? { scale: [1, 1.04, 1], filter: ['blur(0px)', 'blur(0.55px)', 'blur(0px)'] }
-                                            : { scale: 1, filter: 'blur(0px)' }
-                                    }
-                                    transition={
-                                        luckySpinning
-                                            ? { repeat: Infinity, duration: 0.26, ease: 'easeInOut' }
-                                            : { duration: 0.2 }
-                                    }
-                                    className="relative text-center text-3xl sm:text-[2.125rem] font-black tabular-nums text-transparent bg-clip-text bg-gradient-to-r from-fuchsia-300 via-amber-200 to-cyan-300 min-h-[2.85rem] flex items-center justify-center tracking-[0.2em] drop-shadow-[0_0_18px_rgba(192,132,252,0.45)] py-1"
+                                            ? 'text-white/90'
+                                            : luckyDisplay
+                                              ? 'text-transparent bg-clip-text bg-gradient-to-r from-fuchsia-300 via-amber-200 to-cyan-300 drop-shadow-[0_0_12px_rgba(192,132,252,0.28)]'
+                                              : 'text-slate-600'
+                                    }`}
                                 >
                                     {luckySpinning
                                         ? luckyDisplay || '····'
                                         : luckyDisplay || '— — — —'}
-                                </motion.div>
+                                </div>
                             </div>
                             <button
                                 type="button"
@@ -2268,7 +2758,7 @@ function ViewerRifaTools({
                             >
                                 {luckySpinning ? 'Girando…' : 'Girar ruleta'}
                             </button>
-                            {luckyPick != null && !luckySpinning && (
+                            {luckyPick != null && !luckySpinning && !isFreeRifa && (
                                 <button
                                     type="button"
                                     onClick={() =>
@@ -2286,6 +2776,11 @@ function ViewerRifaTools({
                                     Comprar boleto #{fmtTicket(luckyPick)}
                                 </button>
                             )}
+                            {luckyPick != null && !luckySpinning && isFreeRifa && (
+                                <p className="text-[10px] text-sky-200/80 text-center leading-relaxed px-1">
+                                    Rifa gratuita: ve a la pestaña <strong className="text-white">Info</strong> y pulsa <strong className="text-white">Pedir participar</strong>. El anfitrión debe autorizar tu entrada.
+                                </p>
+                            )}
                         </div>
                         {availableNumbers.length === 0 ? (
                             <p className="relative text-[11px] text-slate-400">No hay boletos disponibles.</p>
@@ -2294,19 +2789,16 @@ function ViewerRifaTools({
                         ) : (
                             <div className="relative max-h-44 overflow-y-auto live-scroll pr-1 grid grid-cols-4 sm:grid-cols-5 gap-1.5">
                                 {availableNumbersFiltered.map((n) => (
-                                    <motion.span
+                                    <span
                                         key={`viewer-available-${n}`}
-                                        initial={{ opacity: 0, scale: 0.96 }}
-                                        animate={{ opacity: 1, scale: 1 }}
-                                        whileHover={{ scale: 1.04, boxShadow: '0 0 14px rgba(56,189,248,0.45)' }}
-                                        className="text-[10px] text-sky-50 bg-gradient-to-b from-sky-500/20 to-indigo-500/20 border border-cyan-300/35 rounded-md px-2 py-1 text-center font-black tabular-nums"
+                                        className="text-[10px] text-sky-50 bg-gradient-to-b from-sky-500/20 to-indigo-500/20 border border-cyan-300/35 rounded-md px-2 py-1 text-center font-black tabular-nums hover:border-cyan-200/50 hover:shadow-[0_0_10px_rgba(56,189,248,0.35)] transition-shadow"
                                     >
                                         {fmtTicket(n)}
-                                    </motion.span>
+                                    </span>
                                 ))}
                             </div>
                         )}
-                    </motion.div>
+                    </div>
                     </FeriaRifaFrame>
                 )}
                 {viewerRifaTab === 'info' && (
@@ -2331,19 +2823,28 @@ function ViewerRifaTools({
                     <p className="text-[11px] text-sky-100/80 leading-relaxed">{trustParagraph}</p>
                 </div>
 
-                <button
-                    type="button"
-                        onClick={() => onCheckout({
-                            name: `Boleto de Rifa: ${prize}`,
-                            price,
-                            description: `Participación en el sorteo de: ${prize}`,
-                            kind: 'rifa',
-                            totalTickets: total,
-                        })}
-                    className="w-full py-3.5 rounded-xl text-xs font-black tracking-widest text-white bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 border border-sky-300/35 shadow-[0_12px_26px_rgba(30,64,175,0.42)] transition-all active:scale-[0.98]"
-                >
-                    {isFreeRifa ? 'PARTICIPAR GRATIS' : 'COMPRAR BOLETO'}
-                </button>
+                {!isFreeRifa && (
+                    <button
+                        type="button"
+                        onClick={() =>
+                            onCheckout({
+                                name: `Boleto de Rifa: ${prize}`,
+                                price,
+                                description: `Participación en el sorteo de: ${prize}`,
+                                kind: 'rifa',
+                                totalTickets: total,
+                            })
+                        }
+                        className="w-full py-3.5 rounded-xl text-xs font-black tracking-widest text-white bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 border border-sky-300/35 shadow-[0_12px_26px_rgba(30,64,175,0.42)] transition-all active:scale-[0.98]"
+                    >
+                        COMPRAR BOLETO
+                    </button>
+                )}
+                {isFreeRifa && (
+                    <p className="text-[10px] text-center text-sky-300/80 px-1">
+                        La entrada gratuita es con el recuadro verde <strong className="text-emerald-200">arriba</strong> (autorización del anfitrión).
+                    </p>
+                )}
 
                 {(dynamics || rules || drawAt) && (
                     <div className="rounded-xl border border-slate-500/35 bg-gradient-to-b from-slate-900/65 to-slate-950/70 p-3.5 space-y-3">
@@ -2408,8 +2909,8 @@ function ViewerRifaTools({
 
 // ── Streamer: Rifa Tools ─────────────────────────────────────────────────────
 function StreamerRifaTools({ sessionId }: { sessionId: string }) {
-    const FeriaBulbs = ({ count = 40 }: { count?: number }) => (
-        <div className="pointer-events-none absolute inset-0 rounded-2xl">
+    const FeriaBulbs = ({ count = 24 }: { count?: number }) => (
+        <div className="pointer-events-none absolute inset-0 z-0 rounded-2xl overflow-hidden">
             {Array.from({ length: count }).map((_, i) => {
                 const a = (i / count) * Math.PI * 2;
                 const x = 50 + Math.cos(a) * 49;
@@ -2417,41 +2918,36 @@ function StreamerRifaTools({ sessionId }: { sessionId: string }) {
                 const colors = ['#22c55e', '#f59e0b', '#ec4899', '#3b82f6', '#a855f7', '#06b6d4'];
                 const c = colors[i % colors.length];
                 return (
-                    <motion.span
+                    <span
                         key={`bulb-host-${i}`}
-                        className="absolute w-[7px] h-[7px] rounded-full"
+                        className="absolute w-[6px] h-[6px] rounded-full opacity-80 motion-reduce:opacity-60 motion-reduce:animate-none animate-rifa-bulb"
                         style={{
                             left: `${x}%`,
                             top: `${y}%`,
                             transform: 'translate(-50%, -50%)',
                             background: c,
-                            boxShadow: `0 0 10px ${c}, 0 0 18px rgba(255,255,255,0.22)`,
+                            boxShadow: `0 0 8px ${c}, 0 0 14px rgba(255,255,255,0.2)`,
+                            animationDelay: `${(i % 10) * 0.14}s`,
                         }}
-                        animate={{ opacity: [0.35, 1, 0.35], scale: [0.9, 1.15, 0.9] }}
-                        transition={{ duration: 1.05, repeat: Infinity, ease: 'easeInOut', delay: (i % 12) * 0.055 }}
                     />
                 );
             })}
-            <motion.div
+            <div
                 aria-hidden
-                className="absolute inset-[3px] rounded-2xl"
-                animate={{ opacity: [0.28, 0.55, 0.28] }}
-                transition={{ duration: 1.25, repeat: Infinity, ease: 'easeInOut' }}
-                style={{ boxShadow: '0 0 22px rgba(236,72,153,0.18), 0 0 26px rgba(59,130,246,0.12)' }}
+                className="absolute inset-[3px] rounded-2xl opacity-40 motion-reduce:opacity-30"
+                style={{ boxShadow: '0 0 18px rgba(236,72,153,0.14), 0 0 22px rgba(59,130,246,0.1)' }}
             />
         </div>
     );
 
     const FeriaRifaFrame = ({ children }: { children: React.ReactNode }) => (
-        <div className="relative rounded-2xl overflow-hidden">
+        <div className="relative isolate rounded-2xl overflow-hidden">
             <FeriaBulbs />
-            <div className="pointer-events-none absolute inset-0 rounded-2xl border-2 border-fuchsia-400/35" />
-            <div className="relative">{children}</div>
+            <div className="pointer-events-none absolute inset-0 z-[1] rounded-2xl border-2 border-fuchsia-400/35" />
+            <div className="relative z-[2] min-h-0">{children}</div>
         </div>
     );
 
-    const [price, setPrice] = useState('0');
-    const [entryMode, setEntryMode] = useState<'free' | 'paid'>('paid');
     const [totalTickets, setTotalTickets] = useState('100');
     const [prize, setPrize] = useState('');
     const [dynamics, setDynamics] = useState('');
@@ -2467,11 +2963,15 @@ function StreamerRifaTools({ sessionId }: { sessionId: string }) {
     const [uploadingMain, setUploadingMain] = useState(false);
     const [uploadingPrizePlace, setUploadingPrizePlace] = useState<number | null>(null);
     const [tickets, setTickets] = useState<any[]>([]);
+    const [rifaTicketsError, setRifaTicketsError] = useState<string | null>(null);
     const [drawing, setDrawing] = useState(false);
     const [winner, setWinner] = useState<any>(null);
     const [ticketViewTab, setTicketViewTab] = useState<'available' | 'sold'>('available');
     const [soldSearch, setSoldSearch] = useState('');
     const fmtTicket = (n: number | string) => String(Number(n) || 0).padStart(4, '0');
+    const [participationRequests, setParticipationRequests] = useState<
+        Array<{ id: string; user_id: string; buyer_name: string; ticket_number?: number | null; created_at?: string }>
+    >([]);
 
     const totalTicketsNumber = useMemo(() => {
         const n = Number(totalTickets || 0);
@@ -2516,6 +3016,41 @@ function StreamerRifaTools({ sessionId }: { sessionId: string }) {
         return out;
     }, [totalTicketsNumber, soldTicketsSorted]);
 
+    const loadTickets = useCallback(async () => {
+        if (!sessionId) return;
+        try {
+            const tRes = await fetch(`/api/live/rifa-tickets?session_id=${encodeURIComponent(sessionId)}`);
+            const tPayload = await tRes.json().catch(() => ({}));
+            if (tRes.ok && Array.isArray(tPayload?.tickets)) {
+                setTickets(tPayload.tickets);
+                setRifaTicketsError(null);
+            } else {
+                setRifaTicketsError(typeof tPayload?.error === 'string' ? tPayload.error : `No se cargaron ventas (${tRes.status})`);
+            }
+        } catch (e: any) {
+            setRifaTicketsError(e?.message || 'Error de red al cargar boletos');
+        }
+    }, [sessionId]);
+
+    const loadParticipationRequests = useCallback(async () => {
+        if (!sessionId) return;
+        try {
+            const { data: authData } = await supabase.auth.getSession();
+            const token = authData?.session?.access_token;
+            if (!token) return;
+            const res = await fetch(
+                `/api/live/rifa-participation?session_id=${encodeURIComponent(sessionId)}&scope=pending`,
+                { headers: { Authorization: `Bearer ${token}` } }
+            );
+            const payload = await res.json().catch(() => ({}));
+            if (res.ok && Array.isArray(payload?.requests)) {
+                setParticipationRequests(payload.requests);
+            }
+        } catch {
+            /* noop */
+        }
+    }, [sessionId]);
+
     useEffect(() => {
         if (!sessionId) return;
         const loadConfig = async () => {
@@ -2529,9 +3064,6 @@ function StreamerRifaTools({ sessionId }: { sessionId: string }) {
                 cfg = {};
             }
             if (s) {
-                const loadedPrice = Number(s.price || 0);
-                setPrice(String(loadedPrice));
-                setEntryMode(loadedPrice <= 0 ? 'free' : 'paid');
                 setTotalTickets(String(cfg?.total_tickets || 100));
                 setPrize(String(cfg?.prize_description || ''));
                 setDynamics(String(cfg?.rifa_dynamics || ''));
@@ -2562,49 +3094,70 @@ function StreamerRifaTools({ sessionId }: { sessionId: string }) {
                 );
             }
         };
-        const loadTickets = async () => {
-            try {
-                const tRes = await fetch(`/api/live/rifa-tickets?session_id=${encodeURIComponent(sessionId)}`);
-                const tPayload = await tRes.json().catch(() => ({}));
-                if (tRes.ok && Array.isArray(tPayload?.tickets)) setTickets(tPayload.tickets);
-            } catch {
-                /* noop */
-            }
-        };
         void loadConfig();
         void loadTickets();
-        const poll = window.setInterval(() => void loadTickets(), 4000);
-        const sessionSub = supabase
+        void loadParticipationRequests();
+        const poll = window.setInterval(() => {
+            void loadTickets();
+            void loadParticipationRequests();
+        }, 2000);
+        /** Proyecto Live puede ser distinto al de Auth: las filas viven en `supabaseLive`. */
+        const sessionSub = supabaseLive
             .channel(`rifa_host_session:${sessionId}`)
             .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'live_sessions', filter: `id=eq.${sessionId}` }, () => {
                 void loadConfig();
+                void loadTickets();
+                void loadParticipationRequests();
             })
+            .subscribe();
+        const ticketsSub = supabaseLive
+            .channel(`rifa_host_tickets:${sessionId}`)
+            .on(
+                'postgres_changes',
+                { event: '*', schema: 'public', table: 'live_rifa_tickets', filter: `session_id=eq.${sessionId}` },
+                () => {
+                    void loadTickets();
+                    void loadParticipationRequests();
+                }
+            )
             .subscribe();
         return () => {
             window.clearInterval(poll);
-            supabase.removeChannel(sessionSub);
+            supabaseLive.removeChannel(sessionSub);
+            supabaseLive.removeChannel(ticketsSub);
         };
-    }, [sessionId]);
+    }, [sessionId, loadTickets, loadParticipationRequests]);
 
     const uploadImage = useCallback(async (file: File) => {
+        const { data: authData } = await supabase.auth.getSession();
+        const token = authData?.session?.access_token;
+        if (!token) {
+            throw new Error('Inicia sesión para subir imágenes.');
+        }
         const formData = new FormData();
         formData.append('file', file);
         formData.append('sessionId', sessionId);
-        const res = await fetch('/api/live/upload-resource', { method: 'POST', body: formData });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data?.error || 'No se pudo subir imagen');
-        return String(data.url || '');
+        const res = await fetch('/api/live/upload-resource', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body: formData,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            throw new Error(typeof data?.error === 'string' ? data.error : 'No se pudo subir imagen');
+        }
+        const u = String(data.url || '').trim();
+        if (!u) throw new Error('La subida no devolvió URL.');
+        return u;
     }, [sessionId]);
 
     const handleSave = async () => {
         setSaving(true);
         try {
-            const normalizedPrice = entryMode === 'free'
-                ? 0
-                : Math.max(0, Number.parseFloat(String(price || '0')) || 0);
+            const normalizedPrice = 0;
             const drawAt = drawDate ? `${drawDate}T${drawTime || '00:00'}` : null;
             const newConfig = {
-                rifa_mode: entryMode,
+                rifa_mode: 'free' as const,
                 total_tickets: parseInt(totalTickets || '0'),
                 prize_description: prize,
                 rifa_dynamics: dynamics,
@@ -2747,14 +3300,93 @@ function StreamerRifaTools({ sessionId }: { sessionId: string }) {
             if (maxImported > Number(totalTickets || 0)) {
                 setTotalTickets(String(maxImported));
             }
+            await loadTickets();
             alert(`Importación ${replace ? 'con reemplazo' : 'sumando'} lista. Insertados: ${payload?.inserted ?? 0}. Omitidos: ${payload?.skipped ?? 0}.`);
         } catch (e: any) {
             alert(e?.message || 'Error importando CSV');
         }
     };
 
+    const decideParticipationRequest = async (requestId: string, action: 'approve' | 'reject') => {
+        try {
+            const { data: authData } = await supabase.auth.getSession();
+            const token = authData?.session?.access_token;
+            if (!token) {
+                alert('Tu sesión expiró. Vuelve a iniciar sesión.');
+                return;
+            }
+            const res = await fetch('/api/live/rifa-participation/decide', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({ request_id: requestId, action }),
+            });
+            const payload = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(typeof payload?.error === 'string' ? payload.error : `Error (${res.status})`);
+            await loadTickets();
+            await loadParticipationRequests();
+        } catch (e: any) {
+            alert(e?.message || 'No se pudo actualizar la solicitud');
+        }
+    };
+
     return (
         <div className="space-y-4">
+            <div className="bg-amber-500/10 border border-amber-500/25 rounded-2xl p-4 space-y-3 ring-1 ring-amber-400/20">
+                <h4 className="text-white text-xs font-black uppercase tracking-widest flex items-center justify-between gap-2 flex-wrap">
+                    <span className="flex items-center gap-2 min-w-0">
+                        <UserCheck className="w-4 h-4 text-amber-400 shrink-0" /> Autorizar participación (gratis)
+                    </span>
+                    {participationRequests.length > 0 ? (
+                        <span className="text-[10px] font-black text-amber-950 bg-amber-300 px-2 py-0.5 rounded-full shrink-0">
+                            {participationRequests.length} pendiente{participationRequests.length === 1 ? '' : 's'}
+                        </span>
+                    ) : null}
+                </h4>
+                <p className="text-[10px] text-slate-400 leading-relaxed">
+                    Cada fila muestra el <strong className="text-amber-100/90">número que pidió el espectador</strong>.{' '}
+                    <strong className="text-amber-100/90">Aprobar</strong> registra ese boleto si sigue libre;{' '}
+                    <strong className="text-amber-100/90">Rechazar</strong> cierra la solicitud.
+                </p>
+                {participationRequests.length === 0 ? (
+                    <p className="text-[10px] text-slate-500">Nadie en cola por ahora.</p>
+                ) : (
+                    <div className="space-y-2">
+                        {participationRequests.map((r) => (
+                            <div
+                                key={r.id}
+                                className="flex flex-wrap items-center gap-2 justify-between bg-black/25 border border-white/10 rounded-lg px-2.5 py-2"
+                            >
+                                <div className="min-w-0 flex-1">
+                                    <p className="text-[11px] text-white font-bold truncate">{r.buyer_name}</p>
+                                    {r.ticket_number != null && Number(r.ticket_number) > 0 ? (
+                                        <p className="text-[11px] font-black text-amber-200 tabular-nums mt-0.5">
+                                            Pide boleto #{fmtTicket(Number(r.ticket_number))}
+                                        </p>
+                                    ) : null}
+                                    <p className="text-[9px] text-slate-500 font-mono truncate">{r.user_id}</p>
+                                </div>
+                                <div className="flex gap-1.5 shrink-0">
+                                    <button
+                                        type="button"
+                                        onClick={() => void decideParticipationRequest(r.id, 'approve')}
+                                        className="text-[10px] font-black uppercase px-2.5 py-1 rounded-md bg-emerald-600/90 hover:bg-emerald-500 text-white border border-emerald-400/40"
+                                    >
+                                        Aprobar
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => void decideParticipationRequest(r.id, 'reject')}
+                                        className="text-[10px] font-black uppercase px-2.5 py-1 rounded-md bg-rose-900/80 hover:bg-rose-800 text-rose-100 border border-rose-500/35"
+                                    >
+                                        Rechazar
+                                    </button>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                )}
+            </div>
+
             <div className="bg-indigo-600/10 border border-indigo-500/20 rounded-2xl p-4 space-y-4">
                 <h4 className="text-white text-xs font-black uppercase tracking-widest flex items-center gap-2">
                     <Settings className="w-4 h-4 text-indigo-400" /> Ajustes de Rifa
@@ -2764,31 +3396,11 @@ function StreamerRifaTools({ sessionId }: { sessionId: string }) {
                         <label className="text-[10px] font-black text-gray-500 uppercase block mb-1">Nombre del Premio</label>
                         <input value={prize} onChange={e => setPrize(e.target.value)} placeholder="Ej: PlayStation 5" className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white text-xs outline-none focus:border-indigo-500/50" />
                     </div>
-                    <div className="grid grid-cols-2 gap-3">
-                        <div>
-                            <label className="text-[10px] font-black text-gray-500 uppercase block mb-1">Modo de entrada</label>
-                            <select
-                                value={entryMode}
-                                onChange={(e) => setEntryMode(e.target.value === 'free' ? 'free' : 'paid')}
-                                className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white text-xs outline-none"
-                            >
-                                <option value="paid">Pagada</option>
-                                <option value="free">Gratis</option>
-                            </select>
-                        </div>
-                        <div>
-                            <label className="text-[10px] font-black text-gray-500 uppercase block mb-1">Precio Boleto</label>
-                            <input
-                                type="number"
-                                min="0"
-                                value={entryMode === 'free' ? '0' : price}
-                                onChange={e => setPrice(e.target.value)}
-                                disabled={entryMode === 'free'}
-                                className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white text-xs outline-none disabled:opacity-60 disabled:cursor-not-allowed"
-                            />
-                            {entryMode === 'free' && (
-                                <p className="text-[10px] text-emerald-300 mt-1">En modo gratis el costo se guarda en $0.</p>
-                            )}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="sm:col-span-2 rounded-xl border border-emerald-500/25 bg-emerald-950/30 px-3 py-2.5">
+                            <p className="text-[10px] font-black text-emerald-200/90 uppercase tracking-wider mb-0.5">Entrada</p>
+                            <p className="text-xs font-bold text-white">Solo gratuita — los boletos no tienen costo en PocketCash.</p>
+                            <p className="text-[10px] text-emerald-300/80 mt-1">El precio del live para esta rifa se guarda en <strong>$0</strong>.</p>
                         </div>
                         <div>
                             <label className="text-[10px] font-black text-gray-500 uppercase block mb-1">Boletos Máx.</label>
@@ -3081,12 +3693,39 @@ function StreamerRifaTools({ sessionId }: { sessionId: string }) {
             </div>
 
             <div className="bg-white/5 border border-white/5 rounded-2xl p-4 space-y-4">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                     <h4 className="text-white text-xs font-black uppercase tracking-widest flex items-center gap-2">
                         <Trophy className="w-4 h-4 text-yellow-500" /> Sorteo Final
                     </h4>
-                    <span className="text-[10px] font-bold text-indigo-400 bg-indigo-400/10 px-2 py-1 rounded-full">{tickets.length} ventas</span>
+                    <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-[10px] font-bold text-indigo-400 bg-indigo-400/10 px-2 py-1 rounded-full">{tickets.length} ventas</span>
+                        <button
+                            type="button"
+                            onClick={() => void loadTickets()}
+                            className="text-[10px] font-black uppercase tracking-wide text-amber-200/90 hover:text-amber-100 border border-amber-500/30 rounded-lg px-2 py-1 bg-amber-950/40"
+                            title="Sincronizar lista de boletos vendidos"
+                        >
+                            Actualizar
+                        </button>
+                    </div>
                 </div>
+                {rifaTicketsError && (
+                    <div className="rounded-lg border border-amber-500/35 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-100/95 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                        <span className="min-w-0">{rifaTicketsError}</span>
+                        <button
+                            type="button"
+                            onClick={() => void loadTickets()}
+                            className="shrink-0 text-[10px] font-black uppercase text-amber-950 bg-amber-300/90 hover:bg-amber-200 rounded-md px-2.5 py-1"
+                        >
+                            Reintentar
+                        </button>
+                    </div>
+                )}
+                {!rifaTicketsError && tickets.length === 0 && (
+                    <p className="text-[10px] text-slate-500 leading-relaxed">
+                        El sorteo se habilita cuando haya al menos un boleto vendido o importado (CSV). Si acabas de vender, pulsa Actualizar o espera unos segundos.
+                    </p>
+                )}
 
                 {winner ? (
                     <div className="bg-yellow-500/10 border border-yellow-400/30 rounded-xl p-5 text-center">
@@ -3158,6 +3797,16 @@ function ViewerPodcastTools({ onCheckout }: { onCheckout: (item: { id?: string; 
     );
 }
 
+const MAX_VIEWER_GIFT_UNITS = 999;
+
+function maxViewerGiftQtyLive(unitPrice: number, balance: number | null): number {
+    const u = Math.max(1, Math.floor(unitPrice));
+    const cap = Math.min(MAX_VIEWER_GIFT_UNITS, Math.floor(GOCOINS_GIFT_MAX / u));
+    if (balance == null || !Number.isFinite(balance)) return Math.max(1, cap);
+    if (balance < u) return 0;
+    return Math.max(1, Math.min(cap, Math.floor(balance / u)));
+}
+
 // ── Viewer: Venta Live / Streamer Tools ──────────────────────────────────────
 function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }: {
     products: { id: string; title: string; price: number; images: string[] }[];
@@ -3172,6 +3821,7 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
     /** true = usuario no autenticado; el bridge exige Bearer y sin token no hay saldo */
     const [walletGuest, setWalletGuest] = useState(false);
     const [selectedGift, setSelectedGift] = useState<any>(null);
+    const [giftSendQty, setGiftSendQty] = useState(1);
     const [giftMessage, setGiftMessage] = useState('');
     const [giftCatalog, setGiftCatalog] = useState<{ id: string; name: string; emoji: string; price_coins: number }[]>([]);
     const [giftCatalogLoading, setGiftCatalogLoading] = useState(true);
@@ -3189,21 +3839,25 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
                 return;
             }
             setWalletGuest(false);
-            const r = await fetch('/api/bridge/wallet/balance', {
+            const r = await fetch('/api/wallet/gocoins', {
+                credentials: 'include',
                 headers: { Authorization: `Bearer ${session.access_token}` },
             });
             const d = await r.json();
             if (d.ok) setUserBalance(typeof d.balance === 'number' ? d.balance : Number(d.balance) || 0);
         } catch (e) {
-            console.error('[Gifts] Balance fetch fail:', e);
+            console.error('[Gifts] GoCoins balance fetch fail:', e);
         }
     }, []);
 
-    // Listen for wallet balance changes (after gift purchase)
     useEffect(() => {
         const handler = () => fetchBalance();
         window.addEventListener('wallet-balance-changed', handler);
-        return () => window.removeEventListener('wallet-balance-changed', handler);
+        window.addEventListener('gocoins-balance-changed', handler);
+        return () => {
+            window.removeEventListener('wallet-balance-changed', handler);
+            window.removeEventListener('gocoins-balance-changed', handler);
+        };
     }, [fetchBalance]);
 
     useEffect(() => {
@@ -3229,7 +3883,7 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
 
         fetchBalance();
 
-        const channel = supabase
+        const channel = supabaseLive
             .channel(`viewer-gifts-${sessionId}`)
             .on('postgres_changes', {
                 event: 'INSERT',
@@ -3247,7 +3901,7 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
             .subscribe();
 
         const goalChannel = eventType === 'beneficencia'
-            ? supabase
+            ? supabaseLive
                 .channel(`benef-goal-viewer:${sessionId}`)
                 .on(
                     'postgres_changes',
@@ -3272,10 +3926,24 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
             .finally(() => setGiftCatalogLoading(false));
 
         return () => {
-            channel.unsubscribe();
-            if (goalChannel) supabase.removeChannel(goalChannel);
+            supabaseLive.removeChannel(channel);
+            if (goalChannel) supabaseLive.removeChannel(goalChannel);
         };
     }, [sessionId, eventType, isGiftLiveMode]);
+
+    useEffect(() => {
+        if (!selectedGift?.price) return;
+        const unit = Math.max(1, Math.floor(Number(selectedGift.price)));
+        const maxQ = maxViewerGiftQtyLive(unit, userBalance);
+        setGiftSendQty((q) => {
+            if (maxQ < 1) return Math.max(1, q);
+            return Math.min(Math.max(1, q), maxQ);
+        });
+    }, [selectedGift?.giftId, selectedGift?.price, userBalance]);
+
+    const selGiftUnit = selectedGift ? Math.max(1, Math.floor(Number(selectedGift.price))) : 0;
+    const selGiftMaxQ = selectedGift && selGiftUnit > 0 ? maxViewerGiftQtyLive(selGiftUnit, userBalance) : 0;
+    const selGiftCanSend = Boolean(selectedGift) && selGiftMaxQ >= 1 && giftSendQty >= 1 && giftSendQty <= selGiftMaxQ;
 
     return (
         <div className="space-y-3">
@@ -3387,13 +4055,19 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
                         <div className="flex justify-between items-center mt-1.5 relative z-10">
                             <span className={`text-[9px] font-medium uppercase tracking-tighter ${eventType === 'beneficencia' ? 'text-white/45' : 'text-gray-500'}`}>Progreso actual</span>
                             <p className="text-[11px] text-white font-black tabular-nums tracking-tight">
-                                <span className={eventType === 'beneficencia' ? 'text-red-200' : 'text-cyan-300'}>
-                                    ${missionProgress.toLocaleString('es-MX')}
-                                </span>
-                                <span className={eventType === 'beneficencia' ? 'text-white/35 mx-1' : 'text-gray-600 mx-1'}>/</span>
-                                <span className={eventType === 'beneficencia' ? 'text-white/75' : 'text-gray-400'}>
-                                    ${missionGoal.toLocaleString('es-MX')}
-                                </span>
+                                {eventType === 'beneficencia' ? (
+                                    <>
+                                        <span className="text-red-200">${missionProgress.toLocaleString('es-MX')}</span>
+                                        <span className="text-white/35 mx-1">/</span>
+                                        <span className="text-white/75">${missionGoal.toLocaleString('es-MX')}</span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <span className="text-cyan-300">{missionProgress.toLocaleString('es-MX')} GC</span>
+                                        <span className="text-gray-600 mx-1">/</span>
+                                        <span className="text-gray-400">{missionGoal.toLocaleString('es-MX')} GC</span>
+                                    </>
+                                )}
                             </p>
                         </div>
                         </div>
@@ -3412,8 +4086,8 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
                         <p className="text-pink-200 text-[11px] font-bold flex items-center gap-2">
                             <Heart className="w-3.5 h-3.5 text-pink-400" />
                             {eventType === 'beneficencia'
-                                ? '¡Apoya la causa! Tu donación con PocketCash marca la diferencia 💝'
-                                : '¡Apoya al creador! Envía un regalo con PocketCash 💝'}
+                                ? '¡Apoya la causa! Tu donación con GoCoins marca la diferencia 💝'
+                                : '¡Apoya al creador! Envía un regalo con GoCoins 💝'}
                         </p>
                         <p className="text-gray-400 text-[9px] mt-0.5">
                             {eventType === 'beneficencia'
@@ -3426,16 +4100,16 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
             {/* TikTok Style Gifts Panel - Disponible para todos */}
             <div className="bg-gray-900/40 rounded-2xl border border-white/5 overflow-hidden">
                 <div className="p-3 border-b border-white/5 flex items-center justify-between bg-white/5">
-                    <h4 className="text-white text-xs font-bold flex items-center gap-2"><Gift className="w-3.5 h-3.5 text-pink-500" /> {eventType === 'beneficencia' ? 'Donaciones PocketCash' : 'Tienda de Regalos'}</h4>
+                    <h4 className="text-white text-xs font-bold flex items-center gap-2"><Gift className="w-3.5 h-3.5 text-pink-500" /> {eventType === 'beneficencia' ? 'Donaciones GoCoins' : 'Tienda de Regalos'}</h4>
                     {walletGuest ? (
                         <Link href="/login" className="text-[10px] font-bold text-amber-300 hover:text-amber-200 underline underline-offset-2">
                             Inicia sesión para ver saldo
                         </Link>
                     ) : userBalance !== null ? (
                         <div className="flex flex-col items-end gap-0.5 text-right">
-                            <span className="text-[10px] text-gray-400">Saldo PocketCash</span>
+                            <span className="text-[10px] text-gray-400">Saldo GoCoins</span>
                             <span className="text-emerald-400 text-[11px] font-black tabular-nums">
-                                {userBalance.toLocaleString('es-MX')} <span className="text-emerald-500/80 font-semibold">monedas</span>
+                                {userBalance.toLocaleString('es-MX')} <span className="text-emerald-500/80 font-semibold">GC</span>
                             </span>
                         </div>
                     ) : null}
@@ -3453,7 +4127,10 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
                     <div className="grid grid-cols-4 gap-2 mb-3">
                         {giftCatalog.map(g => (
                             <button key={g.id}
-                                onClick={() => setSelectedGift({ giftId: g.id, emoji: g.emoji, name: g.name, price: g.price_coins })}
+                                onClick={() => {
+                                    setSelectedGift({ giftId: g.id, emoji: g.emoji, name: g.name, price: g.price_coins });
+                                    setGiftSendQty(1);
+                                }}
                                 className={`flex flex-col items-center gap-1 rounded-xl p-2 transition-all active:scale-95 border ${
                                     selectedGift?.giftId === g.id 
                                         ? 'bg-pink-500/20 border-pink-500 shadow-[0_0_15px_rgba(233,30,99,0.3)] scale-105' 
@@ -3463,11 +4140,50 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
                                 <span className="text-white text-[9px] font-medium truncate w-full text-center">{g.name}</span>
                                 <div className="flex items-center gap-0.5 mt-0.5">
                                     <div className="w-2 h-2 rounded-full bg-emerald-500" />
-                                    <span className="text-emerald-400 text-[9px] font-black">{g.price_coins} PC</span>
+                                    <span className="text-emerald-400 text-[9px] font-black">{g.price_coins} GC</span>
                                 </div>
                             </button>
                         ))}
                     </div>
+
+                    {selectedGift && (
+                        <div className="mb-3 rounded-xl border border-pink-500/25 bg-black/35 px-3 py-2.5 space-y-2">
+                            <p className="text-[10px] font-black uppercase tracking-wider text-pink-300/90">Cantidad</p>
+                            <div className="flex items-center justify-center gap-3">
+                                <button
+                                    type="button"
+                                    disabled={giftSendQty <= 1}
+                                    onClick={() => setGiftSendQty((q) => Math.max(1, q - 1))}
+                                    className="h-9 w-9 rounded-lg border border-white/15 bg-white/10 text-lg font-bold text-white hover:bg-white/15 disabled:opacity-40"
+                                    aria-label="Menos una unidad"
+                                >
+                                    −
+                                </button>
+                                <div className="text-center min-w-[3rem]">
+                                    <p className="text-xl font-black tabular-nums text-white">{giftSendQty}</p>
+                                    <p className="text-[9px] text-gray-500 font-bold uppercase">uds.</p>
+                                </div>
+                                <button
+                                    type="button"
+                                    disabled={!selGiftCanSend || giftSendQty >= selGiftMaxQ}
+                                    onClick={() => setGiftSendQty((q) => Math.min(selGiftMaxQ, q + 1))}
+                                    className="h-9 w-9 rounded-lg border border-white/15 bg-white/10 text-lg font-bold text-white hover:bg-white/15 disabled:opacity-40"
+                                    aria-label="Más una unidad"
+                                >
+                                    +
+                                </button>
+                            </div>
+                            <p className="text-center text-[11px] text-emerald-400 font-black">
+                                Total {(selGiftUnit * giftSendQty).toLocaleString('es-MX')} GC
+                            </p>
+                            {selGiftMaxQ >= 1 && (
+                                <p className="text-center text-[9px] text-gray-500">Máx. {selGiftMaxQ.toLocaleString('es-MX')} con tu saldo</p>
+                            )}
+                            {selGiftMaxQ < 1 && (
+                                <p className="text-center text-[10px] text-amber-300/90">Saldo insuficiente para este regalo.</p>
+                            )}
+                        </div>
+                    )}
 
                     {/* 💬 Mensaje en pantalla (Super Chat) */}
                     <div className="mb-3">
@@ -3486,18 +4202,29 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
 
                     <div className="flex items-center gap-2">
                         <Link href="/dashboard/monedero" className="flex-shrink-0 flex items-center gap-1.5 bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white px-3 py-2 rounded-xl transition-all text-[10px] font-bold border border-white/5">
-                            <Wallet className="w-3.5 h-3.5 text-emerald-500" /> Recargar
+                            <Wallet className="w-3.5 h-3.5 text-emerald-500" /> GoCoins
                         </Link>
                         <button 
-                            disabled={!selectedGift}
+                            disabled={!selGiftCanSend}
                             onClick={() => {
-                                if (selectedGift) {
-                                    onCheckout({ ...selectedGift, isGift: true, message: giftMessage.trim() || undefined });
+                                if (selectedGift && selGiftCanSend) {
+                                    const unit = Math.max(1, Math.floor(Number(selectedGift.price)));
+                                    const q = Math.min(selGiftMaxQ, Math.max(1, giftSendQty));
+                                    onCheckout({
+                                        ...selectedGift,
+                                        price: unit * q,
+                                        giftQuantity: q,
+                                        giftUnitPrice: unit,
+                                        isGift: true,
+                                        message: giftMessage.trim() || undefined,
+                                    });
                                     setGiftMessage('');
                                 }
                             }}
                             className="flex-1 bg-gradient-to-r from-pink-600 to-rose-600 hover:from-pink-500 hover:to-rose-500 disabled:opacity-50 disabled:grayscale text-white font-black text-xs py-2.5 rounded-xl transition-all active:scale-[0.98] shadow-lg shadow-pink-600/20 uppercase tracking-widest flex items-center justify-center gap-2">
-                            {selectedGift ? `Enviar ${selectedGift.name}` : 'Elegir Regalo'}
+                            {selectedGift
+                                ? `Enviar ${selectedGift.name}${giftSendQty > 1 ? ` ×${giftSendQty}` : ''}`
+                                : 'Elegir Regalo'}
                             {selectedGift && <Zap className="w-3.5 h-3.5 fill-current" />}
                         </button>
                     </div>
@@ -3646,24 +4373,35 @@ function ConversionBannerOverlay({ data, onClose, onPurchase }: {
     );
 }
 
-/** Espectadores móviles (sidebar): causa y meta sincronizadas con live_sessions */
+/** Espectadores (sidebar): causa y meta — GET vía API (admin Live) + realtime en cliente Live del navegador. */
 function ViewerBeneficenciaCausaCard({ sessionId }: { sessionId: string }) {
     const [causeText, setCauseText] = useState<string | null>(null);
     const [goalMxn, setGoalMxn] = useState<number | null>(null);
     useEffect(() => {
         let cancelled = false;
-        (async () => {
-            const { data } = await supabase
-                .from('live_sessions')
-                .select('beneficencia_cause_text, beneficencia_goal_mxn')
-                .eq('id', sessionId)
-                .maybeSingle();
-            if (cancelled || !data) return;
-            setCauseText(data.beneficencia_cause_text ?? null);
-            const g = data.beneficencia_goal_mxn;
-            setGoalMxn(g != null && g !== '' ? Number(g) : null);
-        })();
-        const ch = supabase
+        const load = async () => {
+            try {
+                const r = await fetch(
+                    `/api/live/beneficencia-session?session_id=${encodeURIComponent(sessionId)}`
+                );
+                if (!r.ok || cancelled) return;
+                const data = (await r.json()) as {
+                    beneficencia_cause_text?: string | null;
+                    beneficencia_goal_mxn?: unknown;
+                };
+                if (cancelled) return;
+                setCauseText(data.beneficencia_cause_text ?? null);
+                const g = data.beneficencia_goal_mxn;
+                setGoalMxn(g != null && g !== '' ? Number(g) : null);
+            } catch {
+                /* noop */
+            }
+        };
+        void load();
+        const poll = window.setInterval(() => {
+            void load();
+        }, 6000);
+        const ch = supabaseLiveBrowser
             .channel(`benef_cause:${sessionId}`)
             .on(
                 'postgres_changes',
@@ -3680,7 +4418,8 @@ function ViewerBeneficenciaCausaCard({ sessionId }: { sessionId: string }) {
             .subscribe();
         return () => {
             cancelled = true;
-            supabase.removeChannel(ch);
+            window.clearInterval(poll);
+            supabaseLiveBrowser.removeChannel(ch);
         };
     }, [sessionId]);
     return (
@@ -3850,7 +4589,13 @@ function ViewerEventSidebar({ eventType, sessionId, products, cwData, onCheckout
                 />
             )}
             {et === 'rifa' && !showLoteriaSpectatorPanel && !showBingoSpectatorPanel && (
-                <ViewerRifaTools sessionId={sessionId} onCheckout={onCheckout} liveSessionSnapshot={rifaLiveSession} />
+                <ViewerRifaTools
+                    sessionId={sessionId}
+                    onCheckout={onCheckout}
+                    liveSessionSnapshot={rifaLiveSession}
+                    currentUserId={currentUserId ?? undefined}
+                    isRifaLive={et === 'rifa'}
+                />
             )}
             {(et === 'podcast' || et === 'beneficencia') && <ViewerPodcastTools onCheckout={onCheckout} />}
             {et === 'servicio' && <ViewerServicioTools onCheckout={onCheckout} />}
@@ -4215,6 +4960,8 @@ function LiveViewerPage() {
     const [currentUserId, setCurrentUserId] = useState<string | null>(null);
     const { activeBusinessProfile } = useActiveProfile();
     const [currentUserName, setCurrentUserName] = useState<string | null>(null);
+    /** Foto personal para UI (chat, ProfileSwitcher); prioriza `profiles.avatar_url` al cargar. */
+    const [currentUserAvatarUrl, setCurrentUserAvatarUrl] = useState<string | null>(null);
     const [authLoading, setAuthLoading] = useState(true);
     const [livekitToken, setLivekitToken] = useState<string | null>(null);
     const [lastHandRaiseIdentity, setLastHandRaiseIdentity] = useState<string | null>(null);
@@ -4251,6 +4998,8 @@ function LiveViewerPage() {
     const [speakerStatus, setSpeakerStatus] = useState<'none' | 'requested' | 'approved' | 'revoked'>('none');
     const [requestingVoice, setRequestingVoice] = useState(false);
     const [voiceRequests, setVoiceRequests] = useState<any[]>([]);
+    /** Evita sonido/toast en la primera carga de la cola (solo avisar solicitudes nuevas). */
+    const voicePollPrimedRef = useRef(false);
 
     // ── Viewer Premium Tools State ────────────────────────────────────────────
     const [checkoutItem, setCheckoutItem] = useState<{
@@ -4258,6 +5007,8 @@ function LiveViewerPage() {
         kind?: 'purchase' | 'gift' | 'subscription' | 'rifa';
         name: string; price: number; description?: string; emoji?: string; isGift?: boolean; message?: string;
         totalTickets?: number; prefillTicketNumber?: number;
+        giftQuantity?: number;
+        giftUnitPrice?: number;
     } | null>(null);
     const [showCheckout, setShowCheckout] = useState(false);
     const [showViewerTools, setShowViewerTools] = useState(false);
@@ -4265,6 +5016,8 @@ function LiveViewerPage() {
     const handleViewerCheckout = (item: {
         id?: string; giftId?: string; name: string; price: number; description?: string; link?: string; emoji?: string; isGift?: boolean; message?: string;
         kind?: 'purchase' | 'gift' | 'subscription' | 'rifa'; totalTickets?: number; prefillTicketNumber?: number;
+        giftQuantity?: number;
+        giftUnitPrice?: number;
     }) => {
         console.log('[Checkout] Opening checkout for item:', item);
         if (item.link) {
@@ -4308,7 +5061,10 @@ function LiveViewerPage() {
     const [showMeetingTools, setShowMeetingTools] = useState(false);
     /** Host rifa escritorio: lista desplegable en la barra lateral cuando el panel de herramientas está cerrado. */
     const [rifaHostToolMenuOpen, setRifaHostToolMenuOpen] = useState(false);
-    const [activeToolTab, setActiveToolTab] = useState<'chat' | 'estudio' | 'llamadas' | 'saludos' | 'causa' | 'podio' | 'donores' | 'participants' | 'qa' | 'polls' | 'setlist' | 'cameras' | 'acceso' | 'mision' | 'gifts' | 'stats' | 'rifa' | 'loteria' | 'bingo' | 'tienda' | 'marketing' | null>(null);
+    /** Host móvil (no rifa o rifa con controles extra): menú tipo barra web, desplegable con texto. */
+    const [hostMobileLiveControlsMenuOpen, setHostMobileLiveControlsMenuOpen] = useState(false);
+    const [activeToolTab, setActiveToolTab] = useState<'chat' | 'estudio' | 'llamadas' | 'saludos' | 'causa' | 'podio' | 'donores' | 'participants' | 'qa' | 'polls' | 'setlist' | 'cameras' | 'acceso' | 'mision' | 'gifts' | 'stats' | 'rifa' | 'loteria' | 'bingo' | 'tienda' | 'marketing' | 'masterclass_tools' | 'concert_tools' | 'streamer_tools' | null>(null);
+    const [basicLiveTab, setBasicLiveTab] = useState<'chat' | 'gifts'>('chat');
     /** Host rifa: menú superior para elegir Rifa / Acceso / Lotería / Bingo / Estudio (sustituye barra inferior). */
     const [showWhiteboard, setShowWhiteboard] = useState(false);
     const [showPDFReader, setShowPDFReader] = useState(false);
@@ -4329,6 +5085,10 @@ function LiveViewerPage() {
     });
     const [showLoginPrompt, setShowLoginPrompt] = useState(false);
     const [wallpaperUrl, setWallpaperUrl] = useState<string | null>(null);
+    /** Fondo al apagar cámara: si false, no se muestra la imagen aunque haya URL (panel Estudio / streamer). */
+    const [cameraWallpaperEnabled, setCameraWallpaperEnabled] = useState(true);
+    /** Podcast/beneficencia: PNG encima del video (sincronizado vía HostState) */
+    const [podcastVideoOverlays, setPodcastVideoOverlays] = useState<VideoOverlayItem[]>([]);
     const [localAudioStream, setLocalAudioStream] = useState<MediaStream | null>(null);
     const [processedAudioStream, setProcessedAudioStream] = useState<MediaStream | null>(null);
     /** Refleja siempre la mezcla que va al público (para LocalRecorder; evita cierres obsoletos al cambiar de pestaña). */
@@ -4358,8 +5118,8 @@ function LiveViewerPage() {
     const [mixerVoiceMuted, setMixerVoiceMuted] = useState(false);
     const [mixerYoutubeVolume, setMixerYoutubeVolume] = useState(100);
     const [mixerYoutubeMuted, setMixerYoutubeMuted] = useState(false);
-    /** Podcast: HUD “cámara activa” sincronizado host → espectadores (0–2) */
-    const [podcastStudioCamSlot, setPodcastStudioCamSlot] = useState(0);
+    /** Podcast: slot HUD reservado (0); cambio de cámara desde panel Estudio / DeviceSelector, no overlay. */
+    const podcastStudioCamSlot = 0;
 
     // ── Host state received from broadcaster (for viewers) ──
     const [remoteHostState, setRemoteHostState] = useState<HostUIState>({ 
@@ -4406,6 +5166,9 @@ function LiveViewerPage() {
         bingoLayoutMode: 'sidebar',
         bingoWinOrder: [],
         bingoPrizes: [],
+        podcastVideoOverlays: [],
+        hostCameraOn: true,
+        cameraWallpaperEnabled: true,
     });
 
     // ── Lotería / Gamificación Variables ──
@@ -4703,13 +5466,23 @@ function LiveViewerPage() {
     const isPodcastType = normalizedEventType === 'podcast';
     /** Podcast y beneficencia comparten estudio radio (overlay, PodcastToolbar, regalos, QR, token LiveKit) */
     const isRadioStudioType = isPodcastType || isBeneficenciaSession;
+    /** Masterclass o curso sin estudio podcast: en móvil web se evita el menú “Controles en vivo” con compartir escritorio duplicado. */
+    const isPureMasterclass = isMasterclass && !isRadioStudioType;
     /** Misma lógica que `normalizeLiveEventType` (evita fallar si el API devuelve mayúsculas o guiones). */
     const isRifaSession = normalizedEventType === 'rifa';
     const radioToolbarVariant: PodcastToolbarVariant =
         isBeneficenciaSession ? 'beneficencia' : 'podcast';
     /** Podcast/streamer voz: menos procesamiento del navegador (evita audio “ahogado” / como silenciado en iOS) */
     const isVoiceBroadcastOptimized = isRadioStudioType || isStreamer;
-    const isOwnStream = currentUserId === session?.host_id;
+    const isOwnStream =
+        !!currentUserId &&
+        !!session?.host_id &&
+        String(currentUserId).toLowerCase() === String(session.host_id).toLowerCase();
+
+    // Live Basico (streamer): abrir siempre en Chat por defecto.
+    useEffect(() => {
+        if (isStreamer) setBasicLiveTab('chat');
+    }, [isStreamer, sessionId]);
 
     useEffect(() => {
     }, [isRifaSession, isOwnStream]);
@@ -4768,6 +5541,10 @@ function LiveViewerPage() {
             String(activeToolTab ?? '')
         );
     const isLive = session?.status === 'live';
+
+    /** Cabecera: control de mic para espectador (podcast/beneficencia/streamer). El host no enciende el mic del visitante. */
+    const showViewerMicInTopBar =
+        !isOwnStream && isLive && !!livekitToken && (isRadioStudioType || isStreamer);
 
     /** Dónde pintar el único AudioEqualizer rifa: panel Estudio visible u host oculto (siempre montado en live). */
     const rifaEqPortalTarget = useMemo(() => {
@@ -5227,12 +6004,16 @@ function LiveViewerPage() {
         }
     }, [isOwnStream, isLive, session?.broadcast_mode]);
 
-    // ── Espectador aprobado como speaker: activar micrófono para poder enviar audio ──
+    // ── Espectador aprobado como speaker: bajar mano; el mic queda como lo eligió el usuario (no forzar encendido). ──
     useEffect(() => {
         if (!isOwnStream && isSpeaker) {
-            setIsMicOn(true);
             setIsHandRaised(false);
         }
+    }, [isOwnStream, isSpeaker]);
+
+    // ── Si ya no es speaker, cortar mic en estado y en LiveKit (audio={isMicOn} para no espectadores al aire) ──
+    useEffect(() => {
+        if (!isOwnStream && !isSpeaker) setIsMicOn(false);
     }, [isOwnStream, isSpeaker]);
 
     const endLive = useCallback(() => {
@@ -5275,9 +6056,16 @@ function LiveViewerPage() {
                     if (found) {
                         hasLoadedOnce = true;
                         setSession(prev => {
-                            // Conservar el viewer_count más alto
                             if (!prev) return found;
-                            return { ...found, viewer_count: Math.max(found.viewer_count ?? 0, prev.viewer_count ?? 0) };
+                            return {
+                                ...prev,
+                                ...found,
+                                // No fijar el máximo: debe poder subir y bajar en tiempo real.
+                                viewer_count:
+                                    typeof found.viewer_count === 'number'
+                                        ? found.viewer_count
+                                        : (prev.viewer_count ?? 0),
+                            };
                         });
                         
                         // FIX: Forzar egressHlsUrl si detectamos que hay un egress_id activo
@@ -5388,12 +6176,14 @@ function LiveViewerPage() {
             try {
                 const { data: p } = await supabaseLive
                     .from('profiles')
-                    .select('is_admin, full_name, nickname')
+                    .select('is_admin, full_name, nickname, avatar_url')
                     .eq('id', userId)
                     .maybeSingle();
                 if (cancelled) return;
                 setIsAdmin(!!p?.is_admin);
                 if (p?.nickname || p?.full_name) setCurrentUserName(p.nickname || p.full_name);
+                const rowAv = typeof p?.avatar_url === 'string' ? p.avatar_url.trim() : '';
+                if (rowAv) setCurrentUserAvatarUrl(rowAv);
                 const res = await fetch(`/api/live/access?session_id=${sessionId}`);
                 const accessData = await res.json();
                 if (cancelled) return;
@@ -5422,9 +6212,13 @@ function LiveViewerPage() {
                     setCurrentUserId(u.id);
                     const meta = u.user_metadata;
                     setCurrentUserName(meta?.full_name || meta?.username || u.email?.split('@')[0] || null);
+                    const metaPic = typeof meta?.avatar_url === 'string' ? meta.avatar_url.trim()
+                        : typeof (meta as { picture?: string })?.picture === 'string' ? String((meta as { picture?: string }).picture).trim() : '';
+                    setCurrentUserAvatarUrl(metaPic || null);
                 } else {
                     setCurrentUserId(null);
                     setCurrentUserName(null);
+                    setCurrentUserAvatarUrl(null);
                 }
             } finally {
                 if (!cancelled) setAuthLoading(false);
@@ -5438,10 +6232,14 @@ function LiveViewerPage() {
                 setCurrentUserId(user.id);
                 const meta = user.user_metadata;
                 setCurrentUserName(meta?.full_name || meta?.username || user.email?.split('@')[0] || null);
+                const metaPic = typeof meta?.avatar_url === 'string' ? meta.avatar_url.trim()
+                    : typeof (meta as { picture?: string })?.picture === 'string' ? String((meta as { picture?: string }).picture).trim() : '';
+                setCurrentUserAvatarUrl(metaPic || null);
                 void loadProfileAndAccess(user.id);
             } else if (!hadLocalUser) {
                 setCurrentUserId(null);
                 setCurrentUserName(null);
+                setCurrentUserAvatarUrl(null);
                 setIsAdmin(false);
                 if (userErr) console.warn('[Live] Sin sesión:', userErr.message);
             } else {
@@ -5459,6 +6257,7 @@ function LiveViewerPage() {
             if (event === 'SIGNED_OUT') {
                 setCurrentUserId(null);
                 setCurrentUserName(null);
+                setCurrentUserAvatarUrl(null);
                 setIsAdmin(false);
                 return;
             }
@@ -5467,12 +6266,16 @@ function LiveViewerPage() {
                 const u = authSession.user;
                 const meta = u.user_metadata;
                 setCurrentUserName(meta?.full_name || meta?.username || u.email?.split('@')[0] || null);
+                const metaPic = typeof meta?.avatar_url === 'string' ? meta.avatar_url.trim()
+                    : typeof (meta as { picture?: string })?.picture === 'string' ? String((meta as { picture?: string }).picture).trim() : '';
+                setCurrentUserAvatarUrl(metaPic || null);
                 void loadProfileAndAccess(u.id);
                 return;
             }
             if (event === 'INITIAL_SESSION') {
                 setCurrentUserId(null);
                 setCurrentUserName(null);
+                setCurrentUserAvatarUrl(null);
                 setIsAdmin(false);
                 return;
             }
@@ -5483,6 +6286,9 @@ function LiveViewerPage() {
                     const u = s.user;
                     const meta = u.user_metadata;
                     setCurrentUserName(meta?.full_name || meta?.username || u.email?.split('@')[0] || null);
+                    const metaPic = typeof meta?.avatar_url === 'string' ? meta.avatar_url.trim()
+                        : typeof (meta as { picture?: string })?.picture === 'string' ? String((meta as { picture?: string }).picture).trim() : '';
+                    setCurrentUserAvatarUrl(metaPic || null);
                     void loadProfileAndAccess(u.id);
                 }
             });
@@ -5537,52 +6343,64 @@ function LiveViewerPage() {
         return () => clearInterval(t);
     }, [session?.started_at, session?.status]);
 
-    // Realtime Voice Requests Listener (for Host)
+    // Cola de llamadas al aire (host): API con service role — el cliente `supabaseLive` en el navegador
+    // a veces no tiene JWT (proyecto Live aparte), RLS devolvía vacío y Realtime no notificaba.
     useEffect(() => {
         if (!isOwnStream || !sessionId) return;
 
-        // Initial Load of pending requests
+        voicePollPrimedRef.current = false;
+        let cancelled = false;
+
         const loadRequests = async () => {
-            const { data } = await supabaseLive
-                .from('live_access')
-                .select('user_id, profiles(nickname, full_name, avatar_url)')
-                .eq('session_id', sessionId)
-                .eq('status', 'requested');
-            if (data) setVoiceRequests(data);
-        };
-        loadRequests();
-
-        const channel = supabaseLive.channel(`voice_requests:${sessionId}`)
-            .on('postgres_changes', { 
-                event: '*', 
-                schema: 'public', 
-                table: 'live_access', 
-                filter: `session_id=eq.${sessionId}` 
-            }, (payload) => {
-                const updated = payload.new as any;
-                if (!updated?.user_id || updated.session_id !== sessionId) return;
-                if (updated.status === 'requested') {
-                    supabaseLive.from('profiles').select('nickname, full_name, avatar_url').eq('id', updated.user_id).maybeSingle()
-                        .then(({ data: p }) => {
-                            let added = false;
-                            setVoiceRequests((prev) => {
-                                if (prev.some((r) => r.user_id === updated.user_id)) return prev;
-                                added = true;
-                                return [...prev, { user_id: updated.user_id, profiles: p }];
-                            });
-                            if (added) handRaiseToastRef.current(updated.user_id);
-                        });
-                } else if (updated.status != null && updated.status !== 'requested') {
-                    setVoiceRequests((prev) => prev.filter((r) => r.user_id !== updated.user_id));
+            try {
+                const token = await getAuthToken();
+                if (!token) return;
+                const res = await fetch(
+                    `/api/live/voice-requests?session_id=${encodeURIComponent(sessionId)}`,
+                    {
+                        headers: { authorization: `Bearer ${token}` },
+                        cache: 'no-store',
+                    },
+                );
+                if (!res.ok || cancelled) {
+                    if (!cancelled && res.status !== 401) {
+                        try {
+                            const errBody = await res.json().catch(() => ({}));
+                            console.warn('[voice-requests]', res.status, errBody?.error || res.statusText);
+                        } catch {
+                            console.warn('[voice-requests]', res.status);
+                        }
+                    }
+                    return;
                 }
-            })
-            .subscribe();
+                const json = await res.json();
+                const next = (json.requests || []) as Array<{ user_id: string; profiles?: unknown }>;
+                setVoiceRequests((prev) => {
+                    if (voicePollPrimedRef.current) {
+                        const prevIds = new Set(prev.map((r) => r.user_id));
+                        for (const row of next) {
+                            if (row.user_id && !prevIds.has(row.user_id)) {
+                                handRaiseToastRef.current(row.user_id);
+                            }
+                        }
+                    } else {
+                        voicePollPrimedRef.current = true;
+                    }
+                    return next;
+                });
+            } catch {
+                /* silencioso */
+            }
+        };
 
-        const poll = setInterval(() => { void loadRequests(); }, 10000);
+        void loadRequests();
+        const poll = setInterval(() => {
+            void loadRequests();
+        }, 2000);
 
         return () => {
+            cancelled = true;
             clearInterval(poll);
-            supabaseLive.removeChannel(channel);
         };
     }, [isOwnStream, sessionId]);
 
@@ -5786,6 +6604,43 @@ function LiveViewerPage() {
         };
     }, [session?.status, sessionId]);
 
+    // ── Fallback robusto de vistas (host + espectador) ────────────────────────
+    // Si Presence/Realtime se degrada en móvil o redes inestables, este polling
+    // mantiene el contador actualizado sin depender del canal websocket.
+    useEffect(() => {
+        if (!sessionId) return;
+        let cancelled = false;
+
+        const syncViewerCount = async () => {
+            try {
+                const res = await fetch(`/api/viewers?session_id=${encodeURIComponent(sessionId)}`, { cache: 'no-store' });
+                const data = await res.json().catch(() => ({} as { viewer_count?: number; egress_hls_url?: string | null }));
+                if (cancelled) return;
+                if (typeof data.viewer_count === 'number') {
+                    setSession((prev) => (prev ? { ...prev, viewer_count: data.viewer_count } : prev));
+                }
+                if (typeof data.egress_hls_url === 'string' && data.egress_hls_url.trim()) {
+                    setEgressHlsUrl(data.egress_hls_url);
+                }
+            } catch {
+                // silencioso: es fallback, no debe interrumpir la UI
+            }
+        };
+
+        void syncViewerCount();
+        const id = setInterval(syncViewerCount, 5000);
+        const onVisible = () => {
+            if (document.visibilityState === 'visible') void syncViewerCount();
+        };
+        document.addEventListener('visibilitychange', onVisible);
+
+        return () => {
+            cancelled = true;
+            clearInterval(id);
+            document.removeEventListener('visibilitychange', onVisible);
+        };
+    }, [sessionId]);
+
     // ── Setlist Voting Realtime ───────────────────────────────────────────────
     useEffect(() => {
         if (!isConcert || !sessionId) return;
@@ -5898,7 +6753,10 @@ function LiveViewerPage() {
             const token = await getAuthToken();
             const headers: Record<string, string> = {};
             if (token) headers.Authorization = `Bearer ${token}`;
-            const res = await fetch(`/api/live/chat?session_id=${sessionId}`, { headers });
+            const res = await fetch(`/api/live/chat?session_id=${encodeURIComponent(sessionId)}&_ts=${Date.now()}`, {
+                headers,
+                cache: 'no-store',
+            });
             const data = await res.json();
             if (data.messages) setMessages((data.messages as ChatMessage[]).filter((m) => !isPodcastShoutoutMarker(m.message)));
         } catch { }
@@ -6370,25 +7228,44 @@ function LiveViewerPage() {
                 {/* Speaker Request / Hand Raise Button */}
                 {!isOwnStream && (
                     <button 
-                        onClick={handleVoiceRequest}
-                        disabled={requestingVoice || speakerStatus === 'requested' || speakerStatus === 'approved'}
+                        type="button"
+                        onClick={() => {
+                            if (isSpeaker) setIsMicOn((m) => !m);
+                            else void handleVoiceRequest();
+                        }}
+                        disabled={requestingVoice || speakerStatus === 'requested'}
                         className={`flex-shrink-0 p-2.5 rounded-xl transition-all active:scale-95 touch-manipulation relative
                             ${isSpeaker
-                                ? 'bg-green-500 text-white shadow-[0_0_15px_rgba(34,197,94,0.4)]'
+                                ? isMicOn
+                                    ? 'bg-green-500 text-white shadow-[0_0_15px_rgba(34,197,94,0.4)]'
+                                    : 'bg-red-600 text-white shadow-[0_0_12px_rgba(239,68,68,0.35)]'
                                 : speakerStatus === 'requested'
                                   ? 'bg-blue-500 text-white animate-pulse'
                                   : 'bg-gray-700 text-gray-400 hover:text-white'}`}
-                        title={isSpeaker ? 'Ya puedes hablar' : speakerStatus === 'requested' ? 'Solicitud pendiente' : 'Pedir hablar (Voz)'}
+                        title={
+                            isSpeaker
+                                ? isMicOn
+                                    ? 'Silenciar tu micrófono (el live deja de escucharte)'
+                                    : 'Activar tu micrófono'
+                                : speakerStatus === 'requested'
+                                  ? 'Solicitud pendiente'
+                                  : 'Pedir hablar (voz)'
+                        }
                     >
-                        {isSpeaker ? <Mic className="w-4 h-4" /> : <Hand className="w-4 h-4" />}
-                        {speakerStatus === 'requested' && (
+                        {isSpeaker ? (isMicOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />) : <Hand className="w-4 h-4" />}
+                        {speakerStatus === 'requested' && !isSpeaker && (
                             <div className="absolute -top-1 -right-1 h-3 w-3 rounded-full border-2 border-gray-800 bg-blue-500" />
                         )}
                     </button>
                 )}
 
                 <div className="relative flex-1 flex items-center gap-2">
-                    <ProfileSwitcher compact={true} />
+                    <ProfileSwitcher
+                        compact
+                        userId={currentUserId ?? undefined}
+                        userName={currentUserName ?? undefined}
+                        userAvatar={currentUserAvatarUrl}
+                    />
                     <div className="relative flex-1 flex items-center">
                         {showEmojiPicker && <EmojiPicker onPick={e => setNewMessage(prev => prev + e)} onClose={() => setShowEmojiPicker(false)} />}
                         <button
@@ -6523,6 +7400,9 @@ function LiveViewerPage() {
             </div>
         );
     });
+
+    // Overlay compacto para que el host vea chat sobre el video (como antes).
+    const videoChatOverlayMessages = messages.slice(-4);
 
     const isSubastasLive = session?.event_type === 'curso';
     const resolvedEventType = normalizedEventType || (session?.event_type || '');
@@ -6676,11 +7556,19 @@ function LiveViewerPage() {
             broadcastMode={shouldUseObsHls ? 'obs' : session?.broadcast_mode}
             hlsUrl={hlsUrl}
             videoFilter={videoFilter}
-            wallpaperUrl={wallpaperUrl}
+            wallpaperUrl={isRadioStudioType ? null : wallpaperUrl}
+            cameraWallpaperEnabled={
+                isOwnStream ? cameraWallpaperEnabled : (remoteHostState.cameraWallpaperEnabled !== false)
+            }
+            hostCameraOn={isOwnStream ? !!isCamOn : (remoteHostState.hostCameraOn ?? true)}
             cameraDisplayMode={effectiveCameraDisplayMode}
             isMobile={isMobile ?? undefined}
             activeCameraIdentity={isOwnStream ? activeCameraId : (remoteHostState.activeCameraIdentity ?? null)}
             hostProfileUserId={session?.host_id ?? null}
+            podcastVideoOverlays={
+                isOwnStream ? podcastVideoOverlays : (remoteHostState.podcastVideoOverlays ?? [])
+            }
+            onPodcastVideoOverlaysChange={isOwnStream ? setPodcastVideoOverlays : undefined}
         />
     );
 
@@ -6692,8 +7580,6 @@ function LiveViewerPage() {
             viewerCount={session?.viewer_count || 0}
             audioStream={localAudioStream}
             studioLogoUrl={isOwnStream ? studioLogoUrl : remoteHostState.studioLogoUrl ?? null}
-            studioCamSlot={isOwnStream ? podcastStudioCamSlot : (remoteHostState.podcastStudioCamSlot ?? 0)}
-            onStudioCamSlotChange={isOwnStream ? setPodcastStudioCamSlot : undefined}
             studioVariant={isBeneficenciaSession ? 'beneficencia' : 'podcast'}
             sessionId={isBeneficenciaSession ? sessionId : undefined}
             showBeneficenciaGoalBar={
@@ -6872,6 +7758,20 @@ function LiveViewerPage() {
                                 </div>
                             ) : (
                                 <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+                                    {showViewerMicInTopBar && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setIsMicOn((m) => !m)}
+                                            className={`shrink-0 rounded-xl border p-2 transition-all ${isMicOn ? 'border-gray-200 bg-gray-100 text-gray-800' : 'border-transparent bg-red-600 text-white shadow-[0_0_12px_rgba(239,68,68,0.35)]'}`}
+                                            title={
+                                                isMicOn
+                                                    ? 'Silenciar tu micrófono (solo tú lo activas)'
+                                                    : 'Activar tu micrófono cuando quieras hablar al aire'
+                                            }
+                                        >
+                                            {isMicOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+                                        </button>
+                                    )}
                                     {!isEmbedded && <ViewerLeaveLiveButton tone="light" profileUserId={currentUserId} />}
                                     <div className="text-sm font-medium text-gray-500">{isLive && 'En vivo'}</div>
                                 </div>
@@ -7104,77 +8004,351 @@ function LiveViewerPage() {
                         </>
                     )}
 
-                    {/* Meeting Mobile Toolbar — host only; safe-area para home indicator */}
+                    {/* Host móvil: misma línea visual que la barra web (#202124); acciones con nombre en menú desplegable (mic/cámara/fin siguen en el header). */}
                     {isOwnStream && (
-                        <div className="h-20 min-h-[5rem] bg-white border-t border-gray-200 flex items-center justify-center gap-3 px-4 z-[100] pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_rgba(0,0,0,0.06)]">
-                            <button onClick={() => setIsMicOn(!isMicOn)} className={`p-3 rounded-full ${isMicOn ? 'bg-gray-200 text-gray-800' : 'bg-red-500 text-white'}`}>
-                                {isMicOn ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}
+                        <div className="z-[100] flex-shrink-0 border-t border-white/10 bg-[#202124] pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_32px_rgba(0,0,0,0.35)]">
+                            <button
+                                type="button"
+                                onClick={() => setHostMobileLiveControlsMenuOpen((o) => !o)}
+                                className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors hover:bg-white/5 active:bg-white/10"
+                            >
+                                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white/10 text-white/90">
+                                        <SlidersHorizontal className="h-4 w-4" aria-hidden />
+                                    </div>
+                                    <div className="min-w-0">
+                                        <p className="text-[10px] font-black uppercase tracking-widest text-white/40">Controles en vivo</p>
+                                        <p className="truncate text-sm font-bold text-white">
+                                            {hostMobileLiveControlsMenuOpen
+                                                ? 'Elige una acción'
+                                                : isPureMasterclass
+                                                  ? 'Panel de clase (mismas pestañas que en computadora)'
+                                                  : 'Pantalla, paneles y herramientas'}
+                                        </p>
+                                    </div>
+                                </div>
+                                <ChevronDown
+                                    className={`h-5 w-5 shrink-0 text-white/60 transition-transform ${hostMobileLiveControlsMenuOpen ? 'rotate-180' : ''}`}
+                                    aria-hidden
+                                />
                             </button>
-                            <button onClick={() => setIsCamOn(!isCamOn)} className={`p-3 rounded-full ${isCamOn ? 'bg-gray-200 text-gray-800' : 'bg-red-500 text-white'}`}>
-                                {isCamOn ? <Video className="w-5 h-5" /> : <VideoOff className="w-5 h-5" />}
-                            </button>
-                            <button onClick={() => setIsScreenSharing(!isScreenSharing)} className={`p-3 rounded-full ${isScreenSharing ? 'bg-green-600 text-white' : 'bg-gray-200 text-gray-800'}`} title="Compartir ventana">
-                                <ScreenShare className="w-5 h-5" />
-                            </button>
-                             {isMasterclass && (
-                                 <>
-                                     <button onClick={() => {
-                                         if (screenShareMode === 'window') {
-                                             screenShareFns.current?.stopSharing();
-                                         } else {
-                                             screenShareFns.current?.shareWindow();
-                                         }
-                                     }} className={`p-3 rounded-full ${screenShareMode === 'window' ? 'bg-green-600 ring-2 ring-green-400/50 text-white' : 'bg-gray-200 text-gray-800'}`} title="Compartir ventana / pestaña">
-                                         <Presentation className="w-5 h-5" />
-                                     </button>
-                                     <button onClick={() => {
-                                         if (screenShareMode === 'desktop') {
-                                             screenShareFns.current?.stopSharing();
-                                         } else {
-                                             screenShareFns.current?.shareDesktop();
-                                         }
-                                     }} className={`p-3 rounded-full ${screenShareMode === 'desktop' ? 'bg-blue-600 ring-2 ring-blue-400/50 text-white' : 'bg-gray-200 text-gray-800'}`} title="Compartir escritorio">
-                                         <ScreenShare className="w-5 h-5" />
-                                     </button>
-                                     <button onClick={() => setSlideModeOn(!slideModeOn)} className={`p-3 rounded-full ${slideModeOn ? 'bg-purple-600 text-white' : 'bg-gray-200 text-gray-800'}`} title="Diapositivas">
-                                         <Presentation className="w-5 h-5" />
-                                     </button>
-                                     <button onClick={() => setShowWhiteboard(!showWhiteboard)} className={`p-3 rounded-full ${showWhiteboard ? 'bg-yellow-500 text-gray-900' : 'bg-gray-200 text-gray-800'}`} title="Pizarra">
-                                         <Pencil className="w-5 h-5" />
-                                     </button>
-                                 </>
-                             )}
-                             {isStreamer && (
-                                 <button onClick={() => { setActiveToolTab('stats'); setShowMeetingTools(true); }} className={`p-3 rounded-full ${activeToolTab === 'stats' && showMeetingTools ? 'bg-purple-600 text-white' : 'bg-gray-200 text-gray-800'}`} title="Estadísticas de Stream">
-                                     <TrendingUp className="w-5 h-5" />
-                                 </button>
-                             )}
-                             {isRadioStudioType && isBeneficenciaSession && isOwnStream && (
-                                 <>
-                                     <button type="button" onClick={() => { setActiveToolTab('causa'); setShowMeetingTools(true); }} className={`p-3 rounded-full ${activeToolTab === 'causa' && showMeetingTools ? 'bg-rose-600 text-white' : 'bg-gray-200 text-gray-800'}`} title="CAUSA — texto y meta">
-                                         <Heart className="w-5 h-5" />
-                                     </button>
-                                 </>
-                             )}
-                             {isOwnStream && (
-                                 <>
-                                     <button type="button" onClick={() => { setActiveToolTab('donores'); setShowMeetingTools(true); }} className={`p-3 rounded-full ${activeToolTab === 'donores' && showMeetingTools ? 'bg-amber-600 text-white' : 'bg-gray-200 text-gray-800'}`} title="Historial de donadores">
-                                         <Trophy className="w-5 h-5" />
-                                     </button>
-                                     <button type="button" onClick={() => { setActiveToolTab('gifts'); setShowMeetingTools(true); }} className={`p-3 rounded-full ${activeToolTab === 'gifts' && showMeetingTools ? 'bg-pink-600 text-white' : 'bg-gray-200 text-gray-800'}`} title="Donaciones PocketCash">
-                                         <Gift className="w-5 h-5" />
-                                     </button>
-                                 </>
-                             )}
-                             {isRadioStudioType && (
-                                 <button onClick={() => { setActiveToolTab('estudio'); setShowMeetingTools(true); }} className={`p-3 rounded-full ${activeToolTab === 'estudio' && showMeetingTools ? 'bg-orange-600 text-white' : 'bg-gray-200 text-gray-800'}`} title={isBeneficenciaSession ? 'Estudio Beneficencia' : 'Estudio Podcast'}>
-                                     <Headphones className="w-5 h-5" />
-                                 </button>
-                             )}
-                            <button onClick={() => { setActiveToolTab(null); setShowMeetingTools(true); }} className="p-3 rounded-full bg-gray-200 text-gray-800" title="Más herramientas"><MoreVertical className="w-5 h-5" /></button>
-                            <button onClick={endLive} className={`p-3 rounded-full text-white px-6 min-h-[44px] ${pendingEndConfirm ? 'bg-amber-600 animate-pulse' : 'bg-red-600'}`} title={pendingEndConfirm ? 'Toca de nuevo para terminar' : 'Terminar transmisión'}>
-                                    {pendingEndConfirm ? <span className="text-xs font-bold">¿Confirmar?</span> : <PhoneOff className="w-5 h-5" />}
-                                </button>
+                            {hostMobileLiveControlsMenuOpen && (
+                                <ul
+                                    className="max-h-[min(56vh,440px)] space-y-0.5 overflow-y-auto live-scroll border-t border-white/10 px-2 py-2"
+                                    role="listbox"
+                                    aria-label="Controles del host"
+                                >
+                                    {isMeetingType && isCamOn && (
+                                        <li>
+                                            <button
+                                                type="button"
+                                                role="option"
+                                                onClick={() => {
+                                                    void handleFlipCamera();
+                                                    setHostMobileLiveControlsMenuOpen(false);
+                                                }}
+                                                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-bold text-white/80 transition-colors hover:bg-white/10 hover:text-white"
+                                            >
+                                                <RefreshCw className="h-4 w-4 shrink-0 text-sky-300" aria-hidden />
+                                                <span className="min-w-0 flex-1">Cambiar cámara (frontal / trasera)</span>
+                                            </button>
+                                        </li>
+                                    )}
+                                    {isPureMasterclass && (
+                                        <li>
+                                            <button
+                                                type="button"
+                                                role="option"
+                                                onClick={() => {
+                                                    setShowMeetingTools(true);
+                                                    setActiveToolTab('masterclass_tools');
+                                                    setHostMobileLiveControlsMenuOpen(false);
+                                                }}
+                                                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-bold text-white/80 transition-colors hover:bg-purple-500/15 hover:text-white"
+                                            >
+                                                <BookOpen className="h-4 w-4 shrink-0 text-amber-300" aria-hidden />
+                                                <span className="min-w-0 flex-1">
+                                                    {session?.event_type === 'curso' ? 'Subastas / panel de clase' : 'Clase (PDF, YouTube…)'}
+                                                </span>
+                                            </button>
+                                        </li>
+                                    )}
+                                    {/* En masterclass/curso “puro”, compartir pantalla/ventana/escritorio y diapositivas duplican el panel de pestañas y en iOS/Android suelen no aplicar. */}
+                                    {!isMasterclass && (
+                                    <li>
+                                        <button
+                                            type="button"
+                                            role="option"
+                                            aria-selected={isScreenSharing}
+                                            onClick={() => {
+                                                setIsScreenSharing(!isScreenSharing);
+                                                setHostMobileLiveControlsMenuOpen(false);
+                                            }}
+                                            className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-bold transition-colors ${
+                                                isScreenSharing
+                                                    ? 'bg-emerald-500/20 text-white ring-1 ring-emerald-400/40'
+                                                    : 'text-white/80 hover:bg-white/10 hover:text-white'
+                                            }`}
+                                        >
+                                            <ScreenShare className="h-4 w-4 shrink-0 text-emerald-300" aria-hidden />
+                                            <span className="min-w-0 flex-1">Compartir pantalla</span>
+                                            {isScreenSharing ? <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden /> : null}
+                                        </button>
+                                    </li>
+                                    )}
+                                    {isMasterclass && isRadioStudioType && (
+                                        <>
+                                            <li>
+                                                <button
+                                                    type="button"
+                                                    role="option"
+                                                    aria-selected={screenShareMode === 'window'}
+                                                    onClick={() => {
+                                                        if (screenShareMode === 'window') {
+                                                            screenShareFns.current?.stopSharing();
+                                                        } else {
+                                                            screenShareFns.current?.shareWindow();
+                                                        }
+                                                        setHostMobileLiveControlsMenuOpen(false);
+                                                    }}
+                                                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-bold transition-colors ${
+                                                        screenShareMode === 'window'
+                                                            ? 'bg-green-500/20 text-white ring-1 ring-green-400/40'
+                                                            : 'text-white/80 hover:bg-white/10 hover:text-white'
+                                                    }`}
+                                                >
+                                                    <AppWindow className="h-4 w-4 shrink-0 text-green-300" aria-hidden />
+                                                    <span className="min-w-0 flex-1">Compartir ventana o pestaña</span>
+                                                    {screenShareMode === 'window' ? <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden /> : null}
+                                                </button>
+                                            </li>
+                                            <li>
+                                                <button
+                                                    type="button"
+                                                    role="option"
+                                                    aria-selected={screenShareMode === 'desktop'}
+                                                    onClick={() => {
+                                                        if (screenShareMode === 'desktop') {
+                                                            screenShareFns.current?.stopSharing();
+                                                        } else {
+                                                            screenShareFns.current?.shareDesktop();
+                                                        }
+                                                        setHostMobileLiveControlsMenuOpen(false);
+                                                    }}
+                                                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-bold transition-colors ${
+                                                        screenShareMode === 'desktop'
+                                                            ? 'bg-blue-500/20 text-white ring-1 ring-blue-400/40'
+                                                            : 'text-white/80 hover:bg-white/10 hover:text-white'
+                                                    }`}
+                                                >
+                                                    <Monitor className="h-4 w-4 shrink-0 text-blue-300" aria-hidden />
+                                                    <span className="min-w-0 flex-1">Compartir escritorio completo</span>
+                                                    {screenShareMode === 'desktop' ? <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden /> : null}
+                                                </button>
+                                            </li>
+                                            <li>
+                                                <button
+                                                    type="button"
+                                                    role="option"
+                                                    aria-selected={slideModeOn}
+                                                    onClick={() => {
+                                                        setSlideModeOn(!slideModeOn);
+                                                        setHostMobileLiveControlsMenuOpen(false);
+                                                    }}
+                                                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-bold transition-colors ${
+                                                        slideModeOn
+                                                            ? 'bg-purple-500/20 text-white ring-1 ring-purple-400/40'
+                                                            : 'text-white/80 hover:bg-white/10 hover:text-white'
+                                                    }`}
+                                                >
+                                                    <Presentation className="h-4 w-4 shrink-0 text-purple-300" aria-hidden />
+                                                    <span className="min-w-0 flex-1">Diapositivas</span>
+                                                    {slideModeOn ? <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden /> : null}
+                                                </button>
+                                            </li>
+                                            <li>
+                                                <button
+                                                    type="button"
+                                                    role="option"
+                                                    aria-selected={showWhiteboard}
+                                                    onClick={() => {
+                                                        setShowWhiteboard(!showWhiteboard);
+                                                        setHostMobileLiveControlsMenuOpen(false);
+                                                    }}
+                                                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-bold transition-colors ${
+                                                        showWhiteboard
+                                                            ? 'bg-amber-500/20 text-white ring-1 ring-amber-400/40'
+                                                            : 'text-white/80 hover:bg-white/10 hover:text-white'
+                                                    }`}
+                                                >
+                                                    <Pencil className="h-4 w-4 shrink-0 text-amber-300" aria-hidden />
+                                                    <span className="min-w-0 flex-1">Pizarra</span>
+                                                    {showWhiteboard ? <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden /> : null}
+                                                </button>
+                                            </li>
+                                        </>
+                                    )}
+                                    {isMeetingType && (
+                                        <li>
+                                            <button
+                                                type="button"
+                                                role="option"
+                                                aria-selected={subtitlesActive}
+                                                onClick={() => {
+                                                    setSubtitlesActive(!subtitlesActive);
+                                                    setHostMobileLiveControlsMenuOpen(false);
+                                                }}
+                                                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-bold transition-colors ${
+                                                    subtitlesActive
+                                                        ? 'bg-blue-500/20 text-white ring-1 ring-blue-400/40'
+                                                        : 'text-white/80 hover:bg-white/10 hover:text-white'
+                                                }`}
+                                            >
+                                                <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded border border-white/40 text-[8px] font-black text-white">CC</span>
+                                                <span className="min-w-0 flex-1">Subtítulos en vivo</span>
+                                                {subtitlesActive ? <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden /> : null}
+                                            </button>
+                                        </li>
+                                    )}
+                                    {isStreamer && (
+                                        <li>
+                                            <button
+                                                type="button"
+                                                role="option"
+                                                aria-selected={activeToolTab === 'stats' && showMeetingTools}
+                                                onClick={() => {
+                                                    setActiveToolTab('stats');
+                                                    setShowMeetingTools(true);
+                                                    setHostMobileLiveControlsMenuOpen(false);
+                                                }}
+                                                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-bold transition-colors ${
+                                                    activeToolTab === 'stats' && showMeetingTools
+                                                        ? 'bg-violet-500/20 text-white ring-1 ring-violet-400/40'
+                                                        : 'text-white/80 hover:bg-white/10 hover:text-white'
+                                                }`}
+                                            >
+                                                <TrendingUp className="h-4 w-4 shrink-0 text-violet-300" aria-hidden />
+                                                <span className="min-w-0 flex-1">Estadísticas de stream</span>
+                                                {activeToolTab === 'stats' && showMeetingTools ? <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden /> : null}
+                                            </button>
+                                        </li>
+                                    )}
+                                    {isRadioStudioType && isBeneficenciaSession && (
+                                        <li>
+                                            <button
+                                                type="button"
+                                                role="option"
+                                                aria-selected={activeToolTab === 'causa' && showMeetingTools}
+                                                onClick={() => {
+                                                    setActiveToolTab('causa');
+                                                    setShowMeetingTools(true);
+                                                    setHostMobileLiveControlsMenuOpen(false);
+                                                }}
+                                                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-bold transition-colors ${
+                                                    activeToolTab === 'causa' && showMeetingTools
+                                                        ? 'bg-rose-500/20 text-white ring-1 ring-rose-400/40'
+                                                        : 'text-white/80 hover:bg-white/10 hover:text-white'
+                                                }`}
+                                            >
+                                                <Heart className="h-4 w-4 shrink-0 text-rose-300" aria-hidden />
+                                                <span className="min-w-0 flex-1">Causa y meta (beneficencia)</span>
+                                                {activeToolTab === 'causa' && showMeetingTools ? <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden /> : null}
+                                            </button>
+                                        </li>
+                                    )}
+                                    {!isPureMasterclass && (
+                                    <li>
+                                        <button
+                                            type="button"
+                                            role="option"
+                                            aria-selected={activeToolTab === 'donores' && showMeetingTools}
+                                            onClick={() => {
+                                                setActiveToolTab('donores');
+                                                setShowMeetingTools(true);
+                                                setHostMobileLiveControlsMenuOpen(false);
+                                            }}
+                                            className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-bold transition-colors ${
+                                                activeToolTab === 'donores' && showMeetingTools
+                                                    ? 'bg-amber-500/20 text-white ring-1 ring-amber-400/40'
+                                                    : 'text-white/80 hover:bg-white/10 hover:text-white'
+                                            }`}
+                                        >
+                                            <Trophy className="h-4 w-4 shrink-0 text-amber-300" aria-hidden />
+                                            <span className="min-w-0 flex-1">{isBeneficenciaSession ? 'Historial de donadores' : 'Historial de donadores / top'}</span>
+                                            {activeToolTab === 'donores' && showMeetingTools ? <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden /> : null}
+                                        </button>
+                                    </li>
+                                    )}
+                                    {!isPureMasterclass && (
+                                    <li>
+                                        <button
+                                            type="button"
+                                            role="option"
+                                            aria-selected={activeToolTab === 'gifts' && showMeetingTools}
+                                            onClick={() => {
+                                                setActiveToolTab('gifts');
+                                                setShowMeetingTools(true);
+                                                setHostMobileLiveControlsMenuOpen(false);
+                                            }}
+                                            className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-bold transition-colors ${
+                                                activeToolTab === 'gifts' && showMeetingTools
+                                                    ? 'bg-pink-500/20 text-white ring-1 ring-pink-400/40'
+                                                    : 'text-white/80 hover:bg-white/10 hover:text-white'
+                                            }`}
+                                        >
+                                            <Gift className="h-4 w-4 shrink-0 text-pink-300" aria-hidden />
+                                            <span className="min-w-0 flex-1">{isBeneficenciaSession ? 'Donaciones' : 'Regalos GoCoins'}</span>
+                                            {activeToolTab === 'gifts' && showMeetingTools ? <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden /> : null}
+                                        </button>
+                                    </li>
+                                    )}
+                                    {isRadioStudioType && (
+                                        <li>
+                                            <button
+                                                type="button"
+                                                role="option"
+                                                aria-selected={activeToolTab === 'estudio' && showMeetingTools}
+                                                onClick={() => {
+                                                    setActiveToolTab('estudio');
+                                                    setShowMeetingTools(true);
+                                                    setHostMobileLiveControlsMenuOpen(false);
+                                                }}
+                                                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-bold transition-colors ${
+                                                    activeToolTab === 'estudio' && showMeetingTools
+                                                        ? 'bg-orange-500/20 text-white ring-1 ring-orange-400/40'
+                                                        : 'text-white/80 hover:bg-white/10 hover:text-white'
+                                                }`}
+                                            >
+                                                <Headphones className="h-4 w-4 shrink-0 text-orange-300" aria-hidden />
+                                                <span className="min-w-0 flex-1">{isBeneficenciaSession ? 'Estudio beneficencia' : 'Estudio podcast'}</span>
+                                                {activeToolTab === 'estudio' && showMeetingTools ? <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden /> : null}
+                                            </button>
+                                        </li>
+                                    )}
+                                    <li>
+                                        <button
+                                            type="button"
+                                            role="option"
+                                            onClick={() => {
+                                                setActiveToolTab(null);
+                                                setShowMeetingTools(true);
+                                                setHostMobileLiveControlsMenuOpen(false);
+                                            }}
+                                            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-bold text-white/80 transition-colors hover:bg-white/10 hover:text-white"
+                                        >
+                                            <MoreVertical className="h-4 w-4 shrink-0 text-white/50" aria-hidden />
+                                            <span className="min-w-0 flex-1">Más herramientas (chat, Q&A, cámaras…)</span>
+                                        </button>
+                                    </li>
+                                </ul>
+                            )}
+                            {!hostMobileLiveControlsMenuOpen && (
+                                <p className="border-t border-white/5 px-3 pb-2 pt-0 text-[10px] leading-relaxed text-white/35">
+                                    {isPureMasterclass
+                                        ? 'Micrófono, cámara y terminar están arriba. Abre el menú para la clase (mismas pestañas que en computadora) o subtítulos.'
+                                        : 'Micrófono, cámara y terminar transmisión están arriba. Abre el menú para pantalla, pizarra y paneles.'}
+                                </p>
+                            )}
                         </div>
                     )}
                     {/* Meeting Mobile Viewer Toolbar */}
@@ -7256,8 +8430,18 @@ function LiveViewerPage() {
                                                                             : activeToolTab === 'tienda' ? 'Mi Tienda'
                                                                             : activeToolTab === 'marketing' ? 'Marketing Pro'
                                                                             : activeToolTab === 'masterclass_tools' ? (session?.event_type === 'curso' ? 'Subastas / clase' : 'Panel de clase')
+                                                                            : activeToolTab === 'concert_tools' ? 'Panel de concierto'
+                                                                            : activeToolTab === 'streamer_tools' ? 'Panel streamer'
                                                                             : activeToolTab === 'estudio' && session?.event_type === 'rifa' ? 'Estudio / Mezcla'
                                                                             : activeToolTab === 'stats' && isStreamer ? 'Herramientas Stream'
+                                                                            : !activeToolTab && isMasterclass && isOwnStream && !isRadioStudioType
+                                                                                ? (session?.event_type === 'curso' ? 'Subastas / clase' : 'Panel de clase')
+                                                                            : !activeToolTab && isConcert && isOwnStream
+                                                                                ? 'Panel de concierto'
+                                                                            : !activeToolTab && isStreamer && isOwnStream
+                                                                                ? 'Panel streamer'
+                                                                            : !activeToolTab && isRifaSession && isOwnStream
+                                                                                ? 'Panel de rifa'
                                                                             : 'Actividades'}
                                     </h2>
                                     <div className="flex items-center gap-2">
@@ -7291,7 +8475,8 @@ function LiveViewerPage() {
                                             onProcessedAudioStream={setProcessedAudioStream}
                                             localAudioStream={localAudioStream}
                                             onVideoFilterChange={setVideoFilter}
-                                            onWallpaperChange={setWallpaperUrl}
+                                            videoOverlays={isOwnStream ? podcastVideoOverlays : (remoteHostState.podcastVideoOverlays ?? [])}
+                                            onVideoOverlaysChange={isOwnStream ? setPodcastVideoOverlays : undefined}
                                             studioLogoUrl={studioLogoUrl}
                                             onStudioLogoChange={setStudioLogoUrl}
                                             soundboardAudios={soundboardAudios}
@@ -7343,6 +8528,9 @@ function LiveViewerPage() {
                                             onBeneficenciaShowGoalBarChange={(visible) =>
                                               setSession((prev) => (prev ? { ...prev, beneficencia_show_goal_bar: visible } : prev))
                                             }
+                                            onBeneficenciaCausaMetaSaved={(payload) =>
+                                              setSession((prev) => (prev ? { ...prev, ...payload } : prev))
+                                            }
                                         />
                                     </div>
                                 ) : isRadioStudioType && isOwnStream && activeToolTab === 'chat' ? (
@@ -7356,7 +8544,80 @@ function LiveViewerPage() {
                                 ) : (
                                 <div className="flex-1 overflow-y-auto min-h-0">
                                     {!activeToolTab ? (
-                                        <div className="grid grid-cols-2 gap-3 sm:gap-4">
+                                        isMasterclass && isOwnStream && !isRadioStudioType ? (
+                                            <div className="flex flex-col gap-3 px-1 py-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setActiveToolTab('masterclass_tools')}
+                                                    className="w-full min-h-[52px] rounded-2xl border border-purple-500/45 bg-purple-950/50 px-4 py-3.5 text-left font-bold text-white shadow-inner shadow-black/20 transition active:scale-[0.99]"
+                                                >
+                                                    <span className="flex items-center gap-2">
+                                                        <BookOpen className="h-6 w-6 shrink-0 text-amber-400" aria-hidden />
+                                                        {session?.event_type === 'curso' ? 'Panel Subastas / clase' : 'Clase (PDF, YouTube…)'}
+                                                    </span>
+                                                </button>
+                                                <p className="text-center text-[11px] leading-relaxed text-white/45">
+                                                    Chat, diapositivas, lector PDF, personas, Q&amp;A, encuestas, material, YouTube, cámaras, filtros, acceso y simulcast están en las pestañas de este panel.
+                                                </p>
+                                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 sm:gap-3">
+                                                    {isOwnStream && (
+                                                        <ToolGridItem icon={<Pencil className="w-6 h-6" />} label="Pizarra" onClick={() => { setShowWhiteboard(true); setShowMeetingTools(false); }} />
+                                                    )}
+                                                    {isOwnStream && (
+                                                        <ToolGridItem icon={<div className="font-bold text-xs border border-white/50 rounded p-0.5">CC</div>} label="Subtítulos" onClick={() => { setSubtitlesActive(!subtitlesActive); setShowMeetingTools(false); }} />
+                                                    )}
+                                                </div>
+                                            </div>
+                                        ) : isConcert && isOwnStream ? (
+                                            <div className="flex flex-col gap-3 px-1 py-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setActiveToolTab('concert_tools')}
+                                                    className="w-full min-h-[52px] rounded-2xl border border-pink-500/45 bg-pink-950/50 px-4 py-3.5 text-left font-bold text-white shadow-inner shadow-black/20 transition active:scale-[0.99]"
+                                                >
+                                                    <span className="flex items-center gap-2">
+                                                        <Music className="h-6 w-6 shrink-0 text-pink-300" aria-hidden />
+                                                        Panel de concierto (igual que escritorio)
+                                                    </span>
+                                                </button>
+                                                <p className="text-center text-[11px] leading-relaxed text-white/45">
+                                                    Setlist, merch, propinas, personas y estudio están dentro de este panel.
+                                                </p>
+                                            </div>
+                                        ) : isStreamer && isOwnStream ? (
+                                            <div className="flex flex-col gap-3 px-1 py-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setActiveToolTab('streamer_tools')}
+                                                    className="w-full min-h-[52px] rounded-2xl border border-cyan-500/45 bg-cyan-950/45 px-4 py-3.5 text-left font-bold text-white shadow-inner shadow-black/20 transition active:scale-[0.99]"
+                                                >
+                                                    <span className="flex items-center gap-2">
+                                                        <TrendingUp className="h-6 w-6 shrink-0 text-cyan-300" aria-hidden />
+                                                        Panel streamer (igual que escritorio)
+                                                    </span>
+                                                </button>
+                                                <p className="text-center text-[11px] leading-relaxed text-white/45">
+                                                    Misión, regalos, estadísticas, personas, skins, acceso y estudio están en este panel.
+                                                </p>
+                                            </div>
+                                        ) : isRifaSession && isOwnStream ? (
+                                            <div className="flex flex-col gap-3 px-1 py-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setActiveToolTab('rifa')}
+                                                    className="w-full min-h-[52px] rounded-2xl border border-indigo-500/45 bg-indigo-950/45 px-4 py-3.5 text-left font-bold text-white shadow-inner shadow-black/20 transition active:scale-[0.99]"
+                                                >
+                                                    <span className="flex items-center gap-2">
+                                                        <Ticket className="h-6 w-6 shrink-0 text-indigo-300" aria-hidden />
+                                                        Panel de rifa (igual que escritorio)
+                                                    </span>
+                                                </button>
+                                                <p className="text-center text-[11px] leading-relaxed text-white/45">
+                                                    Rifa, acceso, loteria, bingo, estudio y herramientas del host estan en este panel.
+                                                </p>
+                                            </div>
+                                        ) : (
+                                        <div className="grid grid-cols-1 gap-2 sm:gap-3 md:grid-cols-2 md:gap-4">
                                             <ToolGridItem icon={<MessageSquare className="w-6 h-6" />} label="Chat" onClick={() => { setActiveToolTab('chat'); }} />
                                             <ToolGridItem icon={<Users className="w-6 h-6" />} label="Personas" onClick={() => { setActiveToolTab('participants'); }} />
                                             {isRadioStudioType && isBeneficenciaSession && (
@@ -7374,7 +8635,7 @@ function LiveViewerPage() {
                                             <ToolGridItem icon={<HelpCircle className="w-6 h-6" />} label="Q&A" onClick={() => { setActiveToolTab('qa'); }} />
                                             <ToolGridItem icon={<BarChart2 className="w-6 h-6" />} label="Encuestas" onClick={() => { setActiveToolTab('polls'); }} />
                                             {isConcert && <ToolGridItem icon={<Music className="w-6 h-6" />} label="Setlist" onClick={() => { setActiveToolTab('setlist'); }} />}
-                                            {isMasterclass && isOwnStream && (
+                                            {isMasterclass && isOwnStream && isRadioStudioType && (
                                                 <ToolGridItem
                                                     icon={<BookOpen className="w-6 h-6 text-amber-400" />}
                                                     label={session?.event_type === 'curso' ? 'Subastas / PDF' : 'Clase (PDF, YouTube…)'}
@@ -7400,6 +8661,7 @@ function LiveViewerPage() {
                                                 </>
                                             )}
                                         </div>
+                                        )
                                     ) : (
                                         <div className="h-full flex flex-col">
                                             {activeToolTab === 'chat' && (
@@ -7454,14 +8716,18 @@ function LiveViewerPage() {
                                                         <p className="text-white/40 text-xs">Celular: frame completo. Pantalla: llenar. Automático: usa el modo del celular.</p>
                                                     </div>
                                                     <QRCameraManager sessionId={sessionId} compact />
-                                                    {/* Subir wallpaper de fondo, independientemente del # de cámaras */}
-                                                    {isOwnStream && (
+                                                    {/* PNG sobre el video: solo estudio podcast/radio (no masterclass pura). */}
+                                                    {isOwnStream && isRadioStudioType && (
                                                         <div className="space-y-2">
                                                             <div className="h-px bg-white/5" />
                                                             <h4 className="text-[10px] font-black text-purple-400 uppercase tracking-widest flex items-center gap-2">
-                                                                🖼️ Fondo de Cámaras
+                                                                🖼️ PNG sobre el video
                                                             </h4>
-                                                            <WallpaperUploader sessionId={sessionId} onWallpaperChange={setWallpaperUrl} />
+                                                            <PodcastOverlayUploader
+                                                                sessionId={sessionId}
+                                                                overlays={podcastVideoOverlays}
+                                                                onOverlaysChange={setPodcastVideoOverlays}
+                                                            />
                                                         </div>
                                                     )}
                                                 </div>
@@ -7810,6 +9076,22 @@ function LiveViewerPage() {
                                                     />
                                                 </div>
                                             )}
+                                            {activeToolTab === 'concert_tools' && isOwnStream && isConcert && (
+                                                <div className="h-[72vh] overflow-y-auto pb-8 live-scroll -mx-1 px-1">
+                                                    <ConcertToolbar
+                                                        sessionId={sessionId}
+                                                        isHost
+                                                        voiceRequests={voiceRequests}
+                                                        onApproveVoice={handleApproveVoice}
+                                                        onPromote={handlePromoteParticipant}
+                                                        activeTab={activeToolTab}
+                                                        onTabChange={(t) => setActiveToolTab((t === 'camaras' ? 'cameras' : t) as any)}
+                                                        localAudioStream={localAudioStream}
+                                                        onProcessedAudioStream={setProcessedAudioStream}
+                                                        onVideoFilterChange={setVideoFilter}
+                                                    />
+                                                </div>
+                                            )}
                                             {activeToolTab === 'marketing' && isOwnStream && (
                                                 <div className="max-h-[75vh] min-h-0 overflow-y-auto live-scroll space-y-6 rounded-2xl border border-white/10 bg-slate-900 p-5 text-white">
                                                     <div className="space-y-2">
@@ -7857,11 +9139,13 @@ function LiveViewerPage() {
                                                     </div>
                                                 </div>
                                             )}
-                                            {activeToolTab === 'stats' && isStreamer && isOwnStream && (
+                                            {(activeToolTab === 'stats' || activeToolTab === 'streamer_tools') && isStreamer && isOwnStream && (
                                                 <div className="h-[72vh] overflow-y-auto pb-8 live-scroll -mx-1 px-1">
                                                     <StreamerToolbar
                                                         sessionId={sessionId}
                                                         isHost
+                                                        isOwnStream
+                                                        hostUserId={session?.host_id ?? null}
                                                         voiceRequests={voiceRequests}
                                                         onApproveVoice={handleApproveVoice}
                                                         onPromote={handlePromoteParticipant}
@@ -7872,6 +9156,10 @@ function LiveViewerPage() {
                                                         onProcessedAudioStream={setProcessedAudioStream}
                                                         localAudioStream={localAudioStream}
                                                         onWallpaperChange={setWallpaperUrl}
+                                                        cameraWallpaperEnabled={cameraWallpaperEnabled}
+                                                        onCameraWallpaperEnabledChange={setCameraWallpaperEnabled}
+                                                        videoOverlays={podcastVideoOverlays}
+                                                        onVideoOverlaysChange={setPodcastVideoOverlays}
                                                         youtubeVideoId={youtubeVideoId}
                                                         onYouTubeVideoIdChange={setYoutubeVideoId}
                                                         isYouTubeOnlyAudio={isYouTubeOnlyAudio}
@@ -7977,19 +9265,28 @@ function LiveViewerPage() {
                                             <button
                                                 type="button"
                                                 onClick={() => {
-                                                    if (speakerStatus === 'requested') void handleCancelVoice();
+                                                    if (isSpeaker) setIsMicOn((m) => !m);
+                                                    else if (speakerStatus === 'requested') void handleCancelVoice();
                                                     else void handleVoiceRequest();
                                                 }}
-                                                disabled={requestingVoice || isSpeaker}
+                                                disabled={requestingVoice}
                                                 className={`w-full py-2.5 rounded-xl text-xs font-black tracking-wider transition-all active:scale-[0.98] ${
                                                     isSpeaker
-                                                        ? 'bg-emerald-600/80 text-white'
+                                                        ? isMicOn
+                                                            ? 'bg-emerald-600/80 text-white hover:bg-emerald-500/90'
+                                                            : 'bg-red-600 hover:bg-red-500 text-white'
                                                         : speakerStatus === 'requested'
                                                             ? 'bg-blue-600 hover:bg-blue-500 text-white animate-pulse'
                                                             : 'bg-gray-700 hover:bg-gray-600 text-white'
                                                 } disabled:opacity-60`}
                                             >
-                                                {isSpeaker ? 'Micrófono activo (ya estás al aire)' : speakerStatus === 'requested' ? 'Cancelar solicitud' : 'Pedir entrar al aire'}
+                                                {isSpeaker
+                                                    ? isMicOn
+                                                        ? 'Silenciar micrófono'
+                                                        : 'Activar micrófono'
+                                                    : speakerStatus === 'requested'
+                                                      ? 'Cancelar solicitud'
+                                                      : 'Pedir entrar al aire'}
                                             </button>
                                         </div>
                                     </div>
@@ -8087,7 +9384,7 @@ function LiveViewerPage() {
                 <div className="fixed inset-0 z-[9999] flex min-h-0 overflow-hidden bg-black">
                     {/* Toolbar lateral (Meeting only) */}
                     {(isMeetingType || isOwnStream) && livekitToken && (isOwnStream || isLive) && session?.event_type !== 'streamer' && !(isOwnStream && isRifaSession) && (
-                        <MeetingRoomWrapper onCanPublishChange={(canPublish) => { if (canPublish && !isOwnStream) setIsMicOn(true); }}>
+                        <MeetingRoomWrapper>
                             {({ localParticipant, p }: { localParticipant: any, p: any }) => (
                                 <MeetingToolbar
                                     visible={!isRadioStudioType}
@@ -8187,6 +9484,20 @@ function LiveViewerPage() {
                                             />
                                         </div>
                                     )}
+                                    {showViewerMicInTopBar && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setIsMicOn((m) => !m)}
+                                            className={`p-2.5 rounded-xl border transition-all ${isMicOn ? 'border-white/10 bg-white/10 text-white hover:bg-white/20' : 'border-transparent bg-red-600 text-white shadow-[0_0_20px_rgba(239,68,68,0.3)]'}`}
+                                            title={
+                                                isMicOn
+                                                    ? 'Silenciar tu micrófono (solo tú decides)'
+                                                    : 'Activar tu micrófono al aire'
+                                            }
+                                        >
+                                            {isMicOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+                                        </button>
+                                    )}
                                 </div>
                             </div>
                         </div>
@@ -8263,6 +9574,33 @@ function LiveViewerPage() {
                                     <LiveAdManager sessionId={sessionId} />
                                     {floatEmojisEl}
                                 </>
+                            )}
+
+                            {/* Host Chat Overlay — nombre + avatar sobre video */}
+                            {isOwnStream && isLive && videoChatOverlayMessages.length > 0 && (
+                                <div className="pointer-events-none absolute inset-x-3 bottom-3 z-[95] max-w-md space-y-1.5">
+                                    {videoChatOverlayMessages.map((msg) => {
+                                        const sender = msg.profiles;
+                                        const senderName = liveChatDisplayName(sender);
+                                        const avatarUrl = liveChatAvatarSrc(sender);
+                                        const text = (msg.message || (msg as { content?: string }).content || '').trim();
+                                        return (
+                                            <div key={`overlay-${msg.id}`} className="flex items-start gap-2 rounded-xl bg-black/55 px-2.5 py-2 backdrop-blur-sm border border-white/10">
+                                                {avatarUrl ? (
+                                                    <img src={avatarUrl} alt="" className="h-6 w-6 flex-shrink-0 rounded-full object-cover ring-1 ring-white/20" />
+                                                ) : (
+                                                    <div className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full bg-gray-700 text-[10px] font-bold text-white">
+                                                        {senderName.charAt(0).toUpperCase()}
+                                                    </div>
+                                                )}
+                                                <div className="min-w-0">
+                                                    <p className="truncate text-[10px] font-bold text-white/90">{senderName}</p>
+                                                    <p className="line-clamp-2 break-words text-xs text-white/85">{text}</p>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
                             )}
 
                             {/* Floating Conversion Widget (Desktop) */}
@@ -8429,7 +9767,8 @@ function LiveViewerPage() {
                                 onProcessedAudioStream={setProcessedAudioStream}
                                 localAudioStream={localAudioStream}
                                 onVideoFilterChange={setVideoFilter}
-                                onWallpaperChange={setWallpaperUrl}
+                                videoOverlays={isOwnStream ? podcastVideoOverlays : (remoteHostState.podcastVideoOverlays ?? [])}
+                                onVideoOverlaysChange={isOwnStream ? setPodcastVideoOverlays : undefined}
                                 studioLogoUrl={isOwnStream ? studioLogoUrl : remoteHostState.studioLogoUrl ?? null}
                                 onStudioLogoChange={setStudioLogoUrl}
                                 soundboardAudios={isOwnStream ? soundboardAudios : (remoteHostState.soundboardAudios ?? [])}
@@ -8485,6 +9824,8 @@ function LiveViewerPage() {
                                 onRequestVoice={handleVoiceRequest}
                                 onCancelVoice={handleCancelVoice}
                                 onRevokeVoice={handleRevokeVoice}
+                                viewerMicLiveOn={isMicOn}
+                                onToggleViewerMicLive={() => setIsMicOn((m) => !m)}
                                 toolbarVariant={radioToolbarVariant}
                                 beneficenciaCauseText={session?.beneficencia_cause_text ?? null}
                                 beneficenciaGoalMxn={beneficenciaGoalMxnNum}
@@ -8492,40 +9833,63 @@ function LiveViewerPage() {
                                 onBeneficenciaShowGoalBarChange={(visible) =>
                                   setSession((prev) => (prev ? { ...prev, beneficencia_show_goal_bar: visible } : prev))
                                 }
+                                onBeneficenciaCausaMetaSaved={(payload) =>
+                                  setSession((prev) => (prev ? { ...prev, ...payload } : prev))
+                                }
                             />
                                 </div>
                             </div>
                         ) : session?.event_type === 'streamer' ? (
-                             <StreamerToolbar
-                                 sessionId={sessionId}
-                                 isHost={isOwnStream}
-                                 voiceRequests={voiceRequests}
-                                 onApproveVoice={handleApproveVoice}
-                                 onPromote={handlePromoteParticipant}
-                                 activeTab={activeToolTab}
-                                onTabChange={(t) => setActiveToolTab((t === 'camaras' ? 'cameras' : t) as any)}
-                                onCheckout={handleViewerCheckout}
-                                onVideoFilterChange={setVideoFilter}
-                                onProcessedAudioStream={setProcessedAudioStream}
-                                localAudioStream={localAudioStream}
-                                onWallpaperChange={setWallpaperUrl}
-                                youtubeVideoId={youtubeVideoId}
-                                onYouTubeVideoIdChange={setYoutubeVideoId}
-                                isYouTubeOnlyAudio={isYouTubeOnlyAudio}
-                                onToggleYouTubeOnlyAudio={() => setIsYouTubeOnlyAudio(!isYouTubeOnlyAudio)}
-                                isMonitoring={isMonitoring}
-                                onToggleMonitoring={() => setIsMonitoring(!isMonitoring)}
-                                mixerVoiceVolume={isOwnStream ? mixerVoiceVolume : undefined}
-                                mixerVoiceMuted={isOwnStream ? mixerVoiceMuted : undefined}
-                                onMixerVoiceVolume={isOwnStream ? setMixerVoiceVolume : undefined}
-                                onMixerVoiceMuteToggle={isOwnStream ? () => setMixerVoiceMuted((m) => !m) : undefined}
-                                mixerYoutubeVolume={isOwnStream ? mixerYoutubeVolume : undefined}
-                                mixerYoutubeMuted={isOwnStream ? mixerYoutubeMuted : undefined}
-                                onMixerYoutubeVolume={isOwnStream ? setMixerYoutubeVolume : undefined}
-                                onMixerYoutubeMuteToggle={isOwnStream ? () => setMixerYoutubeMuted((m) => !m) : undefined}
-                                activeCameraId={activeCameraId}
-                                onActiveCameraChange={setActiveCameraId}
-                             />
+                            <div className="flex h-full min-h-0 flex-col bg-[#0f1012]">
+                                <div className="flex items-center gap-2 border-b border-white/10 px-3 py-2.5">
+                                    <button
+                                        type="button"
+                                        onClick={() => setBasicLiveTab('chat')}
+                                        className={`rounded-xl px-3 py-2 text-[11px] font-black uppercase tracking-wider transition-colors ${
+                                            basicLiveTab === 'chat'
+                                                ? 'bg-pink-600 text-white'
+                                                : 'bg-white/10 text-white/70 hover:bg-white/15'
+                                        }`}
+                                    >
+                                        Chat
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setBasicLiveTab('gifts')}
+                                        className={`rounded-xl px-3 py-2 text-[11px] font-black uppercase tracking-wider transition-colors ${
+                                            basicLiveTab === 'gifts'
+                                                ? 'bg-pink-600 text-white'
+                                                : 'bg-white/10 text-white/70 hover:bg-white/15'
+                                        }`}
+                                    >
+                                        Regalos
+                                    </button>
+                                </div>
+
+                                <div className="min-h-0 flex-1 overflow-y-auto p-3 live-scroll">
+                                    {basicLiveTab === 'chat' ? (
+                                        <div className="flex h-full min-h-0 flex-col rounded-2xl bg-[#1a1b1e]">
+                                            <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 live-scroll">
+                                                {renderMessages()}
+                                                <div ref={chatEndRef} />
+                                            </div>
+                                            <div className="border-t border-white/10 p-2">{chatInput}</div>
+                                        </div>
+                                    ) : (
+                                        <div className="space-y-3">
+                                            {!isOwnStream && (
+                                                <ViewerVentaStreamerTools
+                                                    products={products}
+                                                    sessionId={sessionId}
+                                                    eventType={session?.event_type ?? 'streamer'}
+                                                    onCheckout={handleViewerCheckout}
+                                                />
+                                            )}
+                                            <GiftHistoryPanel sessionId={sessionId} hideAmounts={!isOwnStream} />
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
                          ) : (isMeetingType || isOwnStream) ? (
                             <div className={rifaEmbeddedChrome ? 'flex min-h-0 flex-1 flex-col' : 'contents'}>
                                 {rifaEmbeddedChrome && !showMeetingTools && (
@@ -9374,7 +10738,6 @@ function LiveViewerPage() {
     }
 
     if (session?.event_type === 'servicio') {
-        const isOwnStream = currentUserId === session.host_id;
         // Aguardar token real antes de montar LiveKitRoom (evita "No room provided")
         if (!livekitToken) {
             return (
@@ -9414,7 +10777,6 @@ function LiveViewerPage() {
     }
 
     if (session?.event_type === 'despacho') {
-        const isOwnStream = currentUserId === session.host_id;
         // Aguardar token real antes de montar LiveKitRoom (evita "No room provided")
         if (!livekitToken) {
             return (
@@ -9555,7 +10917,9 @@ function LiveViewerPage() {
 
             <LiveKitRoom
                 video={shouldAcquireCapture ? true : isCamOn}
-                audio={shouldAcquireCapture ? true : isMicOn}
+                // Espectador (incl. podcast al aire): el mic del navegador sigue a isMicOn — no forzar audio=true
+                // mientras esté silenciado (privacidad + coherencia con setMicrophoneEnabled).
+                audio={isOwnStream ? true : isMicOn}
                 token={livekitToken} 
                 serverUrl={livekitUrl}
                 style={{ position: 'relative', width: '100%', height: '100%' }}
@@ -9604,7 +10968,6 @@ function LiveViewerPage() {
                 {/* Lógica que REQUIERE conexión activa y room listo */}
                 {livekitToken && (
                     <LiveKitReadyGate>
-                        <CanPublishMicEnabler isOwnStream={isOwnStream} onPermissionGranted={() => setIsMicOn(true)} />
                         {(isOwnStream || isSpeaker) && <HostMediaReconnectSync active={isOwnStream || isSpeaker} isMicOn={isMicOn} isCamOn={isCamOn} />}
                         <ConnectionWatchdog 
                             isLive={isLive}
@@ -9660,6 +11023,8 @@ function LiveViewerPage() {
                                 cameraDisplayMode={cameraDisplayModeOverride ?? null}
                                 videoFilter={videoFilter}
                                 wallpaperUrl={wallpaperUrl}
+                                cameraWallpaperEnabled={cameraWallpaperEnabled}
+                                hostCameraOn={isCamOn}
                                 currentSlideImageUrl={currentSlideImageUrl}
                                 pdfUrl={pdfUrl}
                                 pdfName={pdfName}
@@ -9673,6 +11038,7 @@ function LiveViewerPage() {
                                 mixerYoutubeVolume={mixerYoutubeVolume}
                                 mixerYoutubeMuted={mixerYoutubeMuted}
                                 podcastStudioCamSlot={isRadioStudioType ? podcastStudioCamSlot : undefined}
+                                podcastVideoOverlays={podcastVideoOverlays}
                                 beneficenciaGoalBarVisible={isBeneficenciaSession ? session?.beneficencia_show_goal_bar !== false : true}
                                 loteriaCurrentCard={loteriaCurrentCard}
                                 loteriaShowBoard={loteriaShowBoard}
@@ -9980,9 +11346,13 @@ function HandRaiseNotifier({
 
 function ToolGridItem({ icon, label, onClick }: { icon: React.ReactNode; label: string; onClick: () => void }) {
     return (
-        <button onClick={onClick} className="flex flex-col items-center justify-center gap-3 p-4 bg-white/5 hover:bg-white/10 rounded-2xl border border-white/5 transition-all active:scale-95">
-            <div className="text-blue-400">{icon}</div>
-            <span className="text-xs font-medium text-white/70">{label}</span>
+        <button
+            type="button"
+            onClick={onClick}
+            className="flex min-h-[52px] w-full flex-row items-center justify-start gap-4 rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-left transition-all hover:bg-white/10 active:scale-[0.99] md:min-h-0 md:flex-col md:items-center md:justify-center md:gap-3 md:rounded-2xl md:p-4 md:text-center"
+        >
+            <div className="shrink-0 text-blue-400">{icon}</div>
+            <span className="text-sm font-semibold text-white/90 md:text-xs md:font-medium md:text-white/70">{label}</span>
         </button>
     );
 }
@@ -10008,20 +11378,6 @@ function ViewerHandRaiseMobileButton({
             <span className="text-[9px] font-bold">{isHandRaised ? 'Bajar' : 'Pedir'}</span>
         </button>
     );
-}
-
-// Cuando el host da "Permitir hablar", activar micrófono del espectador (mobile y desktop)
-/** Solo montar dentro de LiveKitReadyGate. */
-function CanPublishMicEnabler({ isOwnStream, onPermissionGranted }: { isOwnStream: boolean; onPermissionGranted: () => void }) {
-    const { localParticipant } = useLocalParticipant();
-    const canPublish = !!localParticipant?.permissions?.canPublish;
-    const prev = useRef(false);
-    useEffect(() => {
-        if (isOwnStream) return;
-        if (canPublish && !prev.current) onPermissionGranted();
-        prev.current = canPublish;
-    }, [canPublish, isOwnStream, onPermissionGranted]);
-    return null;
 }
 
 function MeetingRoomWrapper({
@@ -10050,7 +11406,7 @@ function MeetingRoomInner({
     const canPublish = !!localParticipant?.permissions?.canPublish;
     const prevCanPublishRef = useRef(canPublish);
 
-    // Cuando el host da "Permitir hablar", activar el micrófono del espectador automáticamente
+    /** Si en el futuro se pasa `onCanPublishChange`, notificar primer canPublish (sin forzar mic: lo decide el espectador). */
     useEffect(() => {
         if (onCanPublishChange && canPublish && !prevCanPublishRef.current) {
             onCanPublishChange(true);
@@ -10089,7 +11445,26 @@ function BeautySVG() {
     );
 }
 
+
+// ── Lazy-load LiveTikTokViewer para no inflar el bundle desktop ───────────────
+const LiveTikTokViewer = dynamic(() => import('@/components/live/LiveTikTokViewer'), { ssr: false });
+
 export default function LiveViewerPageWithSVG() {
+    const params = useParams();
+    const searchParams = useSearchParams();
+    const sessionId = typeof params?.id === 'string' ? params.id : '';
+
+    // Detectar navegador móvil en el cliente.
+    // Override: ?layout=desktop evita la redirección (útil en tablets modo escritorio).
+    const isMobileBrowser =
+        typeof navigator !== 'undefined' &&
+        searchParams?.get('layout') !== 'desktop' &&
+        /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+
+    if (isMobileBrowser && sessionId) {
+        return <LiveTikTokViewer sessionId={sessionId} />;
+    }
+
     return (
         <>
             <LiveViewerPage />
@@ -10097,6 +11472,7 @@ export default function LiveViewerPageWithSVG() {
         </>
     );
 }
+
 
 function PPVTicketOverlay({ price, sessionTitle, onPurchase }: { price: number; sessionTitle: string; onPurchase: () => void }) {
     return (

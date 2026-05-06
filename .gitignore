@@ -37,6 +37,17 @@ yarn-error.log*
 # Ruta canónica (C:) para deploy — no subir; cada PC puede tener distinta copia en D:
 deploy-canonical-root.txt
 
+# Recuperación / comparación con Vercel (no son fuente del producto; evitan commits enormes)
+VERCEL_DEPLOY_DOWNLOAD/
+VERCEL_SOURCE_ONLY/
+VERCEL_RESTORE_LATEST/
+VERCEL_SOURCE_FULL/
+GOPOCKET_LIVE_RESTORE_TEMP/
+VERCEL_SOURCE_PRISTINE.zip
+
+# Espejo/copia local (Next usa `app/` y `components/` en raíz; no subir ni versionar por error)
+/src/
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts

@@ -7,8 +7,10 @@ import { insertLiveChatMessage } from '@/lib/live/chat-messages-insert';
 import { normalizeAvatarRingColor } from '@/lib/social/profileRingColor';
 import { emitNotification } from '@/lib/notifications/emit';
 import { buildPostNotificationDeepLink } from '@/lib/notifications/postDeepLinkServer';
+import { notificationAvatarAbsoluteUrl } from '@/lib/notifications/notificationAvatarUrl';
 import { buildCommentEmail, buildCommentReplyEmail } from '@/lib/notifications/templates/base';
 import { ensureLiveProfileForStories } from '@/lib/profile/ensureUserProfiles';
+import { fireAndForgetRewardsSync } from '@/lib/rewards/sync';
 import {
     parseActingBusinessProfileIdFromSearchParams,
     socialReactionMatchesViewer,
@@ -77,6 +79,8 @@ export async function GET(req: NextRequest) {
     }
 
     const commentSelectFull =
+        'id, body, created_at, user_id, image_url, business_profile_id, parent_comment_id, channel_id' as const;
+    const commentSelectMid =
         'id, body, created_at, user_id, image_url, business_profile_id, parent_comment_id' as const;
     const commentSelectBase = 'id, body, created_at, user_id, image_url, business_profile_id' as const;
 
@@ -86,6 +90,18 @@ export async function GET(req: NextRequest) {
         .eq('post_id', post_id)
         .order('created_at', { ascending: true })
         .limit(120);
+
+    if (
+        fromSocialQuery.error &&
+        /parent_comment_id|channel_id|column|does not exist/i.test(fromSocialQuery.error.message || '')
+    ) {
+        fromSocialQuery = await db
+            .from('social_comments')
+            .select(commentSelectMid)
+            .eq('post_id', post_id)
+            .order('created_at', { ascending: true })
+            .limit(120);
+    }
 
     if (
         fromSocialQuery.error &&
@@ -110,11 +126,13 @@ export async function GET(req: NextRequest) {
         image_url: string | null;
         business_profile_id?: string | null;
         parent_comment_id?: string | null;
+        channel_id?: string | null;
     };
 
     const fromSocial: Row[] = (comments || []).map((r: Row) => ({
         ...r,
         parent_comment_id: r.parent_comment_id ?? null,
+        channel_id: r.channel_id ?? null,
     }));
 
     let fromChat: Row[] = [];
@@ -135,6 +153,7 @@ export async function GET(req: NextRequest) {
                     user_id: String(m.user_id),
                     image_url: null,
                     parent_comment_id: null as string | null,
+                    channel_id: null as string | null,
                 };
             });
         }
@@ -161,18 +180,43 @@ export async function GET(req: NextRequest) {
     try {
         const userIds = [...new Set(deduped.map((c) => c.user_id))];
         const businessIds = [...new Set(deduped.map((c: any) => c.business_profile_id).filter(Boolean))];
+        const channelIds = [...new Set(deduped.map((c: any) => c.channel_id).filter(Boolean))];
         const authAdmin = supabaseAdminAuth();
         const liveAdmin = supabaseAdminLive();
-        const [{ data: authRows }, { data: liveRows }, { data: bpRows }] = await Promise.all([
+        const [{ data: authRows }, { data: liveRows }, { data: bpRows }, { data: chRows }] = await Promise.all([
             authAdmin.from('profiles').select(COMMENT_PROFILE_FIELDS).in('id', userIds),
             liveAdmin.from('profiles').select(COMMENT_PROFILE_FIELDS).in('id', userIds),
-            liveAdmin.from('business_profiles').select('id, name, handle, avatar_url, avatar_ring_color').in('id', businessIds),
+            businessIds.length
+                ? liveAdmin.from('business_profiles').select('id, name, handle, avatar_url, avatar_ring_color').in('id', businessIds)
+                : Promise.resolve({ data: [] as any[] }),
+            channelIds.length
+                ? liveAdmin
+                      .from('creator_channels')
+                      .select('id, slug, display_name, avatar_url')
+                      .in('id', channelIds)
+                : Promise.resolve({ data: [] as any[] }),
         ]);
         const authBy = Object.fromEntries((authRows || []).map((p: { id: string }) => [String(p.id).toLowerCase(), p]));
         const liveBy = Object.fromEntries((liveRows || []).map((p: { id: string }) => [String(p.id).toLowerCase(), p]));
         const businessBy = Object.fromEntries((bpRows || []).map(b => [b.id, b]));
+        const channelBy = Object.fromEntries((chRows || []).map((ch: { id: string }) => [ch.id, ch]));
 
         const enrichedComments = deduped.map((c: any) => {
+            const chMeta = c.channel_id ? channelBy[c.channel_id] : null;
+            if (chMeta) {
+                const nick = String(chMeta.slug || '').trim();
+                return {
+                    ...c,
+                    profiles: {
+                        full_name: String(chMeta.display_name || nick || 'Canal').trim() || 'Canal',
+                        nickname: nick ? `@${nick.replace(/^@+/, '')}` : nick,
+                        avatar_url: chMeta.avatar_url,
+                        is_business: false,
+                        is_channel: true,
+                        avatar_ring_color: 'pink',
+                    },
+                };
+            }
             const bp = c.business_profile_id ? businessBy[c.business_profile_id] : null;
             if (bp) {
                 return {
@@ -259,7 +303,14 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 });
     }
     
-    const { post_id, body, image_url, business_profile_id, parent_comment_id: parentCommentRaw } = payload;
+    const {
+        post_id,
+        body,
+        image_url,
+        business_profile_id,
+        channel_id: channelIdRaw,
+        parent_comment_id: parentCommentRaw,
+    } = payload;
     
     // Allow empty body if there is an image_url
     if (!post_id || (!body?.trim() && !image_url)) {
@@ -307,6 +358,16 @@ export async function POST(req: NextRequest) {
 
     const bizIdRaw = typeof business_profile_id === 'string' ? business_profile_id.trim() : '';
     const bizId = /^[0-9a-f-]{36}$/i.test(bizIdRaw) ? bizIdRaw.toLowerCase() : null;
+    const chIdRaw = typeof channelIdRaw === 'string' ? channelIdRaw.trim() : '';
+    const channelId = /^[0-9a-f-]{36}$/i.test(chIdRaw) ? chIdRaw.toLowerCase() : null;
+
+    if (bizId && channelId) {
+        return NextResponse.json(
+            { error: 'No puedes comentar como empresa y como canal a la vez' },
+            { status: 400 },
+        );
+    }
+
     if (bizId) {
         const { data: bpOwn, error: bpErr } = await db
             .from('business_profiles')
@@ -318,6 +379,24 @@ export async function POST(req: NextRequest) {
         if (!bpOwn || String(bpOwn.owner_id) !== user.id) {
             return NextResponse.json({ error: 'No puedes comentar como este negocio' }, { status: 403 });
         }
+    }
+
+    let verifiedChannel: { slug: string; display_name: string | null; avatar_url: string | null } | null = null;
+    if (channelId) {
+        const { data: chOwn, error: chErr } = await db
+            .from('creator_channels')
+            .select('id, owner_id, slug, display_name, avatar_url')
+            .eq('id', channelId)
+            .maybeSingle();
+        if (chErr) return NextResponse.json({ error: chErr.message }, { status: 500 });
+        if (!chOwn || String(chOwn.owner_id) !== user.id) {
+            return NextResponse.json({ error: 'No puedes comentar como este canal' }, { status: 403 });
+        }
+        verifiedChannel = {
+            slug: String(chOwn.slug || ''),
+            display_name: chOwn.display_name ?? null,
+            avatar_url: chOwn.avatar_url ?? null,
+        };
     }
 
     const parentStr =
@@ -343,13 +422,25 @@ export async function POST(req: NextRequest) {
         image_url: typeof image_url === 'string' && image_url.trim() ? image_url.trim() : null,
     };
     if (bizId) insertRow.business_profile_id = bizId;
+    if (channelId) insertRow.channel_id = channelId;
     if (parentStr) insertRow.parent_comment_id = parentStr;
 
     const selectNew =
-        'id, body, created_at, user_id, image_url, business_profile_id, parent_comment_id' as const;
+        'id, body, created_at, user_id, image_url, business_profile_id, parent_comment_id, channel_id' as const;
+    const selectMid = 'id, body, created_at, user_id, image_url, business_profile_id, parent_comment_id' as const;
     const selectLegacy = 'id, body, created_at, user_id, image_url, business_profile_id' as const;
 
     let ins = await db.from('social_comments').insert(insertRow as any).select(selectNew).single();
+
+    if (ins.error && /channel_id|column|does not exist/i.test(ins.error.message || '')) {
+        delete insertRow.channel_id;
+        ins = await db.from('social_comments').insert(insertRow as any).select(selectMid).single();
+    }
+
+    if (ins.error && /parent_comment_id|column|does not exist/i.test(ins.error.message || '')) {
+        delete insertRow.parent_comment_id;
+        ins = await db.from('social_comments').insert(insertRow as any).select(selectMid).single();
+    }
 
     if (ins.error && /parent_comment_id|column|does not exist/i.test(ins.error.message || '')) {
         delete insertRow.parent_comment_id;
@@ -371,16 +462,45 @@ export async function POST(req: NextRequest) {
         .maybeSingle();
     if (postForNotif && (postForNotif as { business_profile_id?: string | null }).business_profile_id) {
         try {
+            let actorName = 'Alguien';
+            let actorAvatar: string | null = null;
+            if (bizId) {
+                const { data: bpActor } = await db
+                    .from('business_profiles')
+                    .select('name, avatar_url')
+                    .eq('id', bizId)
+                    .maybeSingle();
+                actorName = String(bpActor?.name || '').trim() || actorName;
+                actorAvatar = bpActor?.avatar_url ? notificationAvatarAbsoluteUrl(String(bpActor.avatar_url)) : null;
+            } else if (verifiedChannel) {
+                const nick = verifiedChannel.slug.replace(/^@+/, '').trim();
+                actorName =
+                    String(verifiedChannel.display_name || nick || 'Canal').trim() || actorName;
+                const av = String(verifiedChannel.avatar_url || '').trim();
+                actorAvatar = av ? notificationAvatarAbsoluteUrl(av) : null;
+            } else {
+                const actorProfile = await profileMergedForUserId(user.id);
+                actorName =
+                    String(actorProfile?.full_name || actorProfile?.nickname || '').trim() || actorName;
+                const av = String(actorProfile?.avatar_url || '').trim();
+                actorAvatar = av ? notificationAvatarAbsoluteUrl(av) : null;
+            }
             await db.from('business_notifications').insert({
                 business_profile_id: (postForNotif as { business_profile_id: string }).business_profile_id,
                 type: 'comment',
                 data: {
                     user_id: user.id,
                     business_profile_id: bizId,
+                    channel_id: channelId,
                     comment_id: commentRaw.id,
                     comment_snippet: (body as string)?.substring(0, 50),
                     post_id,
                     post_snippet: String((postForNotif as { body?: string | null }).body || '').substring(0, 50),
+                    message: 'comentó tu publicación',
+                    actor_name: actorName,
+                    user_name: actorName,
+                    actor_avatar: actorAvatar || undefined,
+                    user_avatar: actorAvatar || undefined,
                 },
             });
         } catch {
@@ -416,6 +536,16 @@ export async function POST(req: NextRequest) {
                 avatar_ring_color: businessCommentRingKey(bpRow),
             };
         }
+    } else if (verifiedChannel) {
+        const nick = verifiedChannel.slug.replace(/^@+/, '').trim();
+        profilesOut = {
+            full_name: String(verifiedChannel.display_name || nick || 'Canal').trim() || 'Canal',
+            nickname: nick ? `@${nick}` : '',
+            avatar_url: verifiedChannel.avatar_url,
+            is_business: false,
+            is_channel: true,
+            avatar_ring_color: 'pink',
+        };
     }
     if (!profilesOut) {
         profilesOut = (await profileMergedForUserId(user.id)) as Record<string, unknown> | null;
@@ -433,9 +563,10 @@ export async function POST(req: NextRequest) {
             (String((profilesOut as { full_name?: string }).full_name || '').trim() ||
                 String((profilesOut as { nickname?: string }).nickname || '').trim())) ||
         'Alguien';
-    const actorAvatar = profilesOut
+    const actorAvatarRaw = profilesOut
         ? String((profilesOut as { avatar_url?: string }).avatar_url || '').trim()
         : '';
+    const actorAvatar = actorAvatarRaw ? notificationAvatarAbsoluteUrl(actorAvatarRaw) : '';
     const actorNickname = profilesOut
         ? String((profilesOut as { nickname?: string }).nickname || '').replace(/^@+/, '').trim()
         : '';
@@ -449,6 +580,7 @@ export async function POST(req: NextRequest) {
         comment_id: commentRaw.id,
         from_user_id: user.id,
         business_profile_id: bizId,
+        channel_id: channelId,
         actor_name: displayName,
         actor_avatar: actorAvatar,
         actor_nickname: actorNickname,
@@ -506,6 +638,8 @@ export async function POST(req: NextRequest) {
             });
         }
     }
+
+    fireAndForgetRewardsSync(user.id);
 
     return NextResponse.json(
         {
@@ -611,6 +745,7 @@ export async function DELETE(req: NextRequest) {
     let comment: any = null;
     let fallbackErr: any = null;
     for (const cols of [
+        'id, user_id, image_url, post_id, business_profile_id, channel_id',
         'id, user_id, image_url, post_id, business_profile_id',
         'id, user_id, image_url, post_id'
     ]) {

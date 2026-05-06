@@ -57,7 +57,10 @@ export default function LoginPage() {
                                 placeholder="tu@correo.com" />
                         </div>
                         <div>
-                            <label className="block text-xs font-semibold text-gray-600 mb-1.5">Contraseña</label>
+                            <div className="flex justify-between items-center mb-1.5">
+                                <label className="block text-xs font-semibold text-gray-600">Contraseña</label>
+                                <Link href="/recuperar" className="text-xs text-red-600 hover:text-red-700 font-medium transition-colors">¿Olvidaste tu contraseña?</Link>
+                            </div>
                             <div className="relative">
                                 <input type={showPw ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} required
                                     className="w-full bg-gray-50 border border-gray-300 rounded-xl px-4 py-2.5 pr-10 text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:border-red-500 focus:ring-1 focus:ring-red-500"

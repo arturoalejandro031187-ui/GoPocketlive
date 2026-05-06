@@ -231,7 +231,7 @@ export async function POST(req: NextRequest) {
             console.error('[chat] live_sessions:', sessionErr.message);
             return NextResponse.json({ error: 'No se pudo validar la sesión' }, { status: 500 });
         }
-        if (!session || session.status !== 'live') {
+        if (!session || (session.status !== 'live' && session.status !== 'active')) {
             return NextResponse.json({ error: 'La sesión no está en vivo' }, { status: 400 });
         }
 

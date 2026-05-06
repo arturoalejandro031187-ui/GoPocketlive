@@ -11,20 +11,78 @@ import { normalizeAvatarRingColor } from '@/lib/social/profileRingColor';
 import { getActiveBusinessSubscription } from '@/lib/business/businessSubscription';
 import { deletionDueDateFromNowIso } from '@/lib/purge/deletionSchedule';
 
-const PUBLIC_SELECT =
+/** Columnas públicas mínimas (sin focal ni pausa; compatibles con DB antigua). */
+const PUBLIC_CORE =
     'id, name, handle, bio, avatar_url, cover_url, category, gopocket_seller_id, avatar_ring_color, is_active, created_at, owner_id, subscription_enabled, subscription_benefits, subscription_price_daily, subscription_price_weekly, subscription_price_monthly, subscription_price_six_months';
+
+const PUBLIC_SELECT_ATTEMPTS = [
+    `${PUBLIC_CORE}, cover_focal_x, cover_focal_y, publication_paused, deletion_scheduled_at`,
+    `${PUBLIC_CORE}, cover_focal_x, cover_focal_y`,
+    `${PUBLIC_CORE}, publication_paused, deletion_scheduled_at`,
+    PUBLIC_CORE,
+] as const;
+
+const OWNER_FULL_SELECT_ATTEMPTS = [
+    `${PUBLIC_CORE}, cover_focal_x, cover_focal_y, business_name_changed_at, handle_changed_at, updated_at, publication_paused, deletion_scheduled_at`,
+    `${PUBLIC_CORE}, cover_focal_x, cover_focal_y, business_name_changed_at, handle_changed_at, updated_at`,
+    `${PUBLIC_CORE}, publication_paused, deletion_scheduled_at, business_name_changed_at, handle_changed_at, updated_at`,
+    `${PUBLIC_CORE}, business_name_changed_at, handle_changed_at, updated_at`,
+] as const;
+
+function isMissingColumnError(msg: string): boolean {
+    const m = msg.toLowerCase();
+    return m.includes('column') && m.includes('does not exist');
+}
+
+async function selectBusinessProfileRow(
+    db: ReturnType<typeof supabaseAdminLive>,
+    isUuid: boolean,
+    lookupKey: string,
+): Promise<{ row: Record<string, unknown> | null; error: { message: string } | null }> {
+    let lastColErr: { message: string } | null = null;
+    for (const selectRow of PUBLIC_SELECT_ATTEMPTS) {
+        const res = isUuid
+            ? await db.from('business_profiles').select(selectRow).eq('id', lookupKey).maybeSingle()
+            : await db.from('business_profiles').select(selectRow).eq('handle', lookupKey).maybeSingle();
+        if (!res.error) return { row: (res.data as Record<string, unknown>) ?? null, error: null };
+        if (!isMissingColumnError(res.error.message || '')) {
+            return { row: null, error: res.error };
+        }
+        lastColErr = res.error;
+    }
+    return { row: null, error: lastColErr };
+}
+
+async function selectOwnerFullBusinessRow(
+    db: ReturnType<typeof supabaseAdminLive>,
+    pid: string,
+): Promise<{ row: Record<string, unknown> | null; error: { message: string } | null }> {
+    let lastColErr: { message: string } | null = null;
+    for (const selectRow of OWNER_FULL_SELECT_ATTEMPTS) {
+        const { data, error } = await db.from('business_profiles').select(selectRow).eq('id', pid).maybeSingle();
+        if (!error) return { row: (data as Record<string, unknown>) ?? null, error: null };
+        if (!isMissingColumnError(error.message || '')) {
+            return { row: null, error };
+        }
+        lastColErr = error;
+    }
+    return { row: null, error: lastColErr };
+}
 
 // GET /api/business-profiles/[id] — perfil público por ID o handle
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-    const { id } = await params;
+    const { id: rawParam } = await params;
     const db = supabaseAdminLive();
 
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
-    const selectRow = `${PUBLIC_SELECT}, publication_paused, deletion_scheduled_at`;
+    const rawId = String(rawParam || '').trim();
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId);
+    const lookupKey = isUuid ? rawId.toLowerCase() : normalizeBusinessHandle(rawId);
 
-    const { data: row, error } = isUuid
-        ? await db.from('business_profiles').select(selectRow).eq('id', id).maybeSingle()
-        : await db.from('business_profiles').select(selectRow).eq('handle', id).maybeSingle();
+    if (!isUuid && !lookupKey) {
+        return NextResponse.json({ error: 'Handle de empresa inválido' }, { status: 400 });
+    }
+
+    const { row, error } = await selectBusinessProfileRow(db, isUuid, lookupKey);
 
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     if (!row) return NextResponse.json({ error: 'Perfil de empresa no encontrado' }, { status: 404 });
@@ -50,13 +108,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     const pid = (row as { id: string }).id;
 
     if (viewer?.id && ownerId === viewer.id) {
-        const { data: full } = await db
-            .from('business_profiles')
-            .select(
-                `${PUBLIC_SELECT}, business_name_changed_at, handle_changed_at, updated_at, publication_paused, deletion_scheduled_at`,
-            )
-            .eq('id', pid)
-            .maybeSingle();
+        const { row: full, error: fullErr } = await selectOwnerFullBusinessRow(db, pid);
+        if (fullErr) return NextResponse.json({ error: fullErr.message }, { status: 500 });
         if (full) return NextResponse.json({ profile: full });
     }
 
@@ -178,6 +231,21 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         updates.avatar_ring_color = key;
     }
 
+    if (body.cover_focal_x !== undefined && body.cover_focal_x !== null && body.cover_focal_x !== '') {
+        const n = Number(body.cover_focal_x);
+        if (!Number.isFinite(n)) {
+            return NextResponse.json({ error: 'cover_focal_x inválido' }, { status: 400 });
+        }
+        updates.cover_focal_x = Math.min(1, Math.max(0, n));
+    }
+    if (body.cover_focal_y !== undefined && body.cover_focal_y !== null && body.cover_focal_y !== '') {
+        const n = Number(body.cover_focal_y);
+        if (!Number.isFinite(n)) {
+            return NextResponse.json({ error: 'cover_focal_y inválido' }, { status: 400 });
+        }
+        updates.cover_focal_y = Math.min(1, Math.max(0, n));
+    }
+
     if ('subscription_enabled' in body) {
         updates.subscription_enabled = Boolean(body.subscription_enabled);
     }
@@ -223,7 +291,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         .update(updates)
         .eq('id', id)
         .select(
-            'id, name, handle, bio, avatar_url, cover_url, category, gopocket_seller_id, avatar_ring_color, is_active, updated_at, business_name_changed_at, handle_changed_at, subscription_enabled, subscription_benefits, subscription_price_daily, subscription_price_weekly, subscription_price_monthly, subscription_price_six_months, publication_paused, deletion_scheduled_at'
+            'id, name, handle, bio, avatar_url, cover_url, cover_focal_x, cover_focal_y, category, gopocket_seller_id, avatar_ring_color, is_active, updated_at, business_name_changed_at, handle_changed_at, subscription_enabled, subscription_benefits, subscription_price_daily, subscription_price_weekly, subscription_price_monthly, subscription_price_six_months, publication_paused, deletion_scheduled_at'
         )
         .single();
 

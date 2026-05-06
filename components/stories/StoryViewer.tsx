@@ -362,18 +362,20 @@ export function StoryViewer({
                     )}
                 </div>
 
-                {/* ─── Flechas de navegación (desktop) ─────────── */}
+                {/* ─── Flechas (misma visibilidad que en escritorio; táctil un poco más compacto) ─────────── */}
                 <button
+                    type="button"
                     onClick={(e) => { e.stopPropagation(); goPrev(); }}
-                    className="absolute left-2 top-1/2 -translate-y-1/2 z-40 w-10 h-10 rounded-full bg-black/30 hover:bg-black/50 flex items-center justify-center hidden sm:flex"
+                    className="absolute left-1.5 top-1/2 z-40 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full bg-black/35 hover:bg-black/55 sm:left-2 sm:h-10 sm:w-10"
                 >
-                    <ChevronLeft className="w-6 h-6 text-white" />
+                    <ChevronLeft className="h-5 w-5 text-white sm:h-6 sm:w-6" />
                 </button>
                 <button
+                    type="button"
                     onClick={(e) => { e.stopPropagation(); goNext(); }}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 z-40 w-10 h-10 rounded-full bg-black/30 hover:bg-black/50 flex items-center justify-center hidden sm:flex"
+                    className="absolute right-1.5 top-1/2 z-40 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full bg-black/35 hover:bg-black/55 sm:right-2 sm:h-10 sm:w-10"
                 >
-                    <ChevronRight className="w-6 h-6 text-white" />
+                    <ChevronRight className="h-5 w-5 text-white sm:h-6 sm:w-6" />
                 </button>
 
                 {/* Contador de historia */}

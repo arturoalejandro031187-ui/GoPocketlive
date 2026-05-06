@@ -19,6 +19,7 @@ import { ParticipantsPanelWithData } from '@/components/meeting/ParticipantsPane
 import { supabase, supabaseLiveBrowser } from '@/lib/supabase/client';
 import { liveChatAvatarSrc, liveChatDisplayName } from '@/lib/live/liveChatProfileDisplay';
 import { moderateLiveChatMessage } from '@/lib/live/liveChatMessageModerate';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
 
 interface Slide { id: number; title: string; imageUrl?: string; }
 interface Question { id: string; user: string; text: string; status: 'pending' | 'pinned' | 'answered'; reply?: string; }
@@ -35,6 +36,16 @@ function scrapeHttpUrl(...chunks: string[]): string {
         if (m) return m[0].replace(/[,;.]+$/, '');
     }
     return '';
+}
+
+async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 45000): Promise<Response> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(input, { ...init, signal: controller.signal });
+    } finally {
+        window.clearTimeout(timer);
+    }
 }
 
 interface MasterclassToolbarProps {
@@ -80,6 +91,12 @@ export function MasterclassToolbar({
     mode = 'masterclass',
     hostUserId = null,
 }: MasterclassToolbarProps) {
+    /** Evita re-suscribir `live_sync` en cada render del padre (onWidgetSync inline rompía el canal y el botón Editar). */
+    const onWidgetSyncRef = useRef(onWidgetSync);
+    useEffect(() => {
+        onWidgetSyncRef.current = onWidgetSync;
+    }, [onWidgetSync]);
+
     const [localTab, setLocalTab] = useState<'chat' | 'slides' | 'qa' | 'encuestas' | 'recursos' | 'acceso' | 'simulcast' | 'camaras' | 'config' | 'youtube' | 'lector' | 'participants'>('chat');
 
     const tab = activeTab || localTab;
@@ -132,10 +149,12 @@ export function MasterclassToolbar({
         try {
             const headers: Record<string, string> = {};
             if (authSession?.access_token) headers.Authorization = `Bearer ${authSession.access_token}`;
-            const res = await fetch(`/api/live/chat?session_id=${sessionId}`, { headers });
+            const res = await fetchWithTimeout(`/api/live/chat?session_id=${sessionId}`, { headers });
             const data = await res.json();
             if (data.messages) setMessages(data.messages);
-        } catch { }
+        } catch {
+            logClientUiIssue({ eventType: 'ui_masterclass_chat_load_error' });
+        }
     }, [sessionId, authSession?.access_token]);
 
     const scheduleChatReloadFromApi = useCallback(() => {
@@ -153,7 +172,7 @@ export function MasterclassToolbar({
             return;
         }
         try {
-            const res = await fetch('/api/live/chat/moderate', {
+            const res = await fetchWithTimeout('/api/live/chat/moderate', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
                 body: JSON.stringify({ session_id: sessionId, target_user_id: targetUserId, action }),
@@ -268,7 +287,7 @@ export function MasterclassToolbar({
             }]);
             setNewMsg('');
 
-            const res = await fetch('/api/live/chat', {
+            const res = await fetchWithTimeout('/api/live/chat', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
                 body: JSON.stringify({ session_id: sessionId, message: text }),
@@ -284,6 +303,7 @@ export function MasterclassToolbar({
                 setMessages(prev => prev.map(m => m.id === tempId ? data.message : m));
             }
         } catch (e: any) {
+            logClientUiIssue({ eventType: 'ui_masterclass_chat_send_error' });
             setMessages(prev => prev.filter(m => m.id !== tempId));
             alert('Error de red al enviar mensaje');
         } finally { setSending(false); }
@@ -347,15 +367,23 @@ export function MasterclassToolbar({
         if (isHost && resourceChannelRef.current && editingWidget) {
             // Debounced sync while editing to avoid flood but keep real-time feel
             const timer = setTimeout(() => {
+                const p = widgetStateRef.current;
                 resourceChannelRef.current?.send({
                     type: 'broadcast',
                     event: 'cw:sync',
-                    payload: widgetStateRef.current
+                    payload: p,
+                });
+                onWidgetSyncRef.current?.({
+                    visible: !!p.visible,
+                    name: String(p.name ?? ''),
+                    price: Number(p.price) || 0,
+                    description: String(p.description ?? ''),
+                    link: String(p.link ?? ''),
                 });
             }, 500);
             return () => clearTimeout(timer);
         }
-    }, [showCourseWidget, courseName, coursePrice, courseDescription, isHost, editingWidget]);
+    }, [showCourseWidget, courseName, coursePrice, courseDescription, courseLink, isHost, editingWidget]);
 
     // ── PDF Upload Handler (Storage-based) ─────────────────────────────────────
     // Renderiza cada página a JPEG y la sube a Supabase Storage.
@@ -415,8 +443,9 @@ export function MasterclassToolbar({
                 form.append('sessionId', sessionId);
                 form.append('pageIndex', String(globalIndex));
 
-                const res = await fetch('/api/live/upload-slide', { method: 'POST', body: form });
-                const data = await res.json();
+                const res = await fetchWithTimeout('/api/live/upload-slide', { method: 'POST', body: form }, 120000);
+                const data = await res.json().catch(() => ({} as any));
+                if (!res.ok) throw new Error((data as { error?: string }).error || 'No se pudo subir la diapositiva');
 
                 if (data.url) {
                     newPages.push({ id: Date.now() + i, title: `${file.name} — Pág. ${i + 1}`, imageUrl: data.url });
@@ -453,6 +482,7 @@ export function MasterclassToolbar({
 
             setLoadingPdf(false);
         } catch (err) {
+            logClientUiIssue({ eventType: 'ui_masterclass_slide_upload_error' });
             console.error('[PDF] Error processing PDF:', err);
             alert('Error al procesar el PDF. Intenta con otro archivo.');
             setLoadingPdf(false);
@@ -576,17 +606,31 @@ export function MasterclassToolbar({
                 }
             })
             .on('broadcast', { event: 'cw:sync' }, (msg) => {
-                if (msg.payload) {
-                    const { visible, name, price, description, link } = msg.payload as {
-                        visible?: boolean; name?: string; price?: number; description?: string; link?: string;
-                    };
-                    if (visible !== undefined) setShowCourseWidget(visible);
-                    if (name) setCourseName(name);
-                    if (price !== undefined) setCoursePrice(price);
-                    if (description !== undefined) setCourseDescription(description);
-                    if (link !== undefined) setCourseLink(link);
-                    onWidgetSync?.(msg.payload);
+                const raw = msg.payload as {
+                    visible?: boolean;
+                    name?: string;
+                    price?: number;
+                    description?: string;
+                    link?: string;
+                } | null;
+                if (!raw) return;
+
+                if (!isHost) {
+                    if (raw.visible !== undefined) setShowCourseWidget(!!raw.visible);
+                    if (typeof raw.name === 'string') setCourseName(raw.name);
+                    if (typeof raw.price === 'number' && Number.isFinite(raw.price)) setCoursePrice(raw.price);
+                    if (typeof raw.description === 'string') setCourseDescription(raw.description);
+                    if (typeof raw.link === 'string') setCourseLink(raw.link);
                 }
+
+                const normalized = {
+                    visible: raw.visible !== undefined ? !!raw.visible : false,
+                    name: typeof raw.name === 'string' ? raw.name : '',
+                    price: typeof raw.price === 'number' && Number.isFinite(raw.price) ? raw.price : 0,
+                    description: typeof raw.description === 'string' ? raw.description : '',
+                    link: typeof raw.link === 'string' ? raw.link : '',
+                };
+                onWidgetSyncRef.current?.(normalized);
             })
             .on('broadcast', { event: 'cw:request' }, () => {
                 if (isHost) {
@@ -608,12 +652,23 @@ export function MasterclassToolbar({
                 }
             })
             .subscribe((status) => {
-                if (status === 'SUBSCRIBED' && !isHost) {
-                    channel.send({ type: 'broadcast', event: 'sl:request', payload: {} });
-                    setTimeout(() => channel.send({ type: 'broadcast', event: 'sl:request', payload: {} }), 2000);
-                    setTimeout(() => channel.send({ type: 'broadcast', event: 'sl:request', payload: {} }), 5000);
-                    channel.send({ type: 'broadcast', event: 'cw:request', payload: {} });
-                    channel.send({ type: 'broadcast', event: 'res:request', payload: {} });
+                if (status === 'SUBSCRIBED') {
+                    if (isHost) {
+                        const p = widgetStateRef.current;
+                        onWidgetSyncRef.current?.({
+                            visible: !!p.visible,
+                            name: String(p.name ?? ''),
+                            price: Number(p.price) || 0,
+                            description: String(p.description ?? ''),
+                            link: String(p.link ?? ''),
+                        });
+                    } else {
+                        channel.send({ type: 'broadcast', event: 'sl:request', payload: {} });
+                        setTimeout(() => channel.send({ type: 'broadcast', event: 'sl:request', payload: {} }), 2000);
+                        setTimeout(() => channel.send({ type: 'broadcast', event: 'sl:request', payload: {} }), 5000);
+                        channel.send({ type: 'broadcast', event: 'cw:request', payload: {} });
+                        channel.send({ type: 'broadcast', event: 'res:request', payload: {} });
+                    }
                 }
             });
 
@@ -622,7 +677,7 @@ export function MasterclassToolbar({
             slidesChannelRef.current = null;
             resourceChannelRef.current = null;
         };
-    }, [sessionId, isHost, onWidgetSync]);
+    }, [sessionId, isHost]);
 
     // ── Cleanup slides from Storage when host ends the live ───────────────────
     useEffect(() => {
@@ -643,7 +698,7 @@ export function MasterclassToolbar({
     const loadQuestionsFromDb = useCallback(async () => {
         /* API servidor + service role Live: el JWT de Auth no valida en PostgREST del proyecto Live separado. */
         try {
-            const res = await fetch(`/api/live/qa?session_id=${encodeURIComponent(sessionId)}`);
+            const res = await fetchWithTimeout(`/api/live/qa?session_id=${encodeURIComponent(sessionId)}`);
             const data = await res.json().catch(() => ({}));
             if (!res.ok) {
                 console.error('[Q&A] load error', (data as { error?: string }).error);
@@ -667,6 +722,7 @@ export function MasterclassToolbar({
             setQuestions(mapped);
         } catch (e) {
             console.error('[Q&A] load error', e);
+            logClientUiIssue({ eventType: 'ui_masterclass_qa_load_error' });
         }
     }, [sessionId]);
 
@@ -694,7 +750,7 @@ export function MasterclassToolbar({
             if (authSession?.access_token) {
                 headers.Authorization = `Bearer ${authSession.access_token}`;
             }
-            const res = await fetch(`/api/live/polls?session_id=${encodeURIComponent(sessionId)}`, { headers });
+            const res = await fetchWithTimeout(`/api/live/polls?session_id=${encodeURIComponent(sessionId)}`, { headers });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) {
                 console.error('[Polls] load', (data as { error?: string }).error);
@@ -734,6 +790,7 @@ export function MasterclassToolbar({
             setVotedPolls(voted);
         } catch (e) {
             console.error('[Polls] load', e);
+            logClientUiIssue({ eventType: 'ui_masterclass_polls_load_error' });
         }
     }, [sessionId, authSession?.access_token]);
 
@@ -762,18 +819,20 @@ export function MasterclassToolbar({
 
     const loadMaterialsFromApi = useCallback(async () => {
         try {
-            const res = await fetch(`/api/live/masterclass-materials?session_id=${encodeURIComponent(sessionId)}`);
+            const res = await fetchWithTimeout(`/api/live/masterclass-materials?session_id=${encodeURIComponent(sessionId)}`);
             const data = await res.json();
             if (Array.isArray(data.materials)) {
                 setResources(data.materials as Resource[]);
             }
-        } catch { /* noop */ }
+        } catch {
+            logClientUiIssue({ eventType: 'ui_masterclass_materials_load_error' });
+        }
     }, [sessionId]);
 
     const persistMaterials = useCallback(async (list: Resource[]) => {
         if (!isHost || !authSession?.access_token) return;
         try {
-            const res = await fetch('/api/live/masterclass-materials', {
+            const res = await fetchWithTimeout('/api/live/masterclass-materials', {
                 method: 'PATCH',
                 headers: {
                     'Content-Type': 'application/json',
@@ -785,6 +844,7 @@ export function MasterclassToolbar({
             if (!res.ok) console.error('[Material] save', (data as { error?: string }).error);
         } catch (e) {
             console.error('[Material] save', e);
+            logClientUiIssue({ eventType: 'ui_masterclass_materials_save_error' });
         }
     }, [isHost, authSession?.access_token, sessionId]);
 
@@ -808,7 +868,7 @@ export function MasterclassToolbar({
             return;
         }
         try {
-            const res = await fetch('/api/live/qa', {
+            const res = await fetchWithTimeout('/api/live/qa', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -828,6 +888,7 @@ export function MasterclassToolbar({
             setNewQ('');
             await loadQuestionsFromDb();
         } catch {
+            logClientUiIssue({ eventType: 'ui_masterclass_qa_add_error' });
             alert('Error de red al enviar la pregunta');
         }
     };
@@ -838,7 +899,7 @@ export function MasterclassToolbar({
             return;
         }
         try {
-            const res = await fetch('/api/live/qa', {
+            const res = await fetchWithTimeout('/api/live/qa', {
                 method: 'PATCH',
                 headers: {
                     'Content-Type': 'application/json',
@@ -858,6 +919,7 @@ export function MasterclassToolbar({
             setPinnedQ(q);
             await loadQuestionsFromDb();
         } catch {
+            logClientUiIssue({ eventType: 'ui_masterclass_qa_pin_error' });
             alert('Error de red');
         }
     };
@@ -868,7 +930,7 @@ export function MasterclassToolbar({
             return;
         }
         try {
-            const res = await fetch('/api/live/qa', {
+            const res = await fetchWithTimeout('/api/live/qa', {
                 method: 'PATCH',
                 headers: {
                     'Content-Type': 'application/json',
@@ -894,6 +956,7 @@ export function MasterclassToolbar({
             });
             await loadQuestionsFromDb();
         } catch {
+            logClientUiIssue({ eventType: 'ui_masterclass_qa_answer_error' });
             alert('Error de red');
         }
     };
@@ -907,7 +970,7 @@ export function MasterclassToolbar({
         const opts = newPoll.options.filter(o => o.trim());
         if (!newPoll.question || opts.length < 2) return;
         try {
-            const res = await fetch('/api/live/polls', {
+            const res = await fetchWithTimeout('/api/live/polls', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -928,6 +991,7 @@ export function MasterclassToolbar({
             setShowCreatePoll(false);
             await loadPollsFromDb();
         } catch {
+            logClientUiIssue({ eventType: 'ui_masterclass_poll_create_error' });
             alert('Error de red');
         }
     };
@@ -935,7 +999,7 @@ export function MasterclassToolbar({
     const closePoll = async (pollId: string) => {
         if (!authSession?.access_token) return;
         try {
-            const res = await fetch('/api/live/polls', {
+            const res = await fetchWithTimeout('/api/live/polls', {
                 method: 'PATCH',
                 headers: {
                     'Content-Type': 'application/json',
@@ -954,6 +1018,7 @@ export function MasterclassToolbar({
             }
             await loadPollsFromDb();
         } catch {
+            logClientUiIssue({ eventType: 'ui_masterclass_poll_close_error' });
             alert('Error de red');
         }
     };
@@ -967,7 +1032,7 @@ export function MasterclassToolbar({
         const poll = polls.find(p => p.id === pollId);
         if (!poll || !poll.active) return;
         try {
-            const res = await fetch('/api/live/polls', {
+            const res = await fetchWithTimeout('/api/live/polls', {
                 method: 'PATCH',
                 headers: {
                     'Content-Type': 'application/json',
@@ -988,12 +1053,24 @@ export function MasterclassToolbar({
             setVotedPolls(prev => new Set(prev).add(pollId));
             await loadPollsFromDb();
         } catch {
+            logClientUiIssue({ eventType: 'ui_masterclass_poll_vote_error' });
             alert('Error de red');
         }
     };
 
     const [youtubeUrl, setYoutubeUrl] = useState('');
     const [activeYoutubeId, setActiveYoutubeId] = useState<string | null>(null);
+    /** Simulcast RTMP suele configurarse en escritorio; en móvil/WebView (pointer coarse) ocultamos la pestaña para alinear con app iOS/Android. */
+    const [hideSimulcastTab, setHideSimulcastTab] = useState(false);
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const mq = window.matchMedia('(pointer: coarse)');
+        const sync = () => setHideSimulcastTab(mq.matches);
+        sync();
+        mq.addEventListener('change', sync);
+        return () => mq.removeEventListener('change', sync);
+    }, []);
 
     useEffect(() => {
         setActiveYoutubeId((prev) => (youtubeVideoId === prev ? prev : youtubeVideoId ?? null));
@@ -1008,12 +1085,14 @@ export function MasterclassToolbar({
         { id: 'qa' as const, l: '❓ Q&A' },
         { id: 'encuestas' as const, l: '📊 Encuestas' },
         { id: 'recursos' as const, l: '📁 Material' },
-        ...(isHost ? [
-            { id: 'camaras' as const, l: '📱 Cámaras' },
-            { id: 'config' as const, l: '🎛️ Filtros' },
-            { id: 'acceso' as const, l: '🔐 Acceso' },
-            { id: 'simulcast' as const, l: '📡 Simulcast' },
-        ] : []),
+        ...(isHost
+            ? [
+                  { id: 'camaras' as const, l: '📱 Cámaras' },
+                  { id: 'config' as const, l: '🎛️ Filtros' },
+                  { id: 'acceso' as const, l: '🔐 Acceso' },
+                  ...(hideSimulcastTab ? [] : [{ id: 'simulcast' as const, l: '📡 Simulcast' }]),
+              ]
+            : []),
     ];
 
     return (
@@ -1032,14 +1111,30 @@ export function MasterclassToolbar({
                     </div>
                 </div>
             )}
-            {/* Tabs */}
-            <div className="flex border-b border-white/10 overflow-x-auto flex-shrink-0">
-                {tabs.map(t => (
-                    <button key={t.id} onClick={() => setTab(t.id)}
-                        className={`flex-shrink-0 px-2.5 py-2 text-[10px] font-bold transition-all ${tab === t.id ? 'text-purple-400 border-b-2 border-purple-400' : 'text-gray-500 hover:text-gray-300'}`}>
-                        {t.l}
-                    </button>
-                ))}
+            {/* Misma barra de pestañas que escritorio: scroll horizontal en móvil (app iOS/Android = WebView). */}
+            <div className="flex-shrink-0 border-b border-white/10 bg-[#141516] md:bg-transparent">
+                <div
+                    className="scrollbar-none flex overflow-x-auto overscroll-x-contain border-white/10 touch-pan-x px-1 py-1.5 md:border-b-0 md:px-0"
+                    role="tablist"
+                    aria-label="Secciones del panel de clase"
+                >
+                    {tabs.map((t) => (
+                        <button
+                            key={t.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={tab === t.id || (t.id === 'camaras' && tab === 'cameras')}
+                            onClick={() => setTab(t.id)}
+                            className={`min-h-[44px] flex-shrink-0 whitespace-nowrap rounded-t-lg px-3 py-2 text-[10px] font-bold transition-all sm:px-2.5 ${
+                                tab === t.id || (t.id === 'camaras' && tab === 'cameras')
+                                    ? 'border-b-2 border-purple-400 bg-purple-950/40 text-purple-300'
+                                    : 'border-b-2 border-transparent text-gray-500 hover:bg-white/5 hover:text-gray-300'
+                            }`}
+                        >
+                            {t.l}
+                        </button>
+                    ))}
+                </div>
             </div>
 
             {/* Content — chat: scroll solo en mensajes, pie fijo; otras pestañas: scroll clásico */}
@@ -1694,7 +1789,7 @@ export function MasterclassToolbar({
                                                     const formData = new FormData();
                                                     formData.append('file', file);
                                                     formData.append('sessionId', sessionId);
-                                                    const res = await fetch('/api/live/upload-resource', {
+                                                    const res = await fetchWithTimeout('/api/live/upload-resource', {
                                                         method: 'POST',
                                                         headers: { Authorization: `Bearer ${token}` },
                                                         body: formData,
@@ -1709,6 +1804,7 @@ export function MasterclassToolbar({
                                                     setNewResourceUrl(url);
                                                     if (!newResourceName) setNewResourceName(data.name || file.name);
                                                 } catch (err: any) {
+                                                    logClientUiIssue({ eventType: 'ui_masterclass_resource_upload_error' });
                                                     setResourceFormError('Error al subir: ' + (err.message || err));
                                                 } finally {
                                                     setUploadingResource(false);
@@ -1799,24 +1895,34 @@ export function MasterclassToolbar({
                         <h4 className="text-xs font-bold text-gray-400 uppercase mt-4 flex items-center gap-1">
                             <Award className="w-3 h-3 text-yellow-400" /> Widget de conversión
                             {isHost && (
-                                <button onClick={() => {
-                                    if (editingWidget) {
-                                        // When clicking 'Listo', sync the full state
-                                        resourceChannelRef.current?.send({
-                                            type: 'broadcast',
-                                            event: 'cw:sync',
-                                            payload: {
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        if (editingWidget) {
+                                            const payload = {
                                                 visible: showCourseWidget,
                                                 name: courseName,
                                                 price: coursePrice,
                                                 description: courseDescription,
-                                                link: courseLink
-                                            }
-                                        });
-                                    }
-                                    setEditingWidget(!editingWidget);
-                                }}
-                                    className={`ml-auto text-[10px] px-2 py-0.5 rounded-lg flex items-center gap-1 transition-all ${editingWidget ? 'bg-purple-600 text-white' : 'bg-white/5 text-gray-500 hover:text-gray-300'}`}>
+                                                link: courseLink,
+                                            };
+                                            resourceChannelRef.current?.send({
+                                                type: 'broadcast',
+                                                event: 'cw:sync',
+                                                payload,
+                                            });
+                                            onWidgetSyncRef.current?.({
+                                                visible: !!payload.visible,
+                                                name: String(payload.name ?? ''),
+                                                price: Number(payload.price) || 0,
+                                                description: String(payload.description ?? ''),
+                                                link: String(payload.link ?? ''),
+                                            });
+                                        }
+                                        setEditingWidget(!editingWidget);
+                                    }}
+                                    className={`ml-auto text-[10px] px-2 py-0.5 rounded-lg flex items-center gap-1 transition-all ${editingWidget ? 'bg-purple-600 text-white' : 'bg-white/5 text-gray-400 hover:bg-white/10 hover:text-gray-200'}`}
+                                >
                                     <Pencil className="w-2.5 h-2.5" /> {editingWidget ? 'Listo' : 'Editar'}
                                 </button>
                             )}
@@ -1859,23 +1965,33 @@ export function MasterclassToolbar({
                                 </>
                             )}
                             {isHost && (
-                                <button onClick={() => {
-                                    const nextVisible = !showCourseWidget;
-                                    setShowCourseWidget(nextVisible);
-                                    // Sync visibility change
-                                    resourceChannelRef.current?.send({
-                                        type: 'broadcast',
-                                        event: 'cw:sync',
-                                        payload: {
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const nextVisible = !showCourseWidget;
+                                        setShowCourseWidget(nextVisible);
+                                        const payload = {
                                             visible: nextVisible,
                                             name: courseName,
                                             price: coursePrice,
                                             description: courseDescription,
-                                            link: courseLink
-                                        }
-                                    });
-                                }}
-                                    className={`w-full mt-2 text-xs font-bold px-3 py-1.5 rounded-lg transition-all ${showCourseWidget ? 'bg-green-600 text-white' : 'bg-white/10 text-gray-400'}`}>
+                                            link: courseLink,
+                                        };
+                                        resourceChannelRef.current?.send({
+                                            type: 'broadcast',
+                                            event: 'cw:sync',
+                                            payload,
+                                        });
+                                        onWidgetSyncRef.current?.({
+                                            visible: !!payload.visible,
+                                            name: String(payload.name ?? ''),
+                                            price: Number(payload.price) || 0,
+                                            description: String(payload.description ?? ''),
+                                            link: String(payload.link ?? ''),
+                                        });
+                                    }}
+                                    className={`w-full mt-2 text-xs font-bold px-3 py-1.5 rounded-lg transition-all ${showCourseWidget ? 'bg-green-600 text-white' : 'bg-white/10 text-gray-400 hover:bg-white/15'}`}
+                                >
                                     {showCourseWidget ? '✓ Banner visible' : 'Mostrar banner'}
                                 </button>
                             )}

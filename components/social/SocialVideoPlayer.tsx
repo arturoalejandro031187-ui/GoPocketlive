@@ -14,16 +14,6 @@ type Props = {
 export function FacebookVideoEmbed({ url }: Props) {
     /** `null` = aún resolviendo; no montar iframe hasta tener href final. */
     const [embedHref, setEmbedHref] = useState<string | null>(null);
-    const [useMobilePluginHost, setUseMobilePluginHost] = useState(false);
-
-    useEffect(() => {
-        if (typeof window === 'undefined') return;
-        const mq = window.matchMedia('(max-width: 768px)');
-        const apply = () => setUseMobilePluginHost(mq.matches);
-        apply();
-        mq.addEventListener('change', apply);
-        return () => mq.removeEventListener('change', apply);
-    }, []);
 
     useEffect(() => {
         let cancelled = false;
@@ -63,8 +53,9 @@ export function FacebookVideoEmbed({ url }: Props) {
 
     const iframeSrc = useMemo(() => {
         if (!embedHref) return null;
-        return facebookVideoEmbedSrc(embedHref, { useMobilePluginHost: useMobilePluginHost });
-    }, [embedHref, useMobilePluginHost]);
+        /** Mismo host `www.facebook.com` que en escritorio (paridad móvil/web). */
+        return facebookVideoEmbedSrc(embedHref, { useMobilePluginHost: false });
+    }, [embedHref]);
 
     return (
         <div className="mt-3 flex flex-col gap-1.5 flex-shrink-0">

@@ -6,6 +6,16 @@ import { assertBusinessNameAvailable } from '@/lib/business/assertBusinessNameAv
 
 const MAX_BUSINESS_PROFILES = 12;
 
+const FULL_BUSINESS_SELECT =
+    'id, name, handle, bio, avatar_url, cover_url, category, gopocket_seller_id, avatar_ring_color, is_active, created_at, business_name_changed_at, handle_changed_at, subscription_enabled, subscription_benefits, subscription_price_daily, subscription_price_weekly, subscription_price_monthly, subscription_price_six_months, publication_paused, deletion_scheduled_at';
+const LEGACY_BUSINESS_SELECT =
+    'id, name, handle, bio, avatar_url, cover_url, category, gopocket_seller_id, avatar_ring_color, is_active, created_at, business_name_changed_at, handle_changed_at, subscription_enabled, subscription_benefits, subscription_price_daily, subscription_price_weekly, subscription_price_monthly, subscription_price_six_months';
+
+function isMissingColumnError(msg: string): boolean {
+    const m = msg.toLowerCase();
+    return m.includes('column') && m.includes('does not exist');
+}
+
 // GET /api/business-profiles — lista los negocios del usuario autenticado
 export async function GET(req: NextRequest) {
     const authHeader = req.headers.get('authorization');
@@ -17,23 +27,34 @@ export async function GET(req: NextRequest) {
     if (authErr || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
     const db = supabaseAdminLive();
-        const { data, error } = await db
+    let { data, error } = await db
         .from('business_profiles')
-        .select(
-            'id, name, handle, bio, avatar_url, cover_url, category, gopocket_seller_id, avatar_ring_color, is_active, created_at, business_name_changed_at, handle_changed_at, subscription_enabled, subscription_benefits, subscription_price_daily, subscription_price_weekly, subscription_price_monthly, subscription_price_six_months, publication_paused, deletion_scheduled_at'
-        )
+        .select(FULL_BUSINESS_SELECT)
         .eq('owner_id', user.id)
         .order('created_at', { ascending: true });
+    if (error && isMissingColumnError(error.message || '')) {
+        ({ data, error } = await db
+            .from('business_profiles')
+            .select(LEGACY_BUSINESS_SELECT)
+            .eq('owner_id', user.id)
+            .order('created_at', { ascending: true }));
+    }
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
-    // Fetch unread counts for each profile
+    // Contador de notificaciones por negocio (si la tabla no existe o falla, no rompemos el listado).
     const profilesWithCounts = await Promise.all((data || []).map(async (p) => {
-        const { count } = await db
-            .from('business_notifications')
-            .select('id', { count: 'exact', head: true })
-            .eq('business_profile_id', p.id)
-            .eq('is_read', false);
-        return { ...p, unread_notifications_count: count || 0 };
+        let unread = 0;
+        try {
+            const { count, error: nErr } = await db
+                .from('business_notifications')
+                .select('id', { count: 'exact', head: true })
+                .eq('business_profile_id', p.id)
+                .eq('is_read', false);
+            if (!nErr && typeof count === 'number') unread = count;
+        } catch {
+            unread = 0;
+        }
+        return { ...p, unread_notifications_count: unread };
     }));
 
     return NextResponse.json({ profiles: profilesWithCounts });

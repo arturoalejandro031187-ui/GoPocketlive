@@ -5,6 +5,9 @@ import { useId } from 'react';
  * Muestra un ícono azul con check cuando el usuario está verificado
  */
 export function VerifiedBadge({ size = 'md', className = '', isOfficial = false }: { size?: 'sm' | 'md' | 'lg'; className?: string; isOfficial?: boolean }) {
+  const uid = useId().replace(/:/g, '');
+  const gradId = `verified-rgb-grad-${uid}`;
+
   const sizeClasses = {
     sm: 'h-3 w-3 p-0.5',
     md: 'h-4 w-4 p-1',
@@ -34,9 +37,6 @@ export function VerifiedBadge({ size = 'md', className = '', isOfficial = false 
       </div>
     );
   }
-
-  const uid = useId().replace(/:/g, '');
-  const gradId = `verified-rgb-grad-${uid}`;
 
   return (
     <div

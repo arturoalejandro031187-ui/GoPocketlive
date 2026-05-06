@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { WifiOff, RefreshCw, Clock, AlertTriangle, Wifi, Shield, ArrowLeft } from 'lucide-react';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // ConnectionGuardOverlay — Standalone auto-reconnection overlay
@@ -21,6 +22,16 @@ const RETRY_INTERVAL_MS = 3000;
 const HOST_OFFLINE_TIMEOUT_MS = 90_000;
 /** En Windows/Chrome el evento `offline` a veces dispara sin pérdida real de red; esperar antes de tapar el live. */
 const OFFLINE_DEBOUNCE_MS = 4000;
+
+async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 8000): Promise<Response> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(input, { ...init, signal: controller.signal });
+    } finally {
+        window.clearTimeout(timer);
+    }
+}
 
 interface Props {
     sessionId: string;
@@ -70,9 +81,7 @@ export function ConnectionGuardOverlay({
             }
 
             try {
-                const res = await fetch(`/api/live?status=all`, {
-                    signal: AbortSignal.timeout(5000),
-                });
+                const res = await fetchWithTimeout(`/api/live?status=all`, {}, 5000);
                 if (res.ok) {
                     const data = await res.json();
                     const found = data.sessions?.find((s: any) => s.id === sessionId);
@@ -92,7 +101,7 @@ export function ConnectionGuardOverlay({
                     }
                 }
             } catch {
-                // Still offline
+                logClientUiIssue({ eventType: 'ui_connection_guard_reconnect_error' });
             }
         }, RETRY_INTERVAL_MS);
     }, [sessionId]);
@@ -149,7 +158,7 @@ export function ConnectionGuardOverlay({
 
         const interval = setInterval(async () => {
             try {
-                const res = await fetch(`/api/live?status=all`, { signal: AbortSignal.timeout(5000) });
+                const res = await fetchWithTimeout(`/api/live?status=all`, {}, 5000);
                 if (res.ok) {
                     const data = await res.json();
                     const found = data.sessions?.find((s: any) => s.id === sessionId);
@@ -160,7 +169,9 @@ export function ConnectionGuardOverlay({
                         setShowRefundNotice(true);
                     }
                 }
-            } catch { }
+            } catch {
+                logClientUiIssue({ eventType: 'ui_connection_guard_host_check_error' });
+            }
         }, 15_000);
 
         return () => clearInterval(interval);
@@ -188,19 +199,21 @@ export function ConnectionGuardOverlay({
             const { data: { session } } = await supabase.auth.getSession();
             const token = session?.access_token;
             if (!token) return;
-            await fetch('/api/live/refund', {
+            await fetchWithTimeout('/api/live/refund', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
                 body: JSON.stringify({ session_id: sessionId, reason: 'host_no_show' }),
             });
-        } catch { }
+        } catch {
+            logClientUiIssue({ eventType: 'ui_connection_guard_refund_error' });
+        }
     };
 
     // ── Manual retry ─────────────────────────────────────────────────────────
     const manualRetry = async () => {
         setManualRetrying(true);
         try {
-            const res = await fetch(`/api/live?status=all`, { signal: AbortSignal.timeout(8000) });
+            const res = await fetchWithTimeout(`/api/live?status=all`, {}, 8000);
             if (res.ok) {
                 const data = await res.json();
                 const found = data.sessions?.find((s: any) => s.id === sessionId);
@@ -218,6 +231,7 @@ export function ConnectionGuardOverlay({
                 startAutoReconnect();
             }
         } catch {
+            logClientUiIssue({ eventType: 'ui_connection_guard_manual_retry_error' });
             setConnState('reconnecting');
             setRetryCount(0);
             startAutoReconnect();

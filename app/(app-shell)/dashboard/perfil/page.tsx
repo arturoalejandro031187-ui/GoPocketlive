@@ -26,6 +26,7 @@ import {
     Zap,
     SplitSquareHorizontal,
     Ban,
+    Camera,
 } from 'lucide-react';
 import {
     evaluateCreatorRequirements,
@@ -48,6 +49,7 @@ import {
     AVATAR_RING_LABELS,
 } from '@/lib/social/profileRingColor';
 import { ProfileAvatarRingFrame } from '@/components/social/ProfileAvatarRingFrame';
+import { DEFAULT_AVATAR_IMAGE } from '@/lib/social/defaultProfileImages';
 
 type NickAvailUi = 'idle' | 'checking' | 'available' | 'available_own' | 'taken' | 'invalid';
 
@@ -161,6 +163,7 @@ export default function PerfilPage() {
     const [acceptedContractVersion, setAcceptedContractVersion] = useState(false);
     const [contractDownloadName, setContractDownloadName] = useState('');
     const [ringSaving, setRingSaving] = useState(false);
+    const [avatarUploading, setAvatarUploading] = useState(false);
     const [subSaving, setSubSaving] = useState(false);
     const [subSaved, setSubSaved] = useState(false);
     const [subError, setSubError] = useState('');
@@ -250,25 +253,23 @@ export default function PerfilPage() {
             return;
         }
         setSaving(true);
-        const { data: sessionData } = await supabase.auth.getSession();
-        const token = sessionData.session?.access_token;
-        if (!token) {
-            setSaving(false);
-            alert('Atención: No hay token de sesión disponible. Por favor recarga la página o vuelve a iniciar sesión.');
-            return;
-        }
-
-        const canChangeNick = nicknameCooldownAllowsChange(profile.nickname_changed_at);
-        const typedNorm = normalizeNicknameForStorage(profile.nickname || '');
-        if (canChangeNick && typedNorm !== baselineNicknameNorm.current) {
-            if (nickAvail !== 'available' && nickAvail !== 'available_own') {
-                alert('Comprueba que el nuevo apodo esté libre (palomita verde) antes de guardar.');
-                setSaving(false);
+        try {
+            const { data: sessionData } = await supabase.auth.getSession();
+            const token = sessionData.session?.access_token;
+            if (!token) {
+                alert('Atención: No hay token de sesión disponible. Por favor recarga la página o vuelve a iniciar sesión.');
                 return;
             }
-        }
 
-        try {
+            const canChangeNick = nicknameCooldownAllowsChange(profile.nickname_changed_at);
+            const typedNorm = normalizeNicknameForStorage(profile.nickname || '');
+            if (canChangeNick && typedNorm !== baselineNicknameNorm.current) {
+                if (nickAvail !== 'available' && nickAvail !== 'available_own') {
+                    alert('Comprueba que el nuevo apodo esté libre (palomita verde) antes de guardar.');
+                    return;
+                }
+            }
+
             const res = await fetch('/api/profile', {
                 method: 'PUT',
                 headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
@@ -303,8 +304,9 @@ export default function PerfilPage() {
             setTimeout(() => setSaved(false), 3000);
         } catch (e: any) {
             alert(e?.message || 'No se pudo guardar el perfil');
+        } finally {
+            setSaving(false);
         }
-        setSaving(false);
     };
 
     const lookupPostalMx = async () => {
@@ -522,6 +524,40 @@ export default function PerfilPage() {
         }
     };
 
+    const uploadAvatar = async (file: File) => {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const tok = sessionData.session?.access_token;
+        if (!tok) {
+            alert('No hay sesión. Recarga la página.');
+            return;
+        }
+        setAvatarUploading(true);
+        try {
+            const form = new FormData();
+            form.append('files', file);
+            form.append('purpose', 'avatar');
+            const res = await fetch('/api/social/upload', {
+                method: 'POST',
+                headers: { authorization: `Bearer ${tok}` },
+                body: form,
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.urls?.[0]) {
+                alert(data.error || 'No se pudo subir la foto de perfil');
+                return;
+            }
+            const nextAvatar = String(data.urls[0] || '').trim();
+            if (nextAvatar) {
+                setProfile((prev: any) => ({ ...prev, avatar_url: nextAvatar }));
+                alert('Foto de perfil actualizada.');
+            }
+        } catch (e: any) {
+            alert(e?.message || 'Error al subir la foto de perfil');
+        } finally {
+            setAvatarUploading(false);
+        }
+    };
+
     const submitCreatorApplication = async () => {
         const { data: sessionData } = await supabase.auth.getSession();
         const tok = sessionData.session?.access_token;
@@ -545,6 +581,9 @@ export default function PerfilPage() {
     };
 
     const canChangeNickname = nicknameCooldownAllowsChange(profile.nickname_changed_at);
+    const lastParts = String(profile.last_name || '').trim().split(/\s+/).filter(Boolean);
+    const paternalLastName = lastParts[0] || '';
+    const maternalLastName = lastParts.slice(1).join(' ');
 
     useEffect(() => {
         if (!token || !canChangeNickname) {
@@ -623,11 +662,7 @@ export default function PerfilPage() {
                         colorKey={normalizeAvatarRingColor(profile.avatar_ring_color)}
                         className="h-20 w-20 text-2xl font-bold text-white"
                     >
-                        {profile.avatar_url ? (
-                            <img src={profile.avatar_url} alt="" className="h-full w-full object-cover" />
-                        ) : (
-                            (profile.full_name || 'U').charAt(0).toUpperCase()
-                        )}
+                        <img src={profile.avatar_url || DEFAULT_AVATAR_IMAGE} alt="" className="h-full w-full object-cover" />
                     </ProfileAvatarRingFrame>
                     <div>
                         <p className="text-white font-bold text-lg">{profile.full_name || 'Sin nombre'}</p>
@@ -636,6 +671,31 @@ export default function PerfilPage() {
                 </div>
 
                 <div className="px-6 py-5 border-b border-gray-100 bg-white">
+                    <div className="mb-5 rounded-xl border border-pink-100 bg-pink-50/60 p-4">
+                        <p className="text-sm font-semibold text-gray-900 mb-1">Foto de perfil (Web, Android y iOS en navegador)</p>
+                        <p className="text-xs text-gray-600 mb-3">
+                            Este cambio se refleja en toda la plataforma: perfil público, publicaciones, historias y chat.
+                        </p>
+                        <div className="flex flex-wrap items-center gap-3">
+                            <label className="inline-flex items-center gap-2 rounded-xl bg-pink-600 hover:bg-pink-700 text-white px-4 py-2 text-sm font-semibold cursor-pointer disabled:opacity-50">
+                                {avatarUploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4" />}
+                                {avatarUploading ? 'Subiendo foto…' : 'Cambiar foto de perfil'}
+                                <input
+                                    type="file"
+                                    accept="image/*"
+                                    className="hidden"
+                                    disabled={avatarUploading}
+                                    onChange={(e) => {
+                                        const f = e.target.files?.[0];
+                                        if (f) void uploadAvatar(f);
+                                        e.currentTarget.value = '';
+                                    }}
+                                />
+                            </label>
+                            <span className="text-[11px] text-gray-500">Formatos recomendados: JPG, PNG o WebP.</span>
+                        </div>
+                    </div>
+
                     <p className="text-sm font-semibold text-gray-900 mb-1">Color del borde del avatar</p>
                     <p className="text-xs text-gray-500 mb-3">
                         Estilo tipo historias: se aplica en tu foto en el perfil público, publicaciones e historias.
@@ -720,24 +780,37 @@ export default function PerfilPage() {
                                 onChange={(e) => updateField('first_name', e.target.value)}
                                 placeholder="Tus nombres"
                                 maxLength={80}
-                                className="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm bg-white text-gray-900 focus:outline-none focus:ring-2 focus:ring-red-200"
+                                className="w-full px-4 py-2.5 rounded-xl border border-gray-200 bg-white text-gray-900 text-sm focus:outline-none focus:ring-2 focus:ring-red-200"
                             />
-                            <p className="text-[11px] text-gray-500 mt-1">
-                                Puedes editarlo cuando quieras; al guardar el perfil se actualiza en la base de datos.
-                            </p>
+                            <p className="text-[11px] text-gray-500 mt-1">Puedes actualizarlo cuando quieras; se guarda al pulsar «Guardar perfil».</p>
                         </div>
                         <div>
-                            <label className="block text-sm font-semibold text-gray-700 mb-1.5">Apellidos</label>
+                            <label className="block text-sm font-semibold text-gray-700 mb-1.5">Apellido paterno</label>
                             <input
-                                value={profile.last_name || ''}
-                                onChange={(e) => updateField('last_name', e.target.value)}
-                                placeholder="Tus apellidos"
+                                value={paternalLastName}
+                                onChange={(e) => {
+                                    const next = `${e.target.value} ${maternalLastName}`.trim();
+                                    updateField('last_name', next);
+                                }}
+                                placeholder="Apellido paterno"
                                 maxLength={80}
-                                className="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm bg-white text-gray-900 focus:outline-none focus:ring-2 focus:ring-red-200"
+                                className="w-full px-4 py-2.5 rounded-xl border border-gray-200 bg-white text-gray-900 text-sm focus:outline-none focus:ring-2 focus:ring-red-200"
                             />
-                            <p className="text-[11px] text-gray-500 mt-1">
-                                Puedes editarlos cuando quieras; al guardar el perfil se actualiza en la base de datos.
-                            </p>
+                            <p className="text-[11px] text-gray-500 mt-1">Incluye paterno y materno; puedes corregirlos cuando quieras.</p>
+                        </div>
+                        <div>
+                            <label className="block text-sm font-semibold text-gray-700 mb-1.5">Apellido materno</label>
+                            <input
+                                value={maternalLastName}
+                                onChange={(e) => {
+                                    const next = `${paternalLastName} ${e.target.value}`.trim();
+                                    updateField('last_name', next);
+                                }}
+                                placeholder="Apellido materno"
+                                maxLength={80}
+                                className="w-full px-4 py-2.5 rounded-xl border border-gray-200 bg-white text-gray-900 text-sm focus:outline-none focus:ring-2 focus:ring-red-200"
+                            />
+                            <p className="text-[11px] text-gray-500 mt-1">Requerido para el perfil; puedes corregirlo cuando quieras.</p>
                         </div>
 
                         <div className="md:col-span-2">
@@ -855,6 +928,7 @@ export default function PerfilPage() {
                                 <option value="Divorciado/a">Divorciado/a</option>
                                 <option value="Viudo/a">Viudo/a</option>
                                 <option value="Unión Libre">Unión Libre</option>
+                                <option value="Ahorita NO gracias estoy viendo">Ahorita NO gracias estoy viendo</option>
                             </select>
                         </div>
                         <div>

@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 export const dynamic = 'force-dynamic';
+/** Descargas largas (MP4 grandes para transcode en cliente) — ajustar según plan Vercel. */
+export const maxDuration = 300;
 
 export async function GET(req: NextRequest) {
     const url = req.nextUrl.searchParams.get('url');
@@ -10,6 +12,15 @@ export async function GET(req: NextRequest) {
     }
 
     try {
+        const lower = url.toLowerCase();
+        const looksLikeManifest = lower.includes('.m3u8');
+        /**
+         * Manifiestos HLS: timeout corto (solo texto).
+         * Segmentos / MP4 / otros: sin tope agresivo — el cuerpo se transmite en streaming
+         * y un timeout de 20s rompía descargas grandes vía este proxy (transcode HEVC en web).
+         */
+        const upstreamSignal = looksLikeManifest ? AbortSignal.timeout(25_000) : undefined;
+
         const response = await fetch(url, {
             headers: {
                 Accept: '*/*',
@@ -17,7 +28,7 @@ export async function GET(req: NextRequest) {
                     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
             },
             next: { revalidate: 0 },
-            signal: AbortSignal.timeout(20000),
+            ...(upstreamSignal ? { signal: upstreamSignal } : {}),
         });
         
         if (!response.ok) {

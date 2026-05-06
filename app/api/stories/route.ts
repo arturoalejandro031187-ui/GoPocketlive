@@ -8,10 +8,12 @@ import {
     uploadStoryVideo,
     inferStoryMimeType,
 } from '@/lib/stories/r2-stories.service';
+import {
+    shouldTranscodePostVideoKey,
+    triggerPostVideoTranscode,
+} from '@/lib/social/triggerPostVideoTranscodeServer';
 
 export const dynamic = 'force-dynamic';
-
-const STORIES_PER_DAY_LIMIT = 5; // Máximo 5 historias cada 24h (personal o por negocio)
 
 // ─── POST /api/stories ─── Crear nueva historia ─────────────
 export async function POST(req: NextRequest) {
@@ -56,31 +58,6 @@ export async function POST(req: NextRequest) {
         if (!bp || String((bp as { owner_id: string }).owner_id) !== user.id) {
             return NextResponse.json({ error: 'No autorizado para publicar en este negocio' }, { status: 403 });
         }
-        const { count } = await admin
-            .from('stories')
-            .select('id', { count: 'exact', head: true })
-            .eq('business_profile_id', businessProfileId)
-            .gte('created_at', new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString());
-        if ((count ?? 0) >= STORIES_PER_DAY_LIMIT) {
-            return NextResponse.json(
-                { error: `Máximo ${STORIES_PER_DAY_LIMIT} historias del negocio cada 24 horas` },
-                { status: 429 }
-            );
-        }
-    } else {
-        const { count } = await admin
-            .from('stories')
-            .select('id', { count: 'exact', head: true })
-            .eq('user_id', user.id)
-            .is('business_profile_id', null)
-            .gte('created_at', new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString());
-
-        if ((count ?? 0) >= STORIES_PER_DAY_LIMIT) {
-            return NextResponse.json(
-                { error: `Máximo ${STORIES_PER_DAY_LIMIT} historias cada 24 horas` },
-                { status: 429 }
-            );
-        }
     }
 
     const file = formData.get('file') as File | null;
@@ -114,8 +91,28 @@ export async function POST(req: NextRequest) {
                 ? Buffer.from(await thumbnailFile.arrayBuffer())
                 : null;
             uploadResult = await uploadStoryVideo(buffer, user.id, effectiveMime, thumbBuffer);
+            if (shouldTranscodePostVideoKey(uploadResult.r2Key)) {
+                await triggerPostVideoTranscode(uploadResult.mediaUrl, uploadResult.r2Key);
+            }
         } else {
-            uploadResult = await uploadStoryImage(buffer, user.id, effectiveMime);
+            try {
+                uploadResult = await uploadStoryImage(buffer, user.id, effectiveMime);
+            } catch (imgErr: unknown) {
+                const msg = imgErr instanceof Error ? imgErr.message : String(imgErr);
+                console.error('[stories POST] Imagen / Sharp:', msg);
+                const isHeic =
+                    /heic|heif|libheif|HEIF|HEIC/i.test(msg) ||
+                    effectiveMime.includes('heic') ||
+                    effectiveMime.includes('heif');
+                return NextResponse.json(
+                    {
+                        error: isHeic
+                            ? 'No se pudo procesar HEIC/HEIF en el servidor. Abre la foto en la galería, exporta como JPG y vuelve a subirla.'
+                            : 'No se pudo procesar la imagen. Prueba con JPG o PNG, o una foto más pequeña.',
+                    },
+                    { status: 422 }
+                );
+            }
         }
 
         // ── Insertar en DB ──────────────────────────────────
@@ -171,10 +168,18 @@ export async function GET(req: NextRequest) {
 
     const admin = supabaseLiveDataAdmin();
 
-    const STORIES_SELECT = `
-            id, user_id, business_profile_id, media_url, thumbnail_url, media_type, duration_sec, created_at, expires_at,
-            profiles(id, nickname, full_name, avatar_url, avatar_ring_color)
-        `;
+    /** Sin embed `profiles(...)`: en algunos proyectos PostgREST falla el join y el GET dev olvía 500 → barra vacía. */
+    const STORIES_SELECT = [
+        'id',
+        'user_id',
+        'business_profile_id',
+        'media_url',
+        'thumbnail_url',
+        'media_type',
+        'duration_sec',
+        'created_at',
+        'expires_at',
+    ].join(',');
 
     const baseStoriesQuery = () =>
         admin
@@ -195,6 +200,7 @@ export async function GET(req: NextRequest) {
             .select('following_id')
             .eq('follower_id', viewerId);
         const followedIds = (follows || []).map((f: any) => f.following_id);
+        // Incluir siempre al propio usuario en su feed
         followedIds.push(viewerId);
         query = baseStoriesQuery()
             .in('user_id', followedIds.length > 0 ? followedIds : ['__no_match__'])
@@ -203,12 +209,36 @@ export async function GET(req: NextRequest) {
         query = baseStoriesQuery().is('business_profile_id', null);
     }
 
-    const { data: stories, error } = await query;
+    const { data: storiesRaw, error } = await query;
 
     if (error) {
         console.error('[stories GET]', error);
         return NextResponse.json({ error: 'Error al cargar historias' }, { status: 500 });
     }
+
+    const storiesList = storiesRaw || [];
+    const userIds = [...new Set(storiesList.map((s: { user_id: string }) => s.user_id).filter(Boolean))];
+    const profileById = new Map<
+        string,
+        { id: string; nickname: string | null; full_name: string | null; avatar_url: string | null; avatar_ring_color: string | null }
+    >();
+    if (userIds.length > 0) {
+        const { data: profRows, error: profErr } = await admin
+            .from('profiles')
+            .select('id, nickname, full_name, avatar_url, avatar_ring_color')
+            .in('id', userIds);
+        if (profErr) {
+            console.error('[stories GET] profiles batch:', profErr);
+        }
+        for (const p of profRows || []) {
+            profileById.set(p.id, p as any);
+        }
+    }
+
+    const stories = storiesList.map((s: any) => ({
+        ...s,
+        profiles: profileById.get(s.user_id) ?? null,
+    }));
 
     // Si hay viewer, marcar cuáles ya vio
     let viewedIds = new Set<string>();

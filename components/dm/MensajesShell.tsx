@@ -8,6 +8,8 @@ import { ChevronDown, ChevronRight, MessageCircle, Plus, Search, Loader2, X } fr
 import { MensajesThread } from '@/components/dm/MensajesThread';
 import { formatDmTime } from '@/lib/dm/format';
 import { useBusinessProfile } from '@/hooks/useBusinessProfile';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
+import { LiveSidebarAd } from '@/components/live/LiveSidebarAd';
 
 type Conv = {
     id: string;
@@ -90,7 +92,7 @@ function BandejaScopeAvatar({
         <span
             className={[
                 'shrink-0 w-7 h-7 rounded-full overflow-hidden bg-gray-100 flex items-center justify-center text-[10px] font-bold text-gray-500',
-                selected ? 'ring-2 ring-pink-400 ring-offset-1' : 'ring-1 ring-gray-200',
+                selected ? 'ring-2 ring-[var(--admin-p)] ring-offset-1' : 'ring-1 ring-gray-200',
             ].join(' ')}
         >
             {imageUrl ? (
@@ -130,6 +132,19 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
         avatar_url: null,
         initialLabel: 'P',
     });
+
+    const fetchWithTimeout = useCallback(
+        async (input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 30000): Promise<Response> => {
+            const controller = new AbortController();
+            const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+            try {
+                return await fetch(input, { ...init, signal: controller.signal });
+            } finally {
+                window.clearTimeout(timer);
+            }
+        },
+        [],
+    );
 
     useEffect(() => {
         setInboxScope(inboxScopeFromSearch(searchParams));
@@ -197,15 +212,16 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
         setLoadingList(true);
         try {
             const q = inboxQuery(inboxScope);
-            const res = await fetch(`/api/dm/conversations?${q}`, { headers: { authorization: `Bearer ${token}` } });
+            const res = await fetchWithTimeout(`/api/dm/conversations?${q}`, { headers: { authorization: `Bearer ${token}` } });
             const data = await res.json().catch(() => ({}));
             setConversations(Array.isArray(data.conversations) ? data.conversations : []);
         } catch {
+            logClientUiIssue({ eventType: 'ui_dm_load_conversations_error', details: String(inboxScope === 'personal' ? 'personal' : inboxScope.type) });
             setConversations([]);
         } finally {
             setLoadingList(false);
         }
-    }, [token, inboxScope]);
+    }, [token, inboxScope, fetchWithTimeout]);
 
     useEffect(() => {
         if (!token) {
@@ -215,7 +231,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
         let cancelled = false;
         void (async () => {
             try {
-                const res = await fetch('/api/creator-channels', {
+                const res = await fetchWithTimeout('/api/creator-channels', {
                     headers: { authorization: `Bearer ${token}` },
                 });
                 const data = await res.json().catch(() => ({}));
@@ -227,7 +243,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
         return () => {
             cancelled = true;
         };
-    }, [token]);
+    }, [token, fetchWithTimeout]);
 
     useEffect(() => {
         void refreshList();
@@ -242,14 +258,14 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
         if (!token || peerIds.length === 0) return;
         let cancelled = false;
         (async () => {
-            const res = await fetch(`/api/dm/presence?ids=${peerIds.join(',')}`, {
+            const res = await fetchWithTimeout(`/api/dm/presence?ids=${peerIds.join(',')}`, {
                 headers: { authorization: `Bearer ${token}` },
             });
             const data = await res.json().catch(() => ({}));
             if (!cancelled && data.presence) setPresence(data.presence);
         })();
         const t = setInterval(async () => {
-            const res = await fetch(`/api/dm/presence?ids=${peerIds.join(',')}`, {
+            const res = await fetchWithTimeout(`/api/dm/presence?ids=${peerIds.join(',')}`, {
                 headers: { authorization: `Bearer ${token}` },
             });
             const data = await res.json().catch(() => ({}));
@@ -259,10 +275,11 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
             cancelled = true;
             clearInterval(t);
         };
-    }, [token, peerIds.join(',')]);
+    }, [token, peerIds.join(','), fetchWithTimeout]);
 
     useEffect(() => {
-        const peer = searchParams.get('peer');
+        /** GoMart y enlaces antiguos usan `to=`; la bandeja oficial usa `peer=`. */
+        const peer = searchParams.get('peer') || searchParams.get('to');
         if (!peer || !UUID_RE.test(peer) || !token || peerBootstrap) return;
         if (conversationId) return;
         if (!pathname?.endsWith('/mensajes') && pathname?.split('/').pop() !== 'mensajes') return;
@@ -498,13 +515,13 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                 <div className="p-3 border-b border-gray-100 space-y-3 shrink-0">
                     <div className="flex items-center justify-between gap-2">
                         <h1 className="text-lg font-bold text-gray-900 flex items-center gap-2">
-                            <MessageCircle className="w-6 h-6 text-pink-600" />
+                            <MessageCircle className="w-6 h-6 adm-icon" />
                             Mensajes
                         </h1>
                         <button
                             type="button"
                             onClick={() => setModalOpen(true)}
-                            className="p-2 rounded-xl bg-gradient-to-r from-red-600 to-pink-600 text-white shadow-sm"
+                            className="p-2 rounded-xl adm-gradient-r shadow-sm"
                             title="Nuevo chat"
                         >
                             <Plus className="w-5 h-5" />
@@ -516,7 +533,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                             value={q}
                             onChange={(e) => setQ(e.target.value)}
                             placeholder="Buscar conversaciones…"
-                            className="w-full pl-9 pr-3 py-2 rounded-xl border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-pink-500/25"
+                            className="w-full pl-9 pr-3 py-2 rounded-xl border border-gray-200 text-sm focus:outline-none adm-input"
                         />
                     </div>
                 </div>
@@ -553,7 +570,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                                     <button
                                         type="button"
                                         className={`w-full flex items-center gap-2 px-3 py-2 text-left text-[12px] font-medium ${
-                                            inboxScope === 'personal' ? 'bg-pink-50 text-pink-900' : 'text-gray-700 hover:bg-gray-50'
+                                            inboxScope === 'personal' ? 'adm-link-active' : 'text-gray-700 hover:bg-gray-50'
                                         }`}
                                         onClick={() => {
                                             router.push('/mensajes?scope=personal');
@@ -576,7 +593,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                                             <button
                                                 type="button"
                                                 className={`w-full flex items-center gap-2 px-3 py-2 text-left text-[12px] font-medium ${
-                                                    sel ? 'bg-pink-50 text-pink-900' : 'text-gray-700 hover:bg-gray-50'
+                                                    sel ? 'adm-link-active' : 'text-gray-700 hover:bg-gray-50'
                                                 }`}
                                                 onClick={() => {
                                                     router.push(
@@ -602,7 +619,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                                             <button
                                                 type="button"
                                                 className={`w-full flex items-center gap-2 px-3 py-2 text-left text-[12px] font-medium ${
-                                                    sel ? 'bg-pink-50 text-pink-900' : 'text-gray-700 hover:bg-gray-50'
+                                                    sel ? 'adm-link-active' : 'text-gray-700 hover:bg-gray-50'
                                                 }`}
                                                 onClick={() => {
                                                     router.push(
@@ -628,7 +645,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                     </p>
                     <div className="flex gap-3 overflow-x-auto pb-1 scrollbar-thin">
                         {loadingList ? (
-                            <Loader2 className="w-6 h-6 animate-spin text-pink-500" />
+                            <Loader2 className="w-6 h-6 animate-spin adm-icon" />
                         ) : onlinePeers.length === 0 ? (
                             <p className="text-xs text-gray-400">Nadie en línea por ahora</p>
                         ) : (
@@ -641,7 +658,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                                         className="flex flex-col items-center gap-1 shrink-0 w-14"
                                     >
                                         <div className="relative shrink-0">
-                                            <div className="w-12 h-12 rounded-full overflow-hidden ring-2 ring-pink-200 bg-gray-100">
+                                            <div className="w-12 h-12 rounded-full overflow-hidden ring-2 ring-[var(--admin-p-border)] bg-gray-100">
                                                 {p.avatar_url ? (
                                                     <img src={p.avatar_url} alt="" className="w-full h-full object-cover" />
                                                 ) : (
@@ -665,7 +682,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                 <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-3">
                     {loadingList ? (
                         <div className="flex justify-center py-12">
-                            <Loader2 className="w-7 h-7 text-pink-600 animate-spin" />
+                            <Loader2 className="w-7 h-7 adm-icon animate-spin" />
                         </div>
                     ) : filteredList.length === 0 ? (
                         <p className="text-sm text-gray-500 text-center py-10 px-4">
@@ -683,7 +700,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                                             href={conversationHref(c, inboxScope)}
                                             className={[
                                                 'flex items-center gap-3 px-3 py-2.5 rounded-xl transition-colors',
-                                                active ? 'bg-pink-50 ring-1 ring-pink-100' : 'hover:bg-gray-50',
+                                                active ? 'adm-bg-soft ring-1 adm-border-light' : 'hover:bg-gray-50',
                                             ].join(' ')}
                                         >
                                             <div className="relative shrink-0">
@@ -712,7 +729,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                                                         {c.last_message_preview || ' '}
                                                     </p>
                                                     {c.unread_count > 0 && (
-                                                        <span className="shrink-0 min-w-[1.25rem] h-5 px-1 rounded-full bg-sky-500 text-white text-[10px] font-bold flex items-center justify-center">
+                                                        <span className="shrink-0 min-w-[1.25rem] h-5 px-1 rounded-full bg-[var(--admin-p)] text-white text-[10px] font-bold flex items-center justify-center">
                                                             {c.unread_count > 9 ? '9+' : c.unread_count}
                                                         </span>
                                                     )}
@@ -724,6 +741,10 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                             })}
                         </ul>
                     )}
+                </div>
+
+                <div className="hidden lg:block shrink-0 border-t border-gray-100 p-3 bg-gray-50/80">
+                    <LiveSidebarAd fetchContext="shell" columnSlots={1} className="w-full shrink-0 border-0 shadow-sm" />
                 </div>
             </aside>
 
@@ -737,7 +758,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                     <button
                         type="button"
                         onClick={() => setListCollapsed(false)}
-                        className="hidden lg:flex absolute left-0 top-1/2 -translate-y-1/2 z-20 flex-col items-center gap-0.5 pl-1 pr-2 py-2.5 rounded-r-xl bg-white border border-l-0 border-gray-200 shadow-md text-pink-700 hover:bg-pink-50 min-w-[2.75rem]"
+                        className="hidden lg:flex absolute left-0 top-1/2 -translate-y-1/2 z-20 flex-col items-center gap-0.5 pl-1 pr-2 py-2.5 rounded-r-xl bg-white border border-l-0 border-gray-200 shadow-md adm-text adm-hover-soft min-w-[2.75rem]"
                         aria-label="Mostrar lista de conversaciones"
                         title="Mostrar conversaciones"
                     >
@@ -763,7 +784,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                     />
                 ) : (
                     <div className="hidden lg:flex flex-1 flex-col items-center justify-center text-gray-500 p-8">
-                        <MessageCircle className="w-16 h-16 text-pink-200 mb-4" />
+                        <MessageCircle className="w-16 h-16 text-[var(--admin-p-border)] mb-4" />
                         <p className="text-lg font-semibold text-gray-700">Tus mensajes privados</p>
                         <p className="text-sm text-center max-w-sm mt-2">
                             Elige una conversación a la izquierda o inicia una nueva con el botón +.
@@ -808,7 +829,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
                             )}
                             {searchLoading ? (
                                 <div className="flex justify-center py-8">
-                                    <Loader2 className="w-6 h-6 animate-spin text-pink-600" />
+                                    <Loader2 className="w-6 h-6 animate-spin adm-icon" />
                                 </div>
                             ) : searchResults.length === 0 ? (
                                 <p className="text-sm text-gray-500 text-center py-8 px-4">
@@ -855,7 +876,7 @@ export function MensajesShell({ children }: { children: React.ReactNode }) {
 
             {peerBootstrap && (
                 <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[70] bg-white shadow-lg rounded-full px-4 py-2 flex items-center gap-2 text-sm text-gray-700">
-                    <Loader2 className="w-4 h-4 animate-spin text-pink-600" />
+                    <Loader2 className="w-4 h-4 animate-spin adm-icon" />
                     Abriendo chat…
                 </div>
             )}

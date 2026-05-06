@@ -158,7 +158,8 @@ export default function ComunidadPublicPage() {
 
     const isApproved = membership?.status === 'approved';
     const isMuted = membership?.status === 'muted';
-    const canShowDetail = community?.privacy === 'public' || visibility === 'full' || isApproved;
+    const privacyNorm = (community?.privacy || '').toLowerCase();
+    const canShowDetail = privacyNorm === 'public' || visibility === 'full' || isApproved;
     const canReadGroupFeed = visibility !== 'locked' || isApproved;
     const canInteractPost = isApproved && !isMuted;
     const isStaff = membership?.role === 'admin' || membership?.role === 'moderator';
@@ -286,7 +287,7 @@ export default function ComunidadPublicPage() {
                 <CommunityDeepLinkPostScroll />
             </Suspense>
             <div className="relative w-full aspect-[3/1] max-h-[320px] bg-gradient-to-br from-pink-600 to-rose-700 overflow-hidden">
-                {canShowDetail && community.cover_url ? (
+                {community.cover_url ? (
                     <img
                         src={community.cover_url}
                         alt=""
@@ -307,7 +308,7 @@ export default function ComunidadPublicPage() {
                         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
                             <div className="flex-1">
                                 <div className="flex items-center gap-2 text-white mb-2">
-                                    {community.privacy === 'private' ? (
+                                    {privacyNorm === 'private' ? (
                                         <div className="bg-white/20 backdrop-blur-md p-1.5 rounded-lg">
                                             <Lock className="w-4 h-4 text-white" />
                                         </div>
@@ -317,13 +318,13 @@ export default function ComunidadPublicPage() {
                                         </div>
                                     )}
                                     <span className="text-xs font-bold uppercase tracking-widest opacity-80">
-                                        Grupo {community.privacy === 'private' ? 'Privado' : 'Público'}
+                                        Grupo {privacyNorm === 'private' ? 'Privado' : 'Público'}
                                     </span>
                                 </div>
                                 <h1 className="text-3xl md:text-4xl font-black text-white drop-shadow-lg tracking-tight">
                                     {community.name}
                                 </h1>
-                                {canShowDetail && community.description && (
+                                {community.description && (canShowDetail || visibility === 'locked') && (
                                     <p className="text-white/90 text-sm mt-3 max-w-2xl drop-shadow line-clamp-2 md:line-clamp-none leading-relaxed">
                                         {community.description}
                                     </p>
@@ -361,6 +362,26 @@ export default function ComunidadPublicPage() {
                     <div className="lg:col-span-8 space-y-6">
                         {activeTab === 'feed' && (
                             <>
+                                {visibility === 'locked' && !isApproved && (
+                                    <div className="lg:hidden bg-white rounded-3xl border border-gray-100 shadow-sm p-8 text-center space-y-4">
+                                        <div className="bg-pink-50 w-14 h-14 rounded-full flex items-center justify-center mx-auto">
+                                            <Lock className="w-7 h-7 text-pink-600" />
+                                        </div>
+                                        <h3 className="font-bold text-gray-900">Grupo privado</h3>
+                                        <p className="text-sm text-gray-500">
+                                            Solicita acceso para ver el muro y publicar. Arriba ves la portada y la descripción del grupo.
+                                        </p>
+                                        <button
+                                            type="button"
+                                            onClick={handleJoin}
+                                            disabled={joining}
+                                            className="w-full max-w-xs mx-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-2xl bg-[#E91E63] text-white font-bold text-sm hover:bg-pink-700 shadow-md transition-all active:scale-95 disabled:opacity-60"
+                                        >
+                                            {joining ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
+                                            Solicitar unirme
+                                        </button>
+                                    </div>
+                                )}
                                 {isMuted ? (
                                     <div className="bg-amber-50 border border-amber-200 text-amber-900 text-sm rounded-2xl px-5 py-4 flex gap-3">
                                         <AlertCircle className="w-5 h-5 shrink-0 text-amber-500" />
@@ -490,7 +511,7 @@ export default function ComunidadPublicPage() {
                                                 : 'Visitante'}
                                         </p>
                                     </div>
-                                    {!isApproved && community.privacy === 'public' && (
+                                    {!isApproved && privacyNorm === 'public' && (
                                         <button
                                             type="button"
                                             onClick={handleJoin}

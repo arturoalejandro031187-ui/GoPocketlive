@@ -91,6 +91,12 @@ export function getNotificationLink(row: NotificationLinkSource): string {
     direct = ensureCommentQueryOnPostLink(direct, d);
     if (direct && direct !== '#') return direct;
 
+    const followerId = typeof d.follower_id === 'string' ? d.follower_id.trim() : '';
+    const effKind = kind === 'notification' ? String(d.kind || '').trim().toLowerCase() : kind.toLowerCase();
+    if (followerId && POST_UUID_RE.test(followerId) && effKind === 'social_follow') {
+        return `/perfil/${encodeURIComponent(followerId)}`;
+    }
+
     const u = typeof d.url === 'string' ? d.url.trim() : '';
     if (u) return u;
     const lnk = typeof d.link === 'string' ? d.link.trim() : '';

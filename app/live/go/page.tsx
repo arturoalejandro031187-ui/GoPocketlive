@@ -9,7 +9,7 @@
  */
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { supabase } from '@/lib/supabase/client';
+import { supabase, supabaseLiveBrowser } from '@/lib/supabase/client';
 
 /** Base del sitio (ej. https://live.gopocket.com.mx). Vacío = mismo origen. */
 const API = (process.env.NEXT_PUBLIC_API_URL ?? '').replace(/\/$/, '');
@@ -20,21 +20,226 @@ const MOBILE_SIMPLE_EVENT_TYPE = 'streamer';
 
 interface ChatMsg { id: string; message: string; user: string }
 
+function isIOSSafari(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent;
+  const isIOS = /iPad|iPhone|iPod/.test(ua);
+  const isSafari = /Safari/.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS|Chrome/.test(ua);
+  return isIOS && isSafari;
+}
+
+function GiftVideoOverlay({
+  src,
+  onDone,
+}: {
+  src: string;
+  onDone: () => void;
+}) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const rafRef = useRef<number | null>(null);
+  const [useCanvasKeying, setUseCanvasKeying] = useState(false);
+
+  useEffect(() => {
+    setUseCanvasKeying(isIOSSafari());
+  }, []);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    if (!video) return;
+
+    const stop = () => {
+      if (rafRef.current != null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+
+    const endHandler = () => {
+      stop();
+      onDone();
+    };
+    video.addEventListener('ended', endHandler);
+    video.addEventListener('error', endHandler);
+
+    // Fallback iOS Safari: chroma key de negro en canvas
+    if (useCanvasKeying && canvas) {
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) {
+        video.play().catch(() => {});
+        return () => {
+          video.removeEventListener('ended', endHandler);
+          video.removeEventListener('error', endHandler);
+          stop();
+        };
+      }
+
+      const draw = () => {
+        if (!video.videoWidth || !video.videoHeight) {
+          rafRef.current = requestAnimationFrame(draw);
+          return;
+        }
+        if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+        }
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+        const frame = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const d = frame.data;
+        for (let i = 0; i < d.length; i += 4) {
+          const r = d[i];
+          const g = d[i + 1];
+          const b = d[i + 2];
+          const max = Math.max(r, g, b);
+          const min = Math.min(r, g, b);
+          const spread = max - min;
+          const isNearNeutralDark = max < 3 && spread <= 1;
+          // Solo quitar negro casi puro y neutro (evita lavar colores oscuros del personaje).
+          if (isNearNeutralDark) {
+            d[i + 3] = 0;
+          }
+        }
+        ctx.putImageData(frame, 0, 0);
+        rafRef.current = requestAnimationFrame(draw);
+      };
+
+      const start = () => {
+        video.play().catch(() => {});
+        rafRef.current = requestAnimationFrame(draw);
+      };
+      if (video.readyState >= 2) start();
+      else video.addEventListener('loadeddata', start, { once: true });
+    } else {
+      video.play().catch(() => {});
+    }
+
+    return () => {
+      video.removeEventListener('ended', endHandler);
+      video.removeEventListener('error', endHandler);
+      stop();
+    };
+  }, [src, onDone, useCanvasKeying]);
+
+  return (
+    <div style={css.giftVideoOverlay}>
+      <video
+        ref={videoRef}
+        src={src}
+        autoPlay
+        muted
+        playsInline
+        style={useCanvasKeying ? css.giftVideoSourceHidden : css.giftVideo}
+      />
+      {useCanvasKeying && <canvas ref={canvasRef} style={css.giftVideoCanvas} />}
+    </div>
+  );
+}
+
+function getViewerId(sessionId: string): string {
+  const key = `live_mobile_viewer_id_${sessionId}`;
+  const createUuid = () => {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    }
+    return `00000000-0000-4000-8000-${Date.now().toString(16).slice(-12).padStart(12, '0')}`;
+  };
+  try {
+    const existing = sessionStorage.getItem(key);
+    if (existing) return existing;
+    const created = createUuid();
+    sessionStorage.setItem(key, created);
+    return created;
+  } catch {
+    return createUuid();
+  }
+}
+
+function isGiftVideoMediaUrl(url: string): boolean {
+  const path = url.split('?')[0].toLowerCase();
+  return path.endsWith('.webm') || path.endsWith('.mp4') || path.endsWith('.mov') || path.endsWith('.m4v');
+}
+
+/**
+ * Espera a que RTCPeerConnection termine la recolección de candidatos ICE
+ * antes de enviar el SDP al endpoint WHIP, evitando el error
+ * "Failed to ping without candidate pairs".
+ */
+async function waitForIceGatheringComplete(
+  pc: RTCPeerConnection,
+  timeoutMs = 4000,
+): Promise<void> {
+  if (pc.iceGatheringState === 'complete') return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      pc.removeEventListener('icegatheringstatechange', onChange);
+      resolve();
+    }, timeoutMs);
+    const onChange = () => {
+      if (pc.iceGatheringState === 'complete') {
+        clearTimeout(timer);
+        pc.removeEventListener('icegatheringstatechange', onChange);
+        resolve();
+      }
+    };
+    pc.addEventListener('icegatheringstatechange', onChange);
+  });
+}
+
+/**
+ * Elimina candidatos ICE IPv6 del SDP antes de enviarlo al ingress.
+ * El servidor Hetzner no tiene rutas IPv6 funcionales desde Docker,
+ * por lo que candidatos IPv6 provocan "sendto: network is unreachable"
+ * y colapsan la negociacion ICE. Solo dejamos IPv4 (typ host/srflx).
+ */
+function filterSdpIpv6(sdp: string): string {
+  return sdp
+    .split('\n')
+    .filter(line => {
+      if (!line.startsWith('a=candidate:')) return true;
+      // Descartar candidatos con direcciones IPv6 (contienen ":")
+      const parts = line.split(' ');
+      const addr = parts[4] ?? '';
+      return !addr.includes(':');
+    })
+    .join('\n');
+}
+
 async function postWhipOffer(
   whipUrl: string,
-  token: string,
+  livekitToken: string,
+  appAuthToken: string,
   offerSdp: string,
 ) {
-  const resp = await fetch(whipUrl, {
+  const resp = await fetch(`${API}/api/live/whip-proxy`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/sdp', Authorization: `Bearer ${token}` },
-    body: offerSdp,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${appAuthToken}`,
+    },
+    body: JSON.stringify({
+      url: whipUrl,
+      sdp: offerSdp,
+      livekit_token: livekitToken,
+    }),
   });
-  if (resp.ok) {
-    return { ok: true as const, sdp: await resp.text(), urlTried: whipUrl };
+  const payload = await resp.json().catch(() => ({} as any));
+  if (resp.ok && payload?.ok && typeof payload?.sdp === 'string') {
+    return { ok: true as const, sdp: payload.sdp, urlTried: whipUrl };
   }
-  const lastText = await resp.text().catch(() => '');
-  return { ok: false as const, status: resp.status, detail: lastText };
+  return {
+    ok: false as const,
+    status: Number(payload?.status ?? resp.status ?? 0),
+    detail: typeof payload?.detail === 'string' ? payload.detail : 'Error en proxy WHIP',
+  };
 }
 
 export default function MobileLivePage() {
@@ -71,6 +276,7 @@ export default function MobileLivePage() {
   const [seconds, setSeconds]     = useState(0);
   const [messages, setMessages]   = useState<ChatMsg[]>([]);
   const [chatInput, setChatInput] = useState('');
+  const [giftVideoQueue, setGiftVideoQueue] = useState<{ id: string; src: string }[]>([]);
   const [setupCameraReady, setSetupCameraReady] = useState(false);
   const [setupCameraError, setSetupCameraError] = useState<string | null>(null);
 
@@ -81,6 +287,8 @@ export default function MobileLivePage() {
   const timerRef   = useRef<ReturnType<typeof setInterval> | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const startingRef = useRef(false); // evita doble llamada a startLive
+  const seenGiftEventIdsRef = useRef<Set<string>>(new Set());
+  const seenGiftVideoIdsRef = useRef<Set<string>>(new Set());
 
   // ── Timer ───────────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -209,22 +417,56 @@ export default function MobileLivePage() {
         return;
       }
 
-      const whipResult = await postWhipOffer(
-        whipUrl,
-        whipToken,
-        offer.sdp || '',
-      );
+      // Esperar a que ICE gathering termine ANTES de enviar el offer al WHIP.
+      // Sin esto, el SDP sale sin candidatos y el Ingress no puede
+      // formar pares ICE → "Failed to ping without candidate pairs".
+      await waitForIceGatheringComplete(pc, 4000);
+
+      // Filtrar candidatos IPv6: el ingress no tiene ruta IPv6 desde Docker.
+      // Solo enviamos candidatos IPv4 para que ICE tenga exito.
+      const rawSdp = pc.localDescription?.sdp || offer.sdp || '';
+      const finalSdp = filterSdpIpv6(rawSdp);
+      const candidateCount = (finalSdp.match(/^a=candidate:/gm) || []).length;
+      console.log(`[LiveGo] SDP candidates IPv4: ${candidateCount} (IPv6 filtrados)`);
+
+      // PASO 5: POST al endpoint WHIP
+      let whipResult: Awaited<ReturnType<typeof postWhipOffer>>;
+      try {
+        whipResult = await postWhipOffer(whipUrl, whipToken, token, finalSdp);
+      } catch (fetchErr: any) {
+        const msg = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
+        setStatus('error');
+        alert(
+          `Error de red al enviar SDP (fetch failed).\n` +
+          `ICE candidates en SDP: ${candidateCount}\n` +
+          `URL: ${whipUrl.slice(0, 80)}\n` +
+          `Error: ${msg.slice(0, 150)}`
+        );
+        return;
+      }
+
       if (whipResult.ok) {
         const answerSdp = whipResult.sdp;
         await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
         setStatus('live');
+
+        // Arrancar egress HLS en background para que el feed del muro
+        // muestre el video en vivo (no negro). No bloqueante.
+        setTimeout(() => {
+          fetch(`${API}/api/egress/start`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ session_id: sid, auto: true }),
+          }).catch(() => { /* silencioso: el live no depende del egress */ });
+        }, 5000); // Esperar 5s para que LiveKit tenga el track activo
       } else {
         console.warn('[LiveGo] WHIP error', whipResult.status, whipResult.detail);
         setStatus('error');
         const detail = (whipResult.detail || '').toString().slice(0, 220);
         alert(
-          `No se pudo iniciar la transmision en vivo (WHIP ${whipResult.status || 'error'}).\n` +
-          (detail ? `Detalle: ${detail}` : 'Sin detalle del servidor.')
+          `WHIP respondió ${whipResult.status || 'error'}.\n` +
+          `ICE candidates: ${candidateCount}\n` +
+          (detail ? `Detalle: ${detail}` : 'Sin detalle.')
         );
         await fetch(`${API}/api/live`, {
           method: 'PATCH',
@@ -233,63 +475,137 @@ export default function MobileLivePage() {
         }).catch(() => {});
       }
     } catch (err) {
-      console.error('[LiveGo] getUserMedia/WHIP error', err);
+      console.error('[LiveGo] error', err);
       setStatus('error');
-      const msg = err instanceof Error ? err.message : String(err || 'error desconocido');
-      alert(
-        'No se pudo iniciar la transmision.\n' +
-        `Detalle tecnico: ${msg.slice(0, 220)}`
-      );
+      const msg = err instanceof Error ? err.message : String(err || 'desconocido');
+      alert(`Error en camara/microfono o WebRTC:\n${msg.slice(0, 220)}`);
     } finally {
       startingRef.current = false;
     }
   };
 
-  // ── Suscripciones Supabase ───────────────────────────────────────────────────
+  // ── Polling chat + viewers (APIs propias — evitan fallo del cliente Supabase separado) ───
   useEffect(() => {
     if (!sessionId) return;
     let gone = false;
+    const seenMsgIds = new Set<string>();
 
-    const ch = supabase.channel(`go-host-${sessionId}`)
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'live_sessions', filter: `id=eq.${sessionId}` },
-        (p: any) => { if (!gone) setViewers(p.new.viewer_count || 0); })
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'live_chat_messages', filter: `session_id=eq.${sessionId}` },
-        async (p: any) => {
-          if (gone) return;
-          const { data } = await supabase.from('live_chat_messages')
-            .select('id,message,user_id,profiles(full_name,nickname)').eq('id', p.new.id).single();
-          if (!gone && data) {
-            const m = data as any;
-            setMessages(prev => [...prev.slice(-49), {
-              id: m.id, message: m.message,
-              user: m.profiles?.nickname || m.profiles?.full_name || 'Usuario',
-            }]);
-            setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 100);
+    const pollChat = async () => {
+      if (gone) return;
+      try {
+        const r = await fetch(
+          `${API}/api/live/chat?session_id=${encodeURIComponent(sessionId)}&limit=50&_ts=${Date.now()}`,
+          { cache: 'no-store' },
+        );
+        const d = await r.json();
+        if (!gone && Array.isArray(d.messages)) {
+          const newMsgs = (d.messages as any[]).filter(m => !seenMsgIds.has(m.id));
+          if (newMsgs.length) {
+            newMsgs.forEach(m => seenMsgIds.add(m.id));
+            setMessages(prev => {
+              const merged = [...prev];
+              for (const m of newMsgs) {
+                if (!merged.find(x => x.id === m.id))
+                  merged.push({ id: m.id, message: m.message, user: m.profiles?.nickname || m.profiles?.full_name || 'Usuario' });
+              }
+              return merged.slice(-50);
+            });
+            setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 80);
           }
-        })
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'live_gift_events', filter: `session_id=eq.${sessionId}` },
-        async (p: any) => {
-          if (gone) return;
-          const ev = p.new as { id?: string; status?: string; gift_id?: string; sender_id?: string };
-          if (!ev?.id || ev.status !== 'ok') return;
-          const [{ data: gift }, { data: prof }] = await Promise.all([
-            supabase.from('gift_catalog').select('emoji,name').eq('id', ev.gift_id).maybeSingle(),
-            supabase.from('profiles').select('nickname,full_name').eq('id', ev.sender_id).maybeSingle(),
-          ]);
-          if (gone) return;
-          const nick = prof?.nickname || prof?.full_name || 'Alguien';
-          const em = gift?.emoji || '🎁';
-          const nm = gift?.name || 'Regalo';
-          setMessages(prev => [...prev.slice(-49), {
-            id: `gift-${ev.id}`,
-            message: `${em} ${nm}`,
-            user: nick,
-          }]);
-          setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 100);
-        })
-      .subscribe();
+        }
+      } catch { /* noop */ }
+    };
 
-    return () => { gone = true; void supabase.removeChannel(ch); };
+    const pollViewers = async () => {
+      if (gone) return;
+      try {
+        const r = await fetch(`${API}/api/viewers?session_id=${encodeURIComponent(sessionId)}`);
+        const d = await r.json();
+        if (!gone && typeof d.viewer_count === 'number') setViewers(d.viewer_count);
+      } catch { /* noop */ }
+    };
+
+    const pollGifts = async () => {
+      if (gone) return;
+      try {
+        const res = await fetch(`${API}/api/live/gifts?session_id=${encodeURIComponent(sessionId)}`, { cache: 'no-store' });
+        const data = await res.json().catch(() => ({} as any));
+        if (!data?.ok || !Array.isArray(data.gifts)) return;
+        for (const g of data.gifts as Array<{ id?: string; user?: string; gift?: string; emoji?: string; mediaUrl?: string | null }>) {
+          const gid = String(g?.id || '').trim();
+          if (!gid || seenGiftEventIdsRef.current.has(gid)) continue;
+          seenGiftEventIdsRef.current.add(gid);
+          setMessages(prev => [...prev.slice(-49), { id: `gift-${gid}`, message: `${g?.emoji || '🎁'} ${g?.gift || 'Regalo'}`, user: g?.user || 'Alguien' }]);
+          const media = typeof g?.mediaUrl === 'string' ? g.mediaUrl : '';
+          if (media && isGiftVideoMediaUrl(media) && !seenGiftVideoIdsRef.current.has(gid)) {
+            seenGiftVideoIdsRef.current.add(gid);
+            setGiftVideoQueue(prev => [...prev, { id: gid, src: media }]);
+          }
+          setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 80);
+        }
+      } catch { /* noop */ }
+    };
+
+    void pollChat();
+    void pollViewers();
+    void pollGifts();
+    const chatId = setInterval(pollChat, 3000);
+    const viewerId = setInterval(pollViewers, 3000);
+    const giftId = setInterval(pollGifts, 2500);
+    return () => { gone = true; clearInterval(chatId); clearInterval(viewerId); clearInterval(giftId); };
+  }, [sessionId]);
+
+  // ── Tracking robusto de vistas (host incluido) ──────────────────────────────
+  useEffect(() => {
+    if (!sessionId) return;
+    let stopped = false;
+    const viewerId = getViewerId(sessionId);
+
+    const postViewerAction = async (action: 'join' | 'heartbeat' | 'leave') => {
+      try {
+        const res = await fetch(`${API}/api/viewers`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            session_id: sessionId,
+            action,
+            viewer_id: viewerId,
+          }),
+        });
+        const data = await res.json().catch(() => ({} as { viewer_count?: number }));
+        if (!stopped && typeof data.viewer_count === 'number') setViewers(data.viewer_count);
+      } catch {
+        // noop
+      }
+    };
+
+    const sendLeaveBeacon = () => {
+      const payload = JSON.stringify({ session_id: sessionId, action: 'leave', viewer_id: viewerId });
+      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        const blob = new Blob([payload], { type: 'application/json' });
+        navigator.sendBeacon(`${API}/api/viewers`, blob);
+        return;
+      }
+      void postViewerAction('leave');
+    };
+
+    void postViewerAction('join');
+    void postViewerAction('heartbeat');
+    const heartbeatId = setInterval(() => { void postViewerAction('heartbeat'); }, 25_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void postViewerAction('heartbeat');
+    };
+    const onPageHide = () => sendLeaveBeacon();
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+
+    return () => {
+      stopped = true;
+      clearInterval(heartbeatId);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+      sendLeaveBeacon();
+    };
   }, [sessionId]);
 
   // ── Controles ────────────────────────────────────────────────────────────────
@@ -318,10 +634,17 @@ export default function MobileLivePage() {
 
   const sendChat = useCallback(async () => {
     const msg = chatInput.trim();
-    if (!msg || !sessionId) return;
+    if (!msg || !sessionId || !token) return;
     setChatInput('');
-    await supabase.from('live_chat_messages').insert({ session_id: sessionId, message: msg });
-  }, [chatInput, sessionId]);
+    const res = await fetch(`${API}/api/live/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ session_id: sessionId, message: msg }),
+    }).catch(() => null);
+    if (!res || !res.ok) {
+      alert('No se pudo enviar el mensaje al chat');
+    }
+  }, [chatInput, sessionId, token]);
 
   // ── NO LOGUEADO ──────────────────────────────────────────────────────────────
   if (!userId) return (
@@ -348,7 +671,10 @@ export default function MobileLivePage() {
         <video ref={setupVideoRef} autoPlay playsInline muted style={{ ...css.setupVideo, opacity: setupCameraReady ? 1 : 0 }} />
         {!setupCameraReady && (
           <div style={css.camOverlayTextWrap}>
-            <span style={{ fontSize: 40, opacity: 0.3 }}>📷</span>
+            <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.35)" strokeWidth="1.8">
+              <path d="M23 7l-7 5 7 5V7z" />
+              <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
+            </svg>
             <p style={{ color: 'rgba(255,255,255,0.45)', fontSize: 12, marginTop: 8, textAlign: 'center', padding: '0 20px', lineHeight: 1.45 }}>
               Activando camara y microfono...
             </p>
@@ -389,7 +715,6 @@ export default function MobileLivePage() {
   // ── LIVE ─────────────────────────────────────────────────────────────────────
   return (
     <div style={css.liveWrap}>
-      {/* Video preview */}
       <video ref={videoRef} autoPlay playsInline style={css.video} />
       <div style={css.videoOverlay} />
 
@@ -401,32 +726,59 @@ export default function MobileLivePage() {
             <div style={css.timerBadge}>{fmt(seconds)}</div>
           </>
         ) : (
-          <div style={css.connectingBadge}>⏳ Conectando…</div>
+          <div style={css.connectingBadge}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" style={{ marginRight: 5, opacity: 0.7 }}><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+            Conectando…
+          </div>
         )}
         <div style={{ flex: 1 }} />
-        <div style={css.viewersBadge}>👁 {viewers}</div>
-        <button onClick={endLive} style={css.endBtn}>✕</button>
+        {/* Viewers */}
+        <div style={css.viewersBadge}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ marginRight: 4 }}><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+          {viewers}
+        </div>
+        <button onClick={endLive} style={css.endBtn} title="Terminar live">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
       </div>
 
-      {/* Chat flotante */}
+      {/* Chat flotante estilo TikTok */}
       <div style={css.chatArea}>
-        {messages.slice(-12).map(m => (
-          <div key={m.id} style={css.chatMsg}>
-            <span style={css.chatUser}>{m.user}: </span>
-            <span style={css.chatText}>{m.message}</span>
+        {messages.slice(-14).map(m => (
+          <div key={m.id} style={css.chatRow}>
+            <span style={css.chatUser}>{m.user}</span>
+            <span style={css.chatText}> {m.message}</span>
           </div>
         ))}
         <div ref={chatEndRef} />
       </div>
 
-      {/* Controles */}
+      {giftVideoQueue[0] && (
+        <GiftVideoOverlay
+          src={giftVideoQueue[0].src}
+          onDone={() => setGiftVideoQueue(prev => prev.slice(1))}
+        />
+      )}
+
+      {/* Barra de controles */}
       <div style={css.controls}>
-        <button onClick={toggleMute} style={{ ...css.ctrlBtn, ...(isMuted ? css.ctrlBtnRed : {}) }}>
-          {isMuted ? '🔇' : '🎤'}
+        {/* Mic */}
+        <button onClick={toggleMute} style={{ ...css.ctrlBtn, ...(isMuted ? css.ctrlBtnRed : {}) }} title={isMuted ? 'Activar micro' : 'Silenciar'}>
+          {isMuted ? (
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="1" y1="1" x2="23" y2="23"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6"/><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+          ) : (
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+          )}
         </button>
-        <button onClick={toggleCam} style={{ ...css.ctrlBtn, ...(isCamOff ? css.ctrlBtnRed : {}) }}>
-          {isCamOff ? '📵' : '📷'}
+        {/* Cam */}
+        <button onClick={toggleCam} style={{ ...css.ctrlBtn, ...(isCamOff ? css.ctrlBtnRed : {}) }} title={isCamOff ? 'Activar cámara' : 'Apagar cámara'}>
+          {isCamOff ? (
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="1" y1="1" x2="23" y2="23"/><path d="M21 21H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h3m3-3h6l2 3h2a2 2 0 0 1 2 2v9.34"/><circle cx="12" cy="13" r="3" strokeDasharray="3 3"/></svg>
+          ) : (
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+          )}
         </button>
+        {/* Input chat */}
         <div style={css.chatInputWrap}>
           <input
             style={css.chatInput}
@@ -436,8 +788,8 @@ export default function MobileLivePage() {
             onKeyDown={e => e.key === 'Enter' && sendChat()}
           />
           {chatInput.trim() && (
-            <button onClick={sendChat} style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 18 }}>
-              ➤
+            <button onClick={sendChat} style={css.sendBtn}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
             </button>
           )}
         </div>
@@ -446,7 +798,7 @@ export default function MobileLivePage() {
   );
 }
 
-// ── Estilos inline (sin dependencias CSS externas) ───────────────────────────
+// ── Estilos ────────────────────────────────────────────────────────────────────
 const css: Record<string, React.CSSProperties> = {
   center: { minHeight: '100dvh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 16, backgroundColor: '#0a0a0f', color: '#fff', padding: 24 },
   bigText: { fontSize: 16, fontWeight: 700, textAlign: 'center' },
@@ -469,23 +821,33 @@ const css: Record<string, React.CSSProperties> = {
   startBtnDisabled: { backgroundColor: '#d1d5db', cursor: 'not-allowed' },
   startDot: { display: 'inline-block', width: 8, height: 8, borderRadius: 4, backgroundColor: '#fff' },
 
+  // Live
   liveWrap: { position: 'fixed' as const, inset: 0, backgroundColor: '#000', display: 'flex', flexDirection: 'column' as const },
   video: { position: 'absolute' as const, inset: 0, width: '100%', height: '100%', objectFit: 'cover' as const, transform: 'scaleX(-1)' },
-  videoOverlay: { position: 'absolute' as const, inset: 0, background: 'linear-gradient(to top, rgba(0,0,0,0.8) 0%, transparent 40%, rgba(0,0,0,0.3) 100%)' },
-  topBar: { position: 'relative' as const, zIndex: 10, display: 'flex', alignItems: 'center', gap: 8, padding: '52px 12px 12px' },
-  liveBadge: { display: 'flex', alignItems: 'center', gap: 5, backgroundColor: '#ef4444', borderRadius: 8, padding: '4px 10px', color: '#fff', fontSize: 11, fontWeight: 900, letterSpacing: 1 },
-  liveDot2: { display: 'inline-block', width: 7, height: 7, borderRadius: '50%', backgroundColor: '#fff' },
-  timerBadge: { backgroundColor: 'rgba(0,0,0,0.5)', borderRadius: 8, padding: '4px 8px', color: '#fff', fontSize: 12, fontWeight: 700, fontVariant: 'tabular-nums' as const },
-  connectingBadge: { backgroundColor: 'rgba(0,0,0,0.5)', borderRadius: 8, padding: '4px 10px', color: '#fff', fontSize: 12, fontWeight: 600 },
-  viewersBadge: { backgroundColor: 'rgba(0,0,0,0.5)', borderRadius: 8, padding: '4px 8px', color: '#fff', fontSize: 12, fontWeight: 700 },
-  endBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(239,68,68,0.8)', border: 'none', color: '#fff', fontSize: 16, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' },
-  chatArea: { position: 'absolute' as const, bottom: 80, left: 12, right: 60, zIndex: 10, maxHeight: 200, overflowY: 'auto' as const },
-  chatMsg: { display: 'flex', flexWrap: 'wrap' as const, marginBottom: 3 },
-  chatUser: { fontSize: 11, fontWeight: 800, color: '#e879f9' },
-  chatText: { fontSize: 11, color: '#fff' },
-  controls: { position: 'absolute' as const, bottom: 0, left: 0, right: 0, zIndex: 10, display: 'flex', alignItems: 'center', gap: 8, padding: '12px 12px 28px', backgroundColor: 'rgba(0,0,0,0.6)' },
-  ctrlBtn: { width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.15)', border: 'none', fontSize: 20, cursor: 'pointer', flexShrink: 0 },
-  ctrlBtnRed: { backgroundColor: 'rgba(239,68,68,0.3)' },
-  chatInputWrap: { flex: 1, display: 'flex', alignItems: 'center', gap: 8, backgroundColor: 'rgba(255,255,255,0.12)', borderRadius: 22, padding: '9px 14px' },
-  chatInput: { flex: 1, background: 'none', border: 'none', color: '#fff', fontSize: 13, outline: 'none' },
+  videoOverlay: { position: 'absolute' as const, inset: 0, background: 'linear-gradient(to top, rgba(0,0,0,0.85) 0%, transparent 45%, rgba(0,0,0,0.25) 100%)', pointerEvents: 'none' as const },
+  topBar: { position: 'relative' as const, zIndex: 10, display: 'flex', alignItems: 'center', gap: 8, padding: '52px 14px 10px' },
+  liveBadge: { display: 'flex', alignItems: 'center', gap: 5, backgroundColor: '#ef4444', borderRadius: 20, padding: '5px 12px', color: '#fff', fontSize: 11, fontWeight: 900, letterSpacing: 1, boxShadow: '0 2px 8px rgba(239,68,68,0.5)' },
+  liveDot2: { display: 'inline-block', width: 7, height: 7, borderRadius: '50%', backgroundColor: '#fff', boxShadow: '0 0 4px #fff' },
+  timerBadge: { backgroundColor: 'rgba(0,0,0,0.55)', backdropFilter: 'blur(6px)', borderRadius: 20, padding: '5px 12px', color: '#fff', fontSize: 12, fontWeight: 700, fontVariant: 'tabular-nums' as const },
+  connectingBadge: { display: 'flex', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.55)', backdropFilter: 'blur(6px)', borderRadius: 20, padding: '5px 12px', color: 'rgba(255,255,255,0.75)', fontSize: 12, fontWeight: 600 },
+  viewersBadge: { display: 'flex', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.55)', backdropFilter: 'blur(6px)', borderRadius: 20, padding: '5px 12px', color: '#fff', fontSize: 12, fontWeight: 700 },
+  endBtn: { width: 38, height: 38, borderRadius: 19, backgroundColor: 'rgba(239,68,68,0.85)', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 2px 8px rgba(0,0,0,0.4)' },
+
+  // Chat flotante TikTok
+  chatArea: { position: 'absolute' as const, bottom: 90, left: 12, right: 64, zIndex: 10, maxHeight: 220, overflowY: 'auto' as const, display: 'flex', flexDirection: 'column' as const, gap: 4 },
+  chatRow: { display: 'flex', flexWrap: 'wrap' as const, alignItems: 'baseline', gap: 3, background: 'rgba(0,0,0,0.35)', backdropFilter: 'blur(4px)', borderRadius: 10, padding: '4px 9px', width: 'fit-content', maxWidth: '100%' },
+  chatUser: { fontSize: 11, fontWeight: 800, color: '#f9a8d4', flexShrink: 0 },
+  chatText: { fontSize: 11, color: '#fff', lineHeight: 1.4 },
+
+  // Barra controles
+  controls: { position: 'absolute' as const, bottom: 0, left: 0, right: 0, zIndex: 20, display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px 30px', backgroundColor: 'rgba(0,0,0,0.5)', backdropFilter: 'blur(10px)' },
+  ctrlBtn: { width: 46, height: 46, borderRadius: 23, backgroundColor: 'rgba(255,255,255,0.15)', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', cursor: 'pointer', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'background .15s' },
+  ctrlBtnRed: { backgroundColor: 'rgba(239,68,68,0.4)', borderColor: 'rgba(239,68,68,0.6)' },
+  chatInputWrap: { flex: 1, display: 'flex', alignItems: 'center', gap: 6, backgroundColor: 'rgba(255,255,255,0.12)', borderRadius: 24, padding: '10px 14px', border: '1px solid rgba(255,255,255,0.15)' },
+  chatInput: { flex: 1, background: 'none', border: 'none', color: '#fff', fontSize: 13, fontWeight: 500, outline: 'none' },
+  sendBtn: { background: '#e91e63', border: 'none', borderRadius: 16, width: 30, height: 30, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', cursor: 'pointer', flexShrink: 0 },
+  giftVideoOverlay: { position: 'fixed' as const, inset: 0, zIndex: 60, pointerEvents: 'none' as const, display: 'flex', alignItems: 'center', justifyContent: 'center' },
+  giftVideo: { maxHeight: '88vh', width: 'auto', maxWidth: 'min(95vw, 520px)', objectFit: 'contain' as const, filter: 'drop-shadow(0 12px 30px rgba(0,0,0,0.45))', mixBlendMode: 'screen', backgroundColor: 'transparent' },
+  giftVideoSourceHidden: { position: 'absolute' as const, width: 1, height: 1, opacity: 0, pointerEvents: 'none' as const },
+  giftVideoCanvas: { maxHeight: '88vh', width: 'auto', maxWidth: 'min(95vw, 520px)', objectFit: 'contain' as const, filter: 'drop-shadow(0 12px 30px rgba(0,0,0,0.45))', backgroundColor: 'transparent' },
 };

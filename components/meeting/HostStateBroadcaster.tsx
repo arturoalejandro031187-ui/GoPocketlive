@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { useMaybeRoomContext } from '@livekit/components-react';
 import { RoomEvent } from 'livekit-client';
+import type { VideoOverlayItem } from '@/lib/video-overlay-types';
+import { parsePodcastVideoOverlays } from '@/lib/video-overlay-types';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 export interface SoundboardAudio {
@@ -36,6 +38,10 @@ export interface HostUIState {
     cameraDisplayMode?: 'phone' | 'screen' | null;
     videoFilter?: string;
     wallpaperUrl?: string | null;
+    /** Si es false, no se muestra el fondo aunque haya URL (panel streamer). */
+    cameraWallpaperEnabled?: boolean;
+    /** Estado de cámara del host (para espectadores: fondo solo cuando está apagada). */
+    hostCameraOn?: boolean;
     /** Slide image URL (fallback when Supabase broadcast fails) — max 2KB */
     currentSlideImageUrl?: string | null;
     /** PDF Reader sync */
@@ -59,6 +65,8 @@ export interface HostUIState {
     podcastStudioCamSlot?: number;
     /** Beneficencia: barra de meta en overlay */
     beneficenciaGoalBarVisible?: boolean;
+    /** Podcast/beneficencia: PNG sobre el video (posición % del contenedor) */
+    podcastVideoOverlays?: VideoOverlayItem[];
     /** Gamificación: Lotería interactiva */
     loteriaCurrentCard?: string | null;
     loteriaShowBoard?: boolean;
@@ -111,6 +119,8 @@ export function HostStateBroadcaster({
     cameraDisplayMode,
     videoFilter,
     wallpaperUrl,
+    cameraWallpaperEnabled,
+    hostCameraOn,
     currentSlideImageUrl,
     pdfUrl,
     pdfName,
@@ -126,6 +136,7 @@ export function HostStateBroadcaster({
     mixerYoutubeMuted,
     podcastStudioCamSlot,
     beneficenciaGoalBarVisible,
+    podcastVideoOverlays,
     loteriaCurrentCard,
     loteriaShowBoard,
     loteriaHistory,
@@ -159,10 +170,14 @@ export function HostStateBroadcaster({
         isWhiteboardOn, isSlideModeOn, isPDFReaderOn, isScreenSharing, 
         isYouTubeOn, youtubeVideoId, activeCameraIdentity, cameraDisplayMode: cameraDisplayMode ?? null, videoFilter, 
         isYouTubeOnlyAudio,
-        wallpaperUrl, currentSlideImageUrl, pdfUrl, pdfName, pdfPage,
+        wallpaperUrl,
+        cameraWallpaperEnabled: cameraWallpaperEnabled !== false,
+        hostCameraOn: typeof hostCameraOn === 'boolean' ? hostCameraOn : true, // default true si el padre aún no pasa el flag
+        currentSlideImageUrl, pdfUrl, pdfName, pdfPage,
         studioLogoUrl, soundboardAudios, ytFloatSize, ytFloatPosition,
         mixerVoiceVolume, mixerVoiceMuted, mixerYoutubeVolume, mixerYoutubeMuted,
         podcastStudioCamSlot, beneficenciaGoalBarVisible,
+        podcastVideoOverlays: Array.isArray(podcastVideoOverlays) ? podcastVideoOverlays : [],
         loteriaCurrentCard, loteriaShowBoard, loteriaHistory,
         loteriaMaxPlayers: Math.max(1, Math.min(24, Number(loteriaMaxPlayers) > 0 ? Number(loteriaMaxPlayers) : 10)),
         loteriaPlayers,
@@ -192,10 +207,14 @@ export function HostStateBroadcaster({
             isWhiteboardOn, isSlideModeOn, isPDFReaderOn, isScreenSharing, 
             isYouTubeOn, youtubeVideoId, activeCameraIdentity, cameraDisplayMode: cameraDisplayMode ?? null, videoFilter, 
             isYouTubeOnlyAudio,
-            wallpaperUrl, currentSlideImageUrl, pdfUrl, pdfName, pdfPage,
+            wallpaperUrl,
+            cameraWallpaperEnabled: cameraWallpaperEnabled !== false,
+            hostCameraOn: typeof hostCameraOn === 'boolean' ? hostCameraOn : true,
+            currentSlideImageUrl, pdfUrl, pdfName, pdfPage,
             studioLogoUrl, soundboardAudios, ytFloatSize, ytFloatPosition,
             mixerVoiceVolume, mixerVoiceMuted, mixerYoutubeVolume, mixerYoutubeMuted,
             podcastStudioCamSlot, beneficenciaGoalBarVisible,
+            podcastVideoOverlays: Array.isArray(podcastVideoOverlays) ? podcastVideoOverlays : [],
             loteriaCurrentCard, loteriaShowBoard, loteriaHistory,
             loteriaMaxPlayers: Math.max(1, Math.min(24, Number(loteriaMaxPlayers) > 0 ? Number(loteriaMaxPlayers) : 10)),
             loteriaPlayers,
@@ -217,7 +236,7 @@ export function HostStateBroadcaster({
             bingoWinOrder: Array.isArray(bingoWinOrder) ? bingoWinOrder : [],
             bingoPrizes: Array.isArray(bingoPrizes) ? bingoPrizes : [],
         };
-    }, [isWhiteboardOn, isSlideModeOn, isPDFReaderOn, isScreenSharing, isYouTubeOn, youtubeVideoId, activeCameraIdentity, cameraDisplayMode, videoFilter, isYouTubeOnlyAudio, wallpaperUrl, currentSlideImageUrl, pdfUrl, pdfName, pdfPage, studioLogoUrl, soundboardAudios, ytFloatSize, ytFloatPosition, mixerVoiceVolume, mixerVoiceMuted, mixerYoutubeVolume, mixerYoutubeMuted, podcastStudioCamSlot, beneficenciaGoalBarVisible, loteriaCurrentCard, loteriaShowBoard, loteriaHistory, loteriaMaxPlayers, loteriaPlayers, loteriaRegistrationOpen, loteriaCartonSeeds, loteriaPlayerMarks, loteriaGameMode, loteriaLayoutMode, loteriaWinOrder, loteriaPrizes, bingoCurrentBall, bingoShowBoard, bingoHistory, bingoMaxPlayers, bingoPlayers, bingoRegistrationOpen, bingoCartonSeeds, bingoPlayerMarks, bingoGameMode, bingoLayoutMode, bingoWinOrder, bingoPrizes]);
+    }, [isWhiteboardOn, isSlideModeOn, isPDFReaderOn, isScreenSharing, isYouTubeOn, youtubeVideoId, activeCameraIdentity, cameraDisplayMode, videoFilter, isYouTubeOnlyAudio, wallpaperUrl, cameraWallpaperEnabled, hostCameraOn, currentSlideImageUrl, pdfUrl, pdfName, pdfPage, studioLogoUrl, soundboardAudios, ytFloatSize, ytFloatPosition, mixerVoiceVolume, mixerVoiceMuted, mixerYoutubeVolume, mixerYoutubeMuted, podcastStudioCamSlot, beneficenciaGoalBarVisible, podcastVideoOverlays, loteriaCurrentCard, loteriaShowBoard, loteriaHistory, loteriaMaxPlayers, loteriaPlayers, loteriaRegistrationOpen, loteriaCartonSeeds, loteriaPlayerMarks, loteriaGameMode, loteriaLayoutMode, loteriaWinOrder, loteriaPrizes, bingoCurrentBall, bingoShowBoard, bingoHistory, bingoMaxPlayers, bingoPlayers, bingoRegistrationOpen, bingoCartonSeeds, bingoPlayerMarks, bingoGameMode, bingoLayoutMode, bingoWinOrder, bingoPrizes]);
 
     const broadcastState = useCallback((state: HostUIState) => {
         if (!room) return;
@@ -243,11 +262,15 @@ export function HostStateBroadcaster({
             isWhiteboardOn, isSlideModeOn, isPDFReaderOn: !!isPDFReaderOn, 
             isScreenSharing, isYouTubeOn, youtubeVideoId, activeCameraIdentity, 
             cameraDisplayMode: cameraDisplayMode ?? null,
-            videoFilter, wallpaperUrl, currentSlideImageUrl,
+            videoFilter, wallpaperUrl,
+            cameraWallpaperEnabled: cameraWallpaperEnabled !== false,
+            hostCameraOn: typeof hostCameraOn === 'boolean' ? hostCameraOn : true,
+            currentSlideImageUrl,
             pdfUrl, pdfName, pdfPage, isYouTubeOnlyAudio,
             studioLogoUrl, soundboardAudios, ytFloatSize, ytFloatPosition,
             mixerVoiceVolume, mixerVoiceMuted, mixerYoutubeVolume, mixerYoutubeMuted,
             podcastStudioCamSlot, beneficenciaGoalBarVisible,
+            podcastVideoOverlays: Array.isArray(podcastVideoOverlays) ? podcastVideoOverlays : [],
             loteriaCurrentCard, loteriaShowBoard, loteriaHistory,
             loteriaMaxPlayers: Math.max(1, Math.min(24, Number(loteriaMaxPlayers) > 0 ? Number(loteriaMaxPlayers) : 10)),
             loteriaPlayers,
@@ -275,7 +298,7 @@ export function HostStateBroadcaster({
         lastStateRef.current = stateStr;
 
         broadcastState(state);
-    }, [broadcastState, isWhiteboardOn, isSlideModeOn, isPDFReaderOn, isScreenSharing, isYouTubeOn, youtubeVideoId, activeCameraIdentity, cameraDisplayMode, videoFilter, wallpaperUrl, currentSlideImageUrl, pdfUrl, pdfName, pdfPage, isYouTubeOnlyAudio, studioLogoUrl, soundboardAudios, ytFloatSize, ytFloatPosition, mixerVoiceVolume, mixerVoiceMuted, mixerYoutubeVolume, mixerYoutubeMuted, podcastStudioCamSlot, beneficenciaGoalBarVisible, loteriaCurrentCard, loteriaShowBoard, loteriaHistory, loteriaMaxPlayers, loteriaPlayers, loteriaRegistrationOpen, loteriaCartonSeeds, loteriaPlayerMarks, loteriaGameMode, loteriaLayoutMode, loteriaWinOrder, loteriaPrizes, bingoCurrentBall, bingoShowBoard, bingoHistory, bingoMaxPlayers, bingoPlayers, bingoRegistrationOpen, bingoCartonSeeds, bingoPlayerMarks, bingoGameMode, bingoLayoutMode, bingoWinOrder, bingoPrizes]);
+    }, [broadcastState, isWhiteboardOn, isSlideModeOn, isPDFReaderOn, isScreenSharing, isYouTubeOn, youtubeVideoId, activeCameraIdentity, cameraDisplayMode, videoFilter, wallpaperUrl, cameraWallpaperEnabled, hostCameraOn, currentSlideImageUrl, pdfUrl, pdfName, pdfPage, isYouTubeOnlyAudio, studioLogoUrl, soundboardAudios, ytFloatSize, ytFloatPosition, mixerVoiceVolume, mixerVoiceMuted, mixerYoutubeVolume, mixerYoutubeMuted, podcastStudioCamSlot, beneficenciaGoalBarVisible, podcastVideoOverlays, loteriaCurrentCard, loteriaShowBoard, loteriaHistory, loteriaMaxPlayers, loteriaPlayers, loteriaRegistrationOpen, loteriaCartonSeeds, loteriaPlayerMarks, loteriaGameMode, loteriaLayoutMode, loteriaWinOrder, loteriaPrizes, bingoCurrentBall, bingoShowBoard, bingoHistory, bingoMaxPlayers, bingoPlayers, bingoRegistrationOpen, bingoCartonSeeds, bingoPlayerMarks, bingoGameMode, bingoLayoutMode, bingoWinOrder, bingoPrizes]);
 
     // Late joiner support
     useEffect(() => {
@@ -331,6 +354,8 @@ export function HostStateReceiver({
                         })(),
                         videoFilter: data.videoFilter || 'none',
                         wallpaperUrl: data.wallpaperUrl || null,
+                        cameraWallpaperEnabled: data.cameraWallpaperEnabled !== false,
+                        hostCameraOn: typeof data.hostCameraOn === 'boolean' ? data.hostCameraOn : true,
                         currentSlideImageUrl: data.currentSlideImageUrl || null,
                         pdfUrl: data.pdfUrl || null,
                         pdfName: data.pdfName || null,
@@ -345,6 +370,7 @@ export function HostStateReceiver({
                         mixerYoutubeMuted: !!data.mixerYoutubeMuted,
                         podcastStudioCamSlot: typeof data.podcastStudioCamSlot === 'number' ? Math.max(0, Math.min(2, data.podcastStudioCamSlot)) : 0,
                         beneficenciaGoalBarVisible: data.beneficenciaGoalBarVisible !== false,
+                        podcastVideoOverlays: parsePodcastVideoOverlays(data.podcastVideoOverlays),
                         loteriaCurrentCard: data.loteriaCurrentCard || null,
                         loteriaShowBoard: !!data.loteriaShowBoard,
                         loteriaHistory: Array.isArray(data.loteriaHistory)

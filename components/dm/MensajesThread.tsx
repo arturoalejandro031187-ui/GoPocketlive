@@ -8,8 +8,10 @@ import { ArrowLeft, ChevronsLeft, Loader2, Paperclip, Send, Link2, X, FileText, 
 import { LinkPreviewCard } from '@/components/social/LinkPreviewCard';
 import type { LinkPreviewRecord } from '@/lib/link-preview/types';
 import { dmSenderLabel, formatDmTime } from '@/lib/dm/format';
+import { publicProfileHeadlineName } from '@/lib/social/publicDisplayName';
 import dynamic from 'next/dynamic';
 import { motion } from 'framer-motion';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
 
 const GiftReactionAnimation = dynamic(() => import('./GiftReactionAnimation').then(mod => mod.GiftReactionAnimation), { ssr: false });
 
@@ -209,6 +211,18 @@ export function MensajesThread({
     const [peerOnline, setPeerOnline] = useState<boolean | null>(null);
     const bottomRef = useRef<HTMLDivElement>(null);
     const listRef = useRef<HTMLDivElement>(null);
+    const fetchWithTimeout = useCallback(
+        async (input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 30000): Promise<Response> => {
+            const controller = new AbortController();
+            const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+            try {
+                return await fetch(input, { ...init, signal: controller.signal });
+            } finally {
+                window.clearTimeout(timer);
+            }
+        },
+        [],
+    );
 
     const threadActingOpts = useMemo(
         () => ({
@@ -237,15 +251,35 @@ export function MensajesThread({
             setMyProfile(null);
             return;
         }
-        void supabase
-            .from('profiles')
-            .select('id, full_name, nickname, avatar_url')
-            .eq('id', me)
-            .maybeSingle()
-            .then(({ data }) => {
-                if (data) setMyProfile(data as SenderSnippet);
-                else setMyProfile({ id: me, full_name: null, nickname: null, avatar_url: null });
+        void (async () => {
+            const { data: sessionData } = await supabase.auth.getSession();
+            const u = sessionData.session?.user;
+            const meta = (u?.user_metadata || {}) as Record<string, unknown>;
+            const metaName = typeof meta.full_name === 'string' ? meta.full_name.trim() : '';
+            const metaNick = typeof meta.nickname === 'string' ? meta.nickname.trim() : '';
+            const metaAvatar =
+                (typeof meta.avatar_url === 'string' && meta.avatar_url.trim()) ||
+                (typeof meta.picture === 'string' && meta.picture.trim()) ||
+                '';
+            const fromEmail = u?.email?.split('@')[0]?.trim() || '';
+
+            const { data } = await supabase
+                .from('profiles')
+                .select('id, full_name, nickname, avatar_url')
+                .eq('id', me)
+                .maybeSingle();
+
+            const full_name = data?.full_name?.trim() || metaName || null;
+            const nickname = data?.nickname?.trim() || metaNick || (fromEmail && !full_name ? fromEmail : null) || null;
+            const avatar_url = data?.avatar_url?.trim() || metaAvatar || null;
+
+            setMyProfile({
+                id: me,
+                full_name: full_name || null,
+                nickname,
+                avatar_url: avatar_url || null,
             });
+        })();
     }, [me]);
 
     useEffect(() => {
@@ -257,7 +291,7 @@ export function MensajesThread({
         let cancelled = false;
         const load = async () => {
             try {
-                const res = await fetch(`/api/dm/presence?ids=${encodeURIComponent(pid)}`, {
+                const res = await fetchWithTimeout(`/api/dm/presence?ids=${encodeURIComponent(pid)}`, {
                     headers: { authorization: `Bearer ${token}` },
                 });
                 const data = await res.json().catch(() => ({}));
@@ -273,29 +307,30 @@ export function MensajesThread({
             cancelled = true;
             window.clearInterval(iv);
         };
-    }, [token, peerProfile?.id]);
+    }, [token, peerProfile?.id, fetchWithTimeout]);
 
     const loadInitial = useCallback(async () => {
         if (!token) return;
         setLoading(true);
         try {
-            const res = await fetch(`/api/dm/conversations/${conversationId}/messages?limit=50`, {
+            const res = await fetchWithTimeout(`/api/dm/conversations/${conversationId}/messages?limit=50`, {
                 headers: { authorization: `Bearer ${token}` },
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data.error || 'Error');
             setMessages(data.messages || []);
             setNextCursor(data.nextCursor || null);
-            await fetch(`/api/dm/conversations/${conversationId}/read`, {
+            await fetchWithTimeout(`/api/dm/conversations/${conversationId}/read`, {
                 method: 'POST',
                 headers: { authorization: `Bearer ${token}` },
             });
         } catch {
+            logClientUiIssue({ eventType: 'ui_dm_thread_load_error', details: `conversation:${conversationId}` });
             setMessages([]);
         } finally {
             setLoading(false);
         }
-    }, [conversationId, token]);
+    }, [conversationId, token, fetchWithTimeout]);
 
     useEffect(() => {
         void loadInitial();
@@ -328,7 +363,7 @@ export function MensajesThread({
                     const { data: session } = await supabase.auth.getSession();
                     const tok = session.session?.access_token;
                     if (!tok) return;
-                    const res = await fetch(`/api/dm/conversations/${conversationId}/messages?limit=40`, {
+                    const res = await fetchWithTimeout(`/api/dm/conversations/${conversationId}/messages?limit=40`, {
                         headers: { authorization: `Bearer ${tok}` },
                     });
                     const j = await res.json().catch(() => ({}));
@@ -355,7 +390,7 @@ export function MensajesThread({
                         });
                     }
                     if (row.sender_id !== me) {
-                        await fetch(`/api/dm/conversations/${conversationId}/read`, {
+                        await fetchWithTimeout(`/api/dm/conversations/${conversationId}/read`, {
                             method: 'POST',
                             headers: { authorization: `Bearer ${tok}` },
                         });
@@ -367,7 +402,7 @@ export function MensajesThread({
         return () => {
             void supabaseLive.removeChannel(channel);
         };
-    }, [conversationId, me, myProfile, peerProfile, appendMessage]);
+    }, [conversationId, me, myProfile, peerProfile, appendMessage, fetchWithTimeout]);
 
     useEffect(() => {
         bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -377,7 +412,7 @@ export function MensajesThread({
         if (!token || !nextCursor || loadingMore) return;
         setLoadingMore(true);
         try {
-            const res = await fetch(
+            const res = await fetchWithTimeout(
                 `/api/dm/conversations/${conversationId}/messages?limit=40&cursor=${encodeURIComponent(nextCursor)}`,
                 { headers: { authorization: `Bearer ${token}` } }
             );
@@ -403,7 +438,7 @@ export function MensajesThread({
         if (!token) return;
         const fd = new FormData();
         fd.append('file', file);
-        const res = await fetch('/api/dm/upload', {
+        const res = await fetchWithTimeout('/api/dm/upload', {
             method: 'POST',
             headers: { authorization: `Bearer ${token}` },
             body: fd,
@@ -441,7 +476,7 @@ export function MensajesThread({
         if (!token || (!t && pending.length === 0) || sending) return;
         setSending(true);
         try {
-            const res = await fetch(`/api/dm/conversations/${conversationId}/messages`, {
+            const res = await fetchWithTimeout(`/api/dm/conversations/${conversationId}/messages`, {
                 method: 'POST',
                 headers: {
                     authorization: `Bearer ${token}`,
@@ -460,7 +495,7 @@ export function MensajesThread({
             setText('');
             setPending([]);
         } catch {
-            /* noop */
+            logClientUiIssue({ eventType: 'ui_dm_send_error', details: `conversation:${conversationId}` });
         } finally {
             setSending(false);
         }
@@ -571,7 +606,11 @@ export function MensajesThread({
                         const mine = m.sender_id === me;
                         const sender = resolveSenderSnippetForThread(m, me, myProfile, peerProfile, threadActingOpts);
                         let label = dmSenderLabel(sender);
-                        if (mine && (label === 'Usuario' || !label.trim())) label = 'Tú';
+                        if (mine) {
+                            const headline = publicProfileHeadlineName(sender);
+                            if (headline !== 'Usuario') label = headline;
+                            else if (label === 'Usuario' || !label.trim()) label = 'Tú';
+                        }
                         const profileHref = senderLinkHref(sender);
                         const avatarUrl = sender.avatar_url;
 

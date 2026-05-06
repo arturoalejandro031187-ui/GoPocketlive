@@ -9,7 +9,13 @@ import Link from 'next/link';
 import { useMentionAutocomplete, MentionDropdown } from './MentionAutocomplete';
 import { normalizeAvatarRingColor } from '@/lib/social/profileRingColor';
 import { ProfileAvatarRingFrame } from '@/components/social/ProfileAvatarRingFrame';
-import { isPostVideoFile, POST_MEDIA_FILE_ACCEPT, validatePostAttachmentFile } from '@/lib/social/postAttachmentMedia';
+import {
+    isPostVideoFile,
+    markPostVideoPosterUrl,
+    POST_MEDIA_FILE_ACCEPT,
+    validatePostAttachmentFile,
+} from '@/lib/social/postAttachmentMedia';
+import { preparePostVideoFileInBrowser } from '@/lib/social/preparePostVideoFileInBrowser';
 import { useActiveProfile } from '@/hooks/useBusinessProfile';
 import { supabase } from '@/lib/supabase/client';
 import type { LinkPreviewRecord } from '@/lib/link-preview/types';
@@ -17,6 +23,7 @@ import { extractFirstUnfurlUrl } from '@/lib/link-preview/extractFirstUnfurlUrl'
 import { LinkPreviewCard } from '@/components/social/LinkPreviewCard';
 import { PremiumEmojiPicker } from '@/components/social/PremiumEmojiPicker';
 import { FormattedText } from './FormattedText';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
 
 /** Archivo subido o sticker premium (URL pública); no mezclar `file` en stickers. */
 type ComposerPostImage = { kind: 'file'; file: File; preview: string } | { kind: 'sticker'; preview: string };
@@ -82,12 +89,16 @@ export default function CreatePostBox({
     const [focused, setFocused] = useState(false);
     const [images, setImages] = useState<ComposerPostImage[]>([]);
     const [uploading, setUploading] = useState(false);
+    /** Mensaje durante conversión ffmpeg.wasm (MP4 incompatible → H.264). */
+    const [videoTranscodeNotice, setVideoTranscodeNotice] = useState<string | null>(null);
     const [showEmojis, setShowEmojis] = useState(false);
     const [postAudience, setPostAudience] = useState<'public' | 'followers' | 'subscribers'>('public');
     const [photoSourceOpen, setPhotoSourceOpen] = useState(false);
     const [composerLinkPreview, setComposerLinkPreview] = useState<LinkPreviewRecord | null>(null);
     const [composerLinkLoading, setComposerLinkLoading] = useState(false);
     const previewAbortRef = useRef<AbortController | null>(null);
+    const previewUrlsRef = useRef<Set<string>>(new Set());
+    const emojiPopoverAnchorRef = useRef<HTMLDivElement | null>(null);
     const subscriptionEnabled = isBusinessPost ? businessSubscriptionEnabled : personalSubscriptionEnabled;
 
     useEffect(() => {
@@ -116,7 +127,7 @@ export default function CreatePostBox({
                     setComposerLinkLoading(false);
                     return;
                 }
-                const res = await fetch(`/api/link-preview?url=${encodeURIComponent(url)}`, {
+                const res = await fetchWithTimeout(`/api/link-preview?url=${encodeURIComponent(url)}`, {
                     headers: { authorization: `Bearer ${authToken}` },
                     signal: ac.signal,
                 });
@@ -134,15 +145,29 @@ export default function CreatePostBox({
     }, [body, token]);
     const showAudiencePicker = profileWallOnly && !inGroup;
 
-    const audienceSelectTitle =
-        'Público: perfil, muro global y feed social. Privado: solo tu perfil y el feed social de quienes te siguen; no en el muro global. ' +
-        (subscriptionEnabled
-            ? 'Suscriptores: solo usuarios con suscripción activa y pagada al momento (el servidor lo comprueba).'
-            : 'Suscriptores: activa suscripciones en tu perfil para usar esta opción.');
+    const audienceSelectTitle = isBusinessPost
+        ? 'Público: tu muro de negocio y el muro global de la app. En «Explorar» del feed solo lo ven quienes siguen a este negocio o tienen suscripción activa. «Privado» (seguidores): solo quienes siguen el muro del negocio. ' +
+          (subscriptionEnabled
+              ? 'Suscriptores: solo con plan activo (el servidor lo comprueba).'
+              : 'Suscriptores: activa suscripciones en el perfil del negocio para usar esta opción.')
+        : 'Público: perfil, muro global y feed social. Privado: solo tu perfil y el feed social de quienes te siguen; no en el muro global. ' +
+          (subscriptionEnabled
+              ? 'Suscriptores: solo usuarios con suscripción activa y pagada al momento (el servidor lo comprueba).'
+              : 'Suscriptores: activa suscripciones en tu perfil para usar esta opción.');
     const galleryFileRef = useRef<HTMLInputElement>(null);
     const cameraFileRef = useRef<HTMLInputElement>(null);
+    const cameraVideoFileRef = useRef<HTMLInputElement>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const offerPhotoSourceSheet = useOfferMediaSourceSheet();
+    const fetchWithTimeout = async (input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 45000): Promise<Response> => {
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            return await fetch(input, { ...init, signal: controller.signal });
+        } finally {
+            window.clearTimeout(timer);
+        }
+    };
 
     const openPhotoPicker = () => {
         if (offerPhotoSourceSheet) setPhotoSourceOpen(true);
@@ -162,7 +187,8 @@ export default function CreatePostBox({
     const placeholderFirstName = (finalDisplayName.split(/\s+/).filter(Boolean)[0] || finalDisplayName || 'Usuario').trim();
     const initial = (finalDisplayName[0] || 'U').toUpperCase();
     const isExpanded = focused || body.trim().length > 0 || images.length > 0;
-    const canSubmit = (body.trim().length > 0 || images.length > 0) && !uploading;
+    const canSubmit =
+        (body.trim().length > 0 || images.length > 0) && !uploading && !videoTranscodeNotice;
     const composerRingVariant = finalRingColor !== undefined ? 'profile' : 'composerPlaceholder';
     const composerRingColorKey = normalizeAvatarRingColor(finalRingColor);
 
@@ -175,8 +201,11 @@ export default function CreatePostBox({
     const emojiPopoverWrapClass =
         'absolute left-1/2 bottom-full z-[120] mb-3 max-w-[min(100vw-1rem,340px)] -translate-x-1/2 animate-in slide-in-from-bottom-2 zoom-in-95 duration-100';
 
-
     const handleFiles = (files: FileList | null) => {
+        void handleFilesAsync(files);
+    };
+
+    const handleFilesAsync = async (files: FileList | null) => {
         if (!files) return;
         const remaining = 15 - images.length;
         const picked = Array.from(files);
@@ -199,7 +228,19 @@ export default function CreatePostBox({
                     if (!firstReject) firstReject = 'Solo se permite un máximo de 1 vídeo por publicación.';
                     continue;
                 }
+                const prepared = await preparePostVideoFileInBrowser(file, setVideoTranscodeNotice);
+                if (!prepared.ok) {
+                    rejectCount += 1;
+                    if (!firstReject) firstReject = prepared.error;
+                    continue;
+                }
                 currentVideosCount++;
+                accepted.push({
+                    kind: 'file',
+                    file: prepared.file,
+                    preview: URL.createObjectURL(prepared.file),
+                });
+                continue;
             }
             accepted.push({ kind: 'file', file, preview: URL.createObjectURL(file) });
         }
@@ -208,21 +249,28 @@ export default function CreatePostBox({
         }
         const newFiles = accepted.slice(0, remaining);
         if (newFiles.length === 0) return;
-        setImages(p => [...p, ...newFiles]);
+        setImages((p) => [...p, ...newFiles]);
         setFocused(true);
     };
 
     const removeImage = (idx: number) => {
-        setImages(p => p.filter((_, i) => i !== idx));
+        setImages((prev) => {
+            const item = prev[idx];
+            if (item?.kind === 'file' && item.preview.startsWith('blob:')) {
+                URL.revokeObjectURL(item.preview);
+            }
+            return prev.filter((_, i) => i !== idx);
+        });
     };
 
-    const looksLikeVideoByName = (name: string): boolean => /\.(mp4|webm|ogg)$/i.test(name.trim());
+    const looksLikeVideoByName = (name: string): boolean =>
+        /\.(mp4|mov|m4v|3gp|3gpp|3g2|webm|ogg|ogv)$/i.test(name.trim());
 
     const uploadPostVideoViaServerFallback = async (file: File, authToken: string): Promise<string> => {
         const form = new FormData();
         form.append('purpose', 'post');
         form.append('files', file);
-        const res = await fetch('/api/social/upload', {
+        const res = await fetchWithTimeout('/api/social/upload', {
             method: 'POST',
             headers: { authorization: `Bearer ${authToken}` },
             body: form,
@@ -235,7 +283,7 @@ export default function CreatePostBox({
     };
 
     const uploadPostVideoDirectToR2 = async (file: File, authToken: string): Promise<string> => {
-        const initRes = await fetch('/api/social/upload/direct/init', {
+        const initRes = await fetchWithTimeout('/api/social/upload/direct/init', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -253,13 +301,13 @@ export default function CreatePostBox({
         }
 
         try {
-            const putRes = await fetch(initData.uploadUrl as string, {
+            const putRes = await fetchWithTimeout(initData.uploadUrl as string, {
                 method: 'PUT',
                 headers: {
                     'Content-Type': (initData.contentType as string) || file.type || 'application/octet-stream',
                 },
                 body: file,
-            });
+            }, 120000);
             if (!putRes.ok) {
                 throw new Error(`R2 rechazó el archivo ${file.name} (${putRes.status})`);
             }
@@ -269,7 +317,7 @@ export default function CreatePostBox({
             return uploadPostVideoViaServerFallback(file, authToken);
         }
 
-        const completeRes = await fetch('/api/social/upload/direct/complete', {
+        const completeRes = await fetchWithTimeout('/api/social/upload/direct/complete', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -283,6 +331,84 @@ export default function CreatePostBox({
         }
 
         return completeData.url as string;
+    };
+
+    const generateVideoPosterFromFile = async (file: File): Promise<File | null> => {
+        if (typeof window === 'undefined') return null;
+        const blobUrl = URL.createObjectURL(file);
+        try {
+            const video = document.createElement('video');
+            video.preload = 'metadata';
+            video.muted = true;
+            video.playsInline = true;
+            video.src = blobUrl;
+
+            await new Promise<void>((resolve, reject) => {
+                const timeout = window.setTimeout(() => {
+                    cleanupListeners();
+                    reject(new Error('poster_load_timeout'));
+                }, 4000);
+                const cleanupListeners = () => {
+                    window.clearTimeout(timeout);
+                    video.removeEventListener('loadeddata', onLoaded);
+                    video.removeEventListener('error', onErr);
+                };
+                const onLoaded = () => resolve();
+                const onErr = () => reject(new Error('No se pudo leer el video'));
+                const wrappedLoaded = () => {
+                    cleanupListeners();
+                    onLoaded();
+                };
+                const wrappedErr = () => {
+                    cleanupListeners();
+                    onErr();
+                };
+                video.addEventListener('loadeddata', wrappedLoaded, { once: true });
+                video.addEventListener('error', wrappedErr, { once: true });
+            });
+
+            const targetTime = Number.isFinite(video.duration) && video.duration > 1 ? 1 : 0;
+            if (targetTime > 0) {
+                video.currentTime = targetTime;
+                await new Promise<void>((resolve) => {
+                    const timeout = window.setTimeout(resolve, 500);
+                    const onSeeked = () => resolve();
+                    const wrappedSeeked = () => {
+                        window.clearTimeout(timeout);
+                        resolve();
+                    };
+                    video.addEventListener('seeked', wrappedSeeked, { once: true });
+                });
+            }
+
+            const vw = Math.max(1, video.videoWidth || 0);
+            const vh = Math.max(1, video.videoHeight || 0);
+            if (!vw || !vh) return null;
+            const maxW = 1280;
+            const scale = Math.min(1, maxW / vw);
+            const cw = Math.max(1, Math.round(vw * scale));
+            const ch = Math.max(1, Math.round(vh * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = cw;
+            canvas.height = ch;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return null;
+            ctx.drawImage(video, 0, 0, cw, ch);
+
+            const blob = await new Promise<Blob | null>((resolve) =>
+                canvas.toBlob(resolve, 'image/jpeg', 0.86)
+            );
+            if (!blob || blob.size === 0) return null;
+            return new File([blob], `${file.name.replace(/\.[^.]+$/, '')}-poster.jpg`, {
+                type: 'image/jpeg',
+            });
+        } catch {
+            // En iOS/Android algunos códecs no permiten decodificar frame local.
+            // No debemos bloquear el publish: simplemente publicar sin poster.
+            return null;
+        } finally {
+            URL.revokeObjectURL(blobUrl);
+        }
     };
 
     const handleSubmit = async () => {
@@ -311,17 +437,34 @@ export default function CreatePostBox({
             try {
                 // Upload files individually or in small batches to prevent 413 Payload Too Large on Vercel
                 const uploadPromises = images.map(async (row) => {
-                    if (row.kind === 'sticker') return row.preview;
+                    if (row.kind === 'sticker') return [row.preview];
 
                     const { file } = row;
                     if (isPostVideoFile(file)) {
-                        return uploadPostVideoDirectToR2(file, authToken);
+                        const videoUrl = await uploadPostVideoDirectToR2(file, authToken);
+                        let posterMarkedUrl: string | null = null;
+                        const posterFile = await generateVideoPosterFromFile(file);
+                        if (posterFile) {
+                            const formPoster = new FormData();
+                            formPoster.append('purpose', 'post');
+                            formPoster.append('files', posterFile);
+                            const posterRes = await fetchWithTimeout('/api/social/upload', {
+                                method: 'POST',
+                                headers: { authorization: `Bearer ${authToken}` },
+                                body: formPoster,
+                            });
+                            const posterData = await posterRes.json().catch(() => ({} as any));
+                            if (posterRes.ok && Array.isArray(posterData?.urls) && posterData.urls[0]) {
+                                posterMarkedUrl = markPostVideoPosterUrl(String(posterData.urls[0]));
+                            }
+                        }
+                        return posterMarkedUrl ? [videoUrl, posterMarkedUrl] : [videoUrl];
                     }
 
                     const form = new FormData();
                     form.append('purpose', 'post');
                     form.append('files', file);
-                    const res = await fetch('/api/social/upload', {
+                    const res = await fetchWithTimeout('/api/social/upload', {
                         method: 'POST',
                         headers: { authorization: `Bearer ${authToken}` },
                         body: form,
@@ -330,7 +473,7 @@ export default function CreatePostBox({
                     if (!res.ok) {
                         // Fallback de seguridad: si el nombre parece vídeo, reintentar SIEMPRE por flujo directo R2.
                         if (looksLikeVideoByName(file.name)) {
-                            return uploadPostVideoDirectToR2(file, authToken);
+                            return [await uploadPostVideoDirectToR2(file, authToken)];
                         }
                         let errText = 'Error de red';
                         if (res.status === 413) {
@@ -352,12 +495,12 @@ export default function CreatePostBox({
                     if (!data.urls || data.urls.length === 0) {
                         throw new Error(`El archivo ${file.name} no regresó enlaces URL.`);
                     }
-                    return data.urls[0] as string;
+                    return [data.urls[0] as string];
                 });
 
                 const settled = await Promise.allSettled(uploadPromises);
                 const failures = settled.filter(r => r.status === 'rejected');
-                const successes = settled.filter(r => r.status === 'fulfilled') as PromiseFulfilledResult<string>[];
+                const successes = settled.filter(r => r.status === 'fulfilled') as PromiseFulfilledResult<string[]>[];
 
                 if (failures.length > 0) {
                     const errReasons = failures.map(r => (r as PromiseRejectedResult).reason.message).join('\n');
@@ -370,7 +513,7 @@ export default function CreatePostBox({
                     }
                 }
 
-                uploadedUrls = successes.map(s => s.value);
+                uploadedUrls = successes.flatMap(s => s.value);
                 
                 if (!body.trim() && uploadedUrls.length === 0) {
                     alert('No se pudo subir ningún archivo y no hay texto. Operación cancelada.');
@@ -385,41 +528,51 @@ export default function CreatePostBox({
         }
 
         // Create post
-        const res = await fetch('/api/social/posts', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', authorization: `Bearer ${authToken}` },
-            body: JSON.stringify({
-                body: body.trim(),
-                images: uploadedUrls,
-                ...(inGroup ? { community_id: communityId } : {}),
-                ...(isBusinessPost ? { business_profile_id: effectiveBusiness!.id } : {}),
-                ...(showAudiencePicker ? { post_audience: postAudience } : {}),
-            }),
-        });
-        const data = await res.json();
+        try {
+            const res = await fetchWithTimeout('/api/social/posts', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', authorization: `Bearer ${authToken}` },
+                body: JSON.stringify({
+                    body: body.trim(),
+                    images: uploadedUrls,
+                    ...(inGroup ? { community_id: communityId } : {}),
+                    ...(isBusinessPost ? { business_profile_id: effectiveBusiness!.id } : {}),
+                    ...(showAudiencePicker ? { post_audience: postAudience } : {}),
+                }),
+            });
+            const data = await res.json().catch(() => ({} as any));
 
-        if (res.ok && data.post) {
-            if (data.post.status === 'pending') {
-                alert('Tu publicación ha sido enviada a un administrador para su aprobación.');
+            if (res.ok && data.post) {
+                if (data.post.status === 'pending') {
+                    alert('Tu publicación ha sido enviada a un administrador para su aprobación.');
+                } else {
+                    onPost(data.post);
+                }
+                for (const url of previewUrlsRef.current) URL.revokeObjectURL(url);
+                previewUrlsRef.current.clear();
+                setBody('');
+                setImages([]);
+                setComposerLinkPreview(null);
+                setFocused(false);
+                setPostAudience('public');
             } else {
-                onPost(data.post);
+                const msg =
+                    res.status === 401
+                        ? 'Sesión no válida o expirada. Recarga la página o vuelve a iniciar sesión.'
+                        : data.error || 'Error al publicar. Intenta de nuevo.';
+                alert(msg);
             }
-            setBody('');
-            setImages([]);
-            setComposerLinkPreview(null);
-            setFocused(false);
-            setPostAudience('public');
-        } else {
-            const msg =
-                res.status === 401
-                    ? 'Sesión no válida o expirada. Recarga la página o vuelve a iniciar sesión.'
-                    : data.error || 'Error al publicar. Intenta de nuevo.';
-            alert(msg);
+        } catch {
+            logClientUiIssue({ eventType: 'ui_create_post_error' });
+            alert('Error de red al publicar. Intenta de nuevo.');
+        } finally {
+            setUploading(false);
         }
-        setUploading(false);
     };
 
     const handleCancel = () => {
+        for (const url of previewUrlsRef.current) URL.revokeObjectURL(url);
+        previewUrlsRef.current.clear();
         setBody('');
         setImages([]);
         setComposerLinkPreview(null);
@@ -427,6 +580,26 @@ export default function CreatePostBox({
         setShowEmojis(false);
         setPostAudience('public');
     };
+
+    useEffect(() => {
+        const next = new Set<string>();
+        for (const item of images) {
+            if (item.kind === 'file' && item.preview.startsWith('blob:')) {
+                next.add(item.preview);
+            }
+        }
+        for (const previous of previewUrlsRef.current) {
+            if (!next.has(previous)) URL.revokeObjectURL(previous);
+        }
+        previewUrlsRef.current = next;
+    }, [images]);
+
+    useEffect(() => {
+        return () => {
+            for (const url of previewUrlsRef.current) URL.revokeObjectURL(url);
+            previewUrlsRef.current.clear();
+        };
+    }, []);
 
     const appendEmojiFromPicker = (emoji: string) => {
         const textarea = textareaRef.current;
@@ -443,10 +616,27 @@ export default function CreatePostBox({
                 textarea.setSelectionRange(newPos, newPos);
             }, 10);
         }
-        setShowEmojis(false);
         setFocused(true);
     };
 
+    useEffect(() => {
+        if (!showEmojis) return;
+        const onPointerDown = (ev: PointerEvent) => {
+            const root = emojiPopoverAnchorRef.current;
+            if (root && !root.contains(ev.target as Node)) {
+                setShowEmojis(false);
+            }
+        };
+        const onKeyDown = (ev: KeyboardEvent) => {
+            if (ev.key === 'Escape') setShowEmojis(false);
+        };
+        document.addEventListener('pointerdown', onPointerDown, true);
+        document.addEventListener('keydown', onKeyDown, true);
+        return () => {
+            document.removeEventListener('pointerdown', onPointerDown, true);
+            document.removeEventListener('keydown', onKeyDown, true);
+        };
+    }, [showEmojis]);
 
     const handleTagClick = (e: React.MouseEvent) => {
         e.preventDefault();
@@ -471,6 +661,26 @@ export default function CreatePostBox({
             textarea.focus();
             textarea.setSelectionRange(newPos, newPos);
         }, 0);
+    };
+
+    const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+        const items = e.clipboardData?.items;
+        if (!items) return;
+        
+        const files: File[] = [];
+        for (let i = 0; i < items.length; i++) {
+            if (items[i].type.startsWith('image/')) {
+                const file = items[i].getAsFile();
+                if (file) files.push(file);
+            }
+        }
+        
+        if (files.length > 0) {
+            e.preventDefault();
+            const dt = new DataTransfer();
+            files.forEach(f => dt.items.add(f));
+            void handleFilesAsync(dt.files);
+        }
     };
 
     return (
@@ -546,6 +756,7 @@ export default function CreatePostBox({
                             onFocus={() => setFocused(true)}
                             onChange={handleMentionChange}
                             onKeyDown={handleMentionKeyDown}
+                            onPaste={handlePaste}
                             placeholder={
                                 inGroup
                                     ? `¿Qué quieres compartir con el grupo${communityName ? ` «${communityName}»` : ''}?`
@@ -602,6 +813,12 @@ export default function CreatePostBox({
             {/* Expandable body tools */}
             {isExpanded && (
                 <div className="pl-[52px] mt-3 space-y-3">
+                    {videoTranscodeNotice ? (
+                        <div className="flex items-start gap-2 rounded-xl border border-amber-100 bg-amber-50 px-3 py-2.5 text-xs leading-snug text-amber-950">
+                            <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin" aria-hidden />
+                            <span>{videoTranscodeNotice}</span>
+                        </div>
+                    ) : null}
                     {/* Image previews */}
                     {images.length > 0 && (
                         <div className={`grid gap-3 rounded-xl ${images.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
@@ -660,7 +877,18 @@ export default function CreatePostBox({
                             <input
                                 ref={cameraFileRef}
                                 type="file"
-                                accept={POST_MEDIA_FILE_ACCEPT}
+                                accept="image/*"
+                                capture="environment"
+                                className="hidden"
+                                onChange={(e) => {
+                                    handleFiles(e.target.files);
+                                    e.target.value = '';
+                                }}
+                            />
+                            <input
+                                ref={cameraVideoFileRef}
+                                type="file"
+                                accept="video/*,.mp4,.mov,.m4v,.3gp,.3gpp,.3g2,.webm,.ogg,.ogv"
                                 capture="environment"
                                 className="hidden"
                                 onChange={(e) => {
@@ -678,7 +906,7 @@ export default function CreatePostBox({
                                 <span className="hidden sm:inline">Foto / vídeo{images.length > 0 ? ` (${images.length}/15)` : ''}</span>
                             </button>
                             
-                            <div className="relative z-[130] shrink-0">
+                            <div ref={emojiPopoverAnchorRef} className="relative z-[130] shrink-0">
                                 <button
                                     type="button"
                                     onClick={(e) => {
@@ -712,9 +940,9 @@ export default function CreatePostBox({
                             </button>
 
                             <Link
-                                href="/live/preview?event_type=venta_live"
+                                href="/live/go"
                                 className={`${toolbarActionClass} no-underline`}
-                                title="Iniciar transmisión (estudio)"
+                                title="Iniciar transmisión"
                             >
                                 <Video className={toolbarIconClass} />
                                 <span className="hidden sm:inline">En vivo</span>
@@ -751,7 +979,7 @@ export default function CreatePostBox({
                         <ImageIcon className={toolbarIconClass} /> <span className="hidden sm:inline">Foto / video</span>
                     </button>
 
-                    <div className="relative z-[130] flex min-w-0 flex-1 justify-center overflow-visible">
+                    <div ref={emojiPopoverAnchorRef} className="relative z-[130] flex min-w-0 flex-1 justify-center overflow-visible">
                         <button
                             type="button"
                             onClick={(e) => {
@@ -783,7 +1011,7 @@ export default function CreatePostBox({
                         <AtSign className={toolbarIconClass} /> <span className="hidden sm:inline">Etiquetar</span>
                     </button>
 
-                    <Link href="/live/preview?event_type=venta_live" className={`${quickBarActionClass} no-underline`} title="Iniciar transmisión (estudio)">
+                    <Link href="/live/go" className={`${quickBarActionClass} no-underline`} title="Iniciar transmisión">
                         <Video className={toolbarIconClass} /> <span className="hidden sm:inline">En vivo</span>
                     </Link>
                 </div>
@@ -795,6 +1023,7 @@ export default function CreatePostBox({
                 onClose={() => setPhotoSourceOpen(false)}
                 onPickGallery={() => galleryFileRef.current?.click()}
                 onPickCamera={() => cameraFileRef.current?.click()}
+                onPickCameraVideo={() => cameraVideoFileRef.current?.click()}
             />
         </div>
     );

@@ -38,6 +38,25 @@ export async function userFollowsUserId(
     return Boolean(data);
 }
 
+/** Seguidor del muro de un negocio concreto (`business_profile_follows`). */
+export async function userFollowsBusinessProfile(
+    db: SupabaseClient,
+    followerId: string,
+    businessProfileId: string
+): Promise<boolean> {
+    try {
+        const { data } = await db
+            .from('business_profile_follows')
+            .select('follower_id')
+            .eq('follower_id', followerId)
+            .eq('business_profile_id', businessProfileId)
+            .maybeSingle();
+        return Boolean(data);
+    } catch {
+        return false;
+    }
+}
+
 export async function getActiveUserProfileSubscription(
     db: SupabaseClient,
     profileUserId: string,
@@ -119,7 +138,7 @@ export async function filterBusinessWallPostsForViewer<T extends PostAudienceRow
     let isFollower = false;
     let isSubscriber = false;
     if (viewerUserId && !isOwner) {
-        isFollower = await userFollowsUserId(db, viewerUserId, ownerId);
+        isFollower = await userFollowsBusinessProfile(db, viewerUserId, businessProfileId);
         isSubscriber = Boolean(await getActiveBusinessSubscription(db, businessProfileId, viewerUserId));
     }
     return rows.filter((r) =>
@@ -133,11 +152,21 @@ export async function filterBusinessWallPostsForViewer<T extends PostAudienceRow
     );
 }
 
-/** Feed global: excluye posts de negocio no visibles para el visitante. */
+export type FilterGlobalBusinessPostsOptions = {
+    /**
+     * Superficie tipo «Explorar» (feed social / discover): las publicaciones de empresa con audiencia pública
+     * no se mezclan con todo el mundo; solo quien sigue el negocio, está suscrito o es el dueño las ve.
+     * El muro público (`mode=global`) no activa esta regla.
+     */
+    requireFollowOrSubscriptionForPublicBusiness?: boolean;
+};
+
+/** Feed global / explore: excluye posts de negocio no visibles para el visitante. */
 export async function filterGlobalBusinessPostsForViewer<T extends PostAudienceRow>(
     db: SupabaseClient,
     rows: T[],
-    viewerUserId: string | null
+    viewerUserId: string | null,
+    opts?: FilterGlobalBusinessPostsOptions
 ): Promise<T[]> {
     const bizIds = [
         ...new Set(rows.map((r) => r.business_profile_id).filter((id): id is string => Boolean(id))),
@@ -154,7 +183,7 @@ export async function filterGlobalBusinessPostsForViewer<T extends PostAudienceR
 
         const nowIso = new Date().toISOString();
         let subBiz = new Set<string>();
-        const followsOwners = new Set<string>();
+        const followsBusinessProfiles = new Set<string>();
         if (viewerUserId) {
             const { data: subs } = await db
                 .from('business_profile_subscriptions')
@@ -165,18 +194,23 @@ export async function filterGlobalBusinessPostsForViewer<T extends PostAudienceR
                 .in('business_profile_id', bizIds);
             subBiz = new Set((subs || []).map((s: { business_profile_id: string }) => s.business_profile_id));
 
-            const ownerIds = [...new Set(Object.values(ownerByBiz))];
-            if (ownerIds.length > 0) {
-                const { data: fols } = await db
-                    .from('social_follows')
-                    .select('following_id')
-                    .eq('follower_id', viewerUserId)
-                    .in('following_id', ownerIds);
-                for (const f of fols || []) {
-                    followsOwners.add(String((f as { following_id: string }).following_id));
+            if (bizIds.length > 0) {
+                try {
+                    const { data: bizFols } = await db
+                        .from('business_profile_follows')
+                        .select('business_profile_id')
+                        .eq('follower_id', viewerUserId)
+                        .in('business_profile_id', bizIds);
+                    for (const f of bizFols || []) {
+                        followsBusinessProfiles.add(String((f as { business_profile_id: string }).business_profile_id));
+                    }
+                } catch {
+                    /* tabla puede no existir en entornos antiguos */
                 }
             }
         }
+
+        const strictPublicBiz = Boolean(opts?.requireFollowOrSubscriptionForPublicBusiness);
 
         afterBizFilter = rows.filter((r) => {
             const bp = r.business_profile_id;
@@ -184,10 +218,15 @@ export async function filterGlobalBusinessPostsForViewer<T extends PostAudienceR
             const owner = ownerByBiz[bp];
             if (!owner) return true;
             const aud = (r.post_audience || 'public') as BusinessPostAudience;
-            if (aud === 'public' || !aud) return true;
+            if (aud === 'public' || !aud) {
+                if (!strictPublicBiz) return true;
+                if (!viewerUserId) return false;
+                if (viewerUserId === owner) return true;
+                return followsBusinessProfiles.has(bp) || subBiz.has(bp);
+            }
             if (!viewerUserId) return false;
             if (viewerUserId === owner) return true;
-            if (aud === 'followers') return followsOwners.has(owner);
+            if (aud === 'followers') return followsBusinessProfiles.has(bp);
             if (aud === 'subscribers') return subBiz.has(bp);
             return true;
         });

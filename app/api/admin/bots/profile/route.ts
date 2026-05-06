@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireGlobalOrStaffMenuApi } from '@/lib/admin/requireGlobalAdminApi';
 import { supabaseAdminLive } from '@/lib/supabase/multi-client';
+import { assertUserIsPlatformBot } from '@/lib/admin/botProfileGuard';
 
 export async function POST(req: NextRequest) {
     try {
@@ -12,6 +13,15 @@ export async function POST(req: NextRequest) {
         if (!botId) {
             return NextResponse.json({ error: 'Se requiere botId' }, { status: 400 });
         }
+
+        const botIdNorm = String(botId).trim().toLowerCase();
+        if (!/^[0-9a-f-]{36}$/i.test(botIdNorm)) {
+            return NextResponse.json({ error: 'botId inválido' }, { status: 400 });
+        }
+
+        const db = supabaseAdminLive();
+        const botErr = await assertUserIsPlatformBot(db, botIdNorm);
+        if (botErr) return botErr;
 
         const updates: any = {};
         if (avatar_url !== undefined) updates.avatar_url = avatar_url;
@@ -25,10 +35,7 @@ export async function POST(req: NextRequest) {
 
         updates.updated_at = new Date().toISOString();
 
-        const { error } = await supabaseAdminLive()
-            .from('profiles')
-            .update(updates)
-            .eq('id', botId);
+        const { error } = await db.from('profiles').update(updates).eq('id', botIdNorm);
 
         if (error) throw error;
 

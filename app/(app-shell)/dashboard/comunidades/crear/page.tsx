@@ -13,6 +13,8 @@ import {
     COMMUNITY_ENGINE_TERMS_VERSION,
 } from '@/lib/communities/engineTerms';
 
+export const dynamic = 'force-dynamic';
+
 function clamp01(v: unknown) {
     const n = typeof v === 'number' ? v : Number(v);
     if (!Number.isFinite(n)) return 0.5;
@@ -129,7 +131,7 @@ export default function CrearComunidadPage() {
     if (loading) {
         return (
             <div className="min-h-[50vh] flex items-center justify-center bg-[#F0F2F5]">
-                <Loader2 className="w-8 h-8 animate-spin text-pink-600" />
+                <Loader2 className="w-8 h-8 animate-spin adm-icon" />
             </div>
         );
     }
@@ -139,14 +141,14 @@ export default function CrearComunidadPage() {
             <div className="max-w-2xl mx-auto px-4 pt-6">
                 <Link
                     href="/dashboard"
-                    className="inline-flex items-center gap-2 text-sm font-semibold text-gray-600 hover:text-pink-600 mb-4"
+                    className="inline-flex items-center gap-2 text-sm font-semibold text-gray-600 hover:text-[color:var(--admin-p-text)] mb-4"
                 >
                     <ArrowLeft className="w-4 h-4" />
                     Volver al feed
                 </Link>
 
                 <div className="flex items-center gap-3 mb-2">
-                    <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-pink-500 to-rose-600 flex items-center justify-center shadow-md">
+                    <div className="w-11 h-11 rounded-xl adm-gradient-br flex items-center justify-center shadow-md">
                         <Users className="w-6 h-6 text-white" />
                     </div>
                     <div>
@@ -159,13 +161,26 @@ export default function CrearComunidadPage() {
                 </div>
 
                 <form onSubmit={handleSubmit} className="space-y-6">
-                    <div className="relative w-full aspect-[3/1] max-h-[280px] rounded-2xl overflow-hidden bg-gradient-to-br from-red-600 via-pink-600 to-orange-500 shadow-md border border-gray-100">
+                    <div className="relative w-full rounded-2xl overflow-hidden adm-gradient-br shadow-md border border-gray-100 group">
+                        {/* Aspect Ratio Spacer (3:1) */}
+                        <div style={{ paddingTop: '33.3333%' }} />
+
+                        <div className="absolute inset-0 w-full h-full">
+
                         {displayCover ? (
                             <img
                                 src={displayCover}
                                 alt="Portada de la comunidad"
-                                className="w-full h-full object-cover"
-                                style={{ objectPosition: `${focalX * 100}% ${focalY * 100}%` }}
+                                draggable={false}
+                                onDragStart={(e) => e.preventDefault()}
+                                className="w-full h-full object-cover motion-reduce:transition-none pointer-events-none select-none"
+                                style={{
+                                    objectPosition: `${(focalX * 100).toFixed(2)}% ${(focalY * 100).toFixed(2)}%`,
+                                    objectFit: 'cover',
+                                    willChange: 'object-position',
+                                    WebkitUserDrag: 'none',
+                                    userSelect: 'none',
+                                }}
                             />
                         ) : (
                             <div className="w-full h-full flex flex-col items-center justify-center gap-2">
@@ -193,12 +208,16 @@ export default function CrearComunidadPage() {
                         )}
 
                         {displayCover && token && showFocal && (
-                            <div className="absolute bottom-3 left-3 max-w-[min(100%,280px)] z-10">
+                            <div className="pointer-events-auto absolute bottom-2 left-2 z-10 max-h-[calc(100%-8px)] max-w-[min(100%,220px)] overflow-x-hidden overflow-y-auto overscroll-contain">
                                 <CoverFocalSlider
                                     valueX={focalX}
                                     valueY={focalY}
                                     token={token}
                                     persistToServer={false}
+                                    onPreview={(x, y) => {
+                                        setFocalX(clamp01(x));
+                                        setFocalY(clamp01(y));
+                                    }}
                                     onFocalChange={(x, y) => {
                                         setFocalX(clamp01(x));
                                         setFocalY(clamp01(y));
@@ -208,12 +227,12 @@ export default function CrearComunidadPage() {
                             </div>
                         )}
 
-                        <div className="absolute bottom-3 right-3 flex flex-col items-end gap-1 z-[8]">
+                        <div className="pointer-events-none absolute bottom-3 right-3 z-[8] flex flex-col items-end gap-1">
                             {displayCover && !showFocal && (
                                 <button
                                     type="button"
                                     onClick={() => setShowFocal(true)}
-                                    className="bg-black/50 hover:bg-black/70 backdrop-blur text-white text-[11px] font-semibold px-3 py-1.5 rounded-xl border border-white/20"
+                                    className="pointer-events-auto bg-black/50 hover:bg-black/70 backdrop-blur text-white text-[11px] font-semibold px-3 py-1.5 rounded-xl border border-white/20"
                                 >
                                     Encuadrar
                                 </button>
@@ -233,7 +252,7 @@ export default function CrearComunidadPage() {
                                 type="button"
                                 onClick={() => coverInputRef.current?.click()}
                                 disabled={coverUploading}
-                                className="flex items-center gap-1.5 bg-black/50 hover:bg-black/70 backdrop-blur text-white text-xs font-semibold px-3 py-2 rounded-xl border border-white/20"
+                                className="pointer-events-auto flex items-center gap-1.5 bg-black/50 hover:bg-black/70 backdrop-blur text-white text-xs font-semibold px-3 py-2 rounded-xl border border-white/20"
                             >
                                 {coverUploading ? (
                                     <>
@@ -248,6 +267,7 @@ export default function CrearComunidadPage() {
                             </button>
                         </div>
                     </div>
+                </div>
 
                     <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5 space-y-4">
                         <div>
@@ -259,7 +279,7 @@ export default function CrearComunidadPage() {
                                 onChange={(e) => setName(e.target.value)}
                                 maxLength={120}
                                 placeholder="Ej. Fans de los viernes en vivo"
-                                className="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm focus:ring-2 focus:ring-pink-500/30 focus:border-pink-500 outline-none"
+                                className="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm adm-input outline-none"
                                 required
                                 minLength={2}
                             />
@@ -275,7 +295,7 @@ export default function CrearComunidadPage() {
                                 rows={3}
                                 maxLength={2000}
                                 placeholder="De qué va el grupo…"
-                                className="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm focus:ring-2 focus:ring-pink-500/30 focus:border-pink-500 outline-none resize-y min-h-[80px]"
+                                className="w-full rounded-xl border border-gray-200 px-3 py-2.5 text-sm adm-input outline-none resize-y min-h-[80px]"
                             />
                         </div>
 
@@ -287,15 +307,20 @@ export default function CrearComunidadPage() {
                                     onClick={() => setPrivacy('public')}
                                     className={`flex items-start gap-3 rounded-xl border-2 p-3 text-left transition-all ${
                                         privacy === 'public'
-                                            ? 'border-pink-500 bg-pink-50/80'
+                                            ? 'border-[color:var(--admin-p)] gom-accent-bg-soft'
                                             : 'border-gray-100 hover:border-gray-200'
                                     }`}
                                 >
-                                    <Globe className="w-5 h-5 text-pink-600 shrink-0 mt-0.5" />
+                                    <Globe
+                                        className={`w-5 h-5 shrink-0 mt-0.5 ${
+                                            privacy === 'public' ? 'adm-icon' : 'text-gray-400'
+                                        }`}
+                                    />
                                     <div>
                                         <p className="text-sm font-bold text-gray-900">Pública</p>
                                         <p className="text-[11px] text-gray-500 mt-0.5">
-                                            Cualquiera ve la comunidad; las publicaciones pueden aparecer en el muro global.
+                                            Aparece en el carrusel «Comunidades» del inicio. Cualquiera puede ver portada y muro; las
+                                            publicaciones pueden salir en el muro global.
                                         </p>
                                     </div>
                                 </button>
@@ -304,15 +329,20 @@ export default function CrearComunidadPage() {
                                     onClick={() => setPrivacy('private')}
                                     className={`flex items-start gap-3 rounded-xl border-2 p-3 text-left transition-all ${
                                         privacy === 'private'
-                                            ? 'border-pink-500 bg-pink-50/80'
+                                            ? 'border-[color:var(--admin-p)] gom-accent-bg-soft'
                                             : 'border-gray-100 hover:border-gray-200'
                                     }`}
                                 >
-                                    <Lock className="w-5 h-5 text-pink-600 shrink-0 mt-0.5" />
+                                    <Lock
+                                        className={`w-5 h-5 shrink-0 mt-0.5 ${
+                                            privacy === 'private' ? 'adm-icon' : 'text-gray-400'
+                                        }`}
+                                    />
                                     <div>
                                         <p className="text-sm font-bold text-gray-900">Privada</p>
                                         <p className="text-[11px] text-gray-500 mt-0.5">
-                                            Solo miembros aprobados ven el contenido; nuevos solicitan ingreso.
+                                            No sale en el listado público del inicio (sí en tu carrusel si eres miembro). Portada y
+                                            descripción sí se ven para invitar; el muro solo para miembros aprobados.
                                         </p>
                                     </div>
                                 </button>
@@ -326,13 +356,13 @@ export default function CrearComunidadPage() {
                                 type="checkbox"
                                 checked={acceptedTerms}
                                 onChange={(e) => setAcceptedTerms(e.target.checked)}
-                                className="mt-1 rounded border-gray-300 text-pink-600 focus:ring-pink-500"
+                                className="mt-1 rounded border-gray-300 accent-[color:var(--admin-p)]"
                             />
                             <span className="text-sm text-gray-700">
                                 Acepto el{' '}
                                 <button
                                     type="button"
-                                    className="text-pink-600 font-bold underline"
+                                    className="adm-text font-bold underline"
                                     onClick={() => setShowTermsModal(true)}
                                 >
                                     reglamento del motor de comunidades GoPocket
@@ -345,7 +375,7 @@ export default function CrearComunidadPage() {
                     <button
                         type="submit"
                         disabled={submitting || !acceptedTerms}
-                        className="w-full py-3.5 rounded-2xl bg-[#E91E63] hover:bg-pink-700 disabled:opacity-50 disabled:pointer-events-none text-white font-bold text-sm shadow-lg transition-colors flex items-center justify-center gap-2"
+                        className="w-full py-3.5 rounded-2xl gom-accent-bg disabled:opacity-50 disabled:pointer-events-none text-white font-bold text-sm shadow-lg transition-colors flex items-center justify-center gap-2"
                     >
                         {submitting ? (
                             <>
@@ -395,7 +425,7 @@ export default function CrearComunidadPage() {
                                     setAcceptedTerms(true);
                                     setShowTermsModal(false);
                                 }}
-                                className="flex-1 py-2.5 rounded-xl bg-[#E91E63] text-white font-bold hover:bg-pink-700"
+                                className="flex-1 py-2.5 rounded-xl gom-accent-bg font-bold"
                             >
                                 Entendido y acepto
                             </button>

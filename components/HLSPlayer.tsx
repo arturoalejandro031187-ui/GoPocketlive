@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useCallback } from 'react';
 import Hls from 'hls.js';
-import { Volume2, VolumeX, PictureInPicture2 } from 'lucide-react';
+import { Volume2, VolumeX, PictureInPicture2, Cast } from 'lucide-react';
 import { extractYouTubeId } from '@/lib/utils/youtube';
 import { resolveHlsPlaybackUrl } from '@/lib/hls/resolveHlsPlaybackUrl';
 
@@ -624,6 +624,34 @@ export default function HLSPlayer({
                             <PictureInPicture2 className="w-4 h-4" />
                         </button>
                     )}
+                    {/* Cast to TV */}
+                    <button
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            const el = videoRef.current as any;
+                            if (!el) return;
+                            // AirPlay debe llamarse SINCRÓNICAMENTE (iOS Safari requiere evento de usuario confiable)
+                            if (el.webkitShowPlaybackTargetPicker) {
+                                el.webkitShowPlaybackTargetPicker();
+                                return;
+                            }
+                            if (el.remote) {
+                                void el.remote.prompt().catch((err: any) => {
+                                    if (err.name !== 'NotAllowedError') alert('No se encontraron TVs o dispositivos Cast en tu red Wi-Fi.');
+                                });
+                                return;
+                            }
+                            if (navigator.share) {
+                                void navigator.share({ title: 'GoPocket Live', url: window.location.href }).catch(() => {});
+                                return;
+                            }
+                            alert('Compartir a TV no está soportado en tu navegador. Usa Chrome para Chromecast o Safari para AirPlay.');
+                        }}
+                        className="flex items-center text-white p-1.5 rounded-lg bg-white/10 hover:bg-white/20 active:scale-95 transition-all"
+                        title="Transmitir a TV"
+                    >
+                        <Cast className="w-4 h-4" />
+                    </button>
                     {/* Volume control */}
                     <div className="flex items-center gap-1.5">
                         <button

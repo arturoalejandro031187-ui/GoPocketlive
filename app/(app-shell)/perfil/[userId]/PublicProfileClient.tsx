@@ -1,14 +1,15 @@
 'use client';
 
-import { useState, useEffect, useRef, Suspense } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, Suspense, Fragment } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase/client';
 import { supabaseLive } from '@/lib/supabase/multi-client';
 import Link from 'next/link';
-import { Radio, Users, Loader2, MapPin, Briefcase, ExternalLink, Calendar, User, Heart, Mail, BadgeCheck, Sparkles, Wallet } from 'lucide-react';
+import { Radio, Users, Loader2, MapPin, Briefcase, ExternalLink, Calendar, User, Heart, Mail, BadgeCheck, Sparkles, Wallet, Images, Play } from 'lucide-react';
 import { ContentCreatorBadgeIcon, hasContentCreatorBadge } from '@/components/social/ProfileCreatorBadge';
 import dynamic from 'next/dynamic';
 import PostCard from '@/components/social/PostCard';
+import { FeedWallAdCard, feedWallAdAfterPostIndex, useFeedWallAds } from '@/components/social/AdFeedCard';
 import { PublicLiveFeedCard } from '@/components/social/PublicLiveFeedCard';
 import { ProfileSocialCoverBanner, clampCoverFocal } from '@/components/social/ProfileSocialCoverBanner';
 import { isTrivialPublicDisplayName, publicProfileHeadlineName } from '@/lib/social/publicDisplayName';
@@ -21,6 +22,10 @@ import { actingBusinessQueryParam } from '@/lib/social/socialReactionViewer';
 import { useScrollToPostFromQuery } from '@/hooks/useScrollToPostFromQuery';
 import { getActiveUserProfileSubscription } from '@/lib/business/businessSubscription';
 import { GlobalQuickLinks } from '@/components/common/GlobalQuickLinks';
+import { LiveSidebarAd } from '@/components/live/LiveSidebarAd';
+import { DEFAULT_AVATAR_IMAGE } from '@/lib/social/defaultProfileImages';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
+import { getPostVideoPosterUrl, isPostVideoPosterUrl, isPostVideoUrl } from '@/lib/social/postAttachmentMedia';
 
 function ProfileDeepLinkPostScroll() {
     useScrollToPostFromQuery();
@@ -63,6 +68,104 @@ function readStoredBusinessHandle(): string | null {
     }
 }
 
+function postTimeMs(post: { pinned_to_profile_at?: string | null; created_at?: string | null }) {
+    const t = String(post.pinned_to_profile_at || post.created_at || '').trim();
+    const ms = t ? new Date(t).getTime() : 0;
+    return Number.isFinite(ms) ? ms : 0;
+}
+
+function sortProfilePostsPinnedFirst(posts: any[]) {
+    const arr = [...(posts || [])];
+    arr.sort((a, b) => {
+        const ap = Boolean(a?.is_pinned_to_profile);
+        const bp = Boolean(b?.is_pinned_to_profile);
+        if (ap !== bp) return ap ? -1 : 1;
+        return postTimeMs(b) - postTimeMs(a);
+    });
+    return arr;
+}
+
+const PROFILE_PHOTO_GRID_PREVIEW = 9;
+
+function stripVideoPosterSidecarForThumb(urls: string[]): string[] {
+    if (urls.length < 2) return urls;
+    const first = urls[0] || '';
+    if (!isPostVideoUrl(first)) return urls;
+    return urls.filter((u, i) => !(i > 0 && isPostVideoPosterUrl(u)));
+}
+
+/**
+ * Miniatura de video para la grilla del perfil.
+ * Si hay posterUrl: muestra directamente como <img> (sin cargar video).
+ * Si no hay poster: carga el video con preload="metadata" y salta a 0.5s
+ * en onLoadedMetadata para mostrar el primer frame real.
+ * Esto funciona en Chrome, Firefox y Safari independientemente de si la CDN
+ * soporta byte-range seeks.
+ */
+function VideoGridThumb({ src, posterUrl, className }: { src: string; posterUrl?: string; className?: string }) {
+    const ref = useRef<HTMLVideoElement>(null);
+
+    if (posterUrl) {
+        // eslint-disable-next-line @next/next/no-img-element
+        return <img src={posterUrl} alt="" className={className} />;
+    }
+
+    return (
+        <video
+            ref={ref}
+            src={src}
+            muted
+            playsInline
+            preload="metadata"
+            className={className}
+            aria-hidden
+            onLoadedMetadata={() => {
+                const el = ref.current;
+                if (el) el.currentTime = 0.5;
+            }}
+        />
+    );
+}
+
+function profileWallPostThumbMeta(images: string[] | null | undefined): { thumbUrl: string; isVideo: boolean; posterUrl?: string } | null {
+    const full = (images || []).map((x) => String(x || '').trim()).filter(Boolean);
+    if (!full.length) return null;
+    const first = full[0];
+    if (isPostVideoUrl(first)) {
+        const poster = getPostVideoPosterUrl(full, first);
+        return { thumbUrl: first, isVideo: true, posterUrl: poster || undefined };
+    }
+    const stripped = stripVideoPosterSidecarForThumb(full);
+    const vis = stripped[0];
+    if (!vis || isPostVideoPosterUrl(vis)) return null;
+    if (isPostVideoUrl(vis)) {
+        const poster = getPostVideoPosterUrl(full, vis);
+        return { thumbUrl: vis, isVideo: true, posterUrl: poster || undefined };
+    }
+    return { thumbUrl: vis, isVideo: false };
+}
+
+function mapPostsToPhotoGridItems(posts: any[]): Array<{ postId: string; thumbUrl: string; isVideo: boolean; posterUrl?: string }> {
+    const out: Array<{ postId: string; thumbUrl: string; isVideo: boolean; posterUrl?: string }> = [];
+    for (const p of posts || []) {
+        if (!p?.id) continue;
+        const meta = profileWallPostThumbMeta(p.images);
+        if (!meta) continue;
+        out.push({ postId: String(p.id), ...meta });
+    }
+    return out;
+}
+
+async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 45000): Promise<Response> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(input, { ...init, signal: controller.signal });
+    } finally {
+        window.clearTimeout(timer);
+    }
+}
+
 type PublicProfileClientProps = {
     /** Fila `profiles` ya resuelta en el servidor (UUID canónico). */
     initialProfile?: Record<string, unknown> | null;
@@ -87,6 +190,9 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
     const [currentProfile, setCurrentProfile] = useState<any>(null);
     const [token, setToken] = useState<string | null>(null);
 
+    const { visibleAds: feedWallAds, patchAd: patchFeedWallAd, trackImpression: trackFeedWallImpression, trackClick: trackFeedWallClick, hideAd: hideFeedWallAd } =
+        useFeedWallAds(token);
+
     const [profile, setProfile] = useState<any | null>(() => (serverMatchesUrl ? initialProfile : null));
     const [resolvedUuid, setResolvedUuid] = useState<string | null>(() =>
         serverMatchesUrl ? String((initialProfile as { id: string }).id) : null
@@ -94,6 +200,10 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
 
     const [posts, setPosts] = useState<any[]>([]);
     const [postsLoading, setPostsLoading] = useState(false);
+    const [photoGridItems, setPhotoGridItems] = useState<
+        Array<{ postId: string; thumbUrl: string; isVideo: boolean }>
+    >([]);
+    const [photoGridLoading, setPhotoGridLoading] = useState(false);
     const [lives, setLives] = useState<any[]>([]);
     const [loading, setLoading] = useState(() => !serverMatchesUrl);
 
@@ -127,9 +237,18 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
     );
     const [coverUploading, setCoverUploading] = useState(false);
     const [showFocalSlider, setShowFocalSlider] = useState(false);
+    /** Evita que un `init()` tardío restablezca el encuadre desde BD mientras el usuario edita. */
+    const showFocalSliderRef = useRef(false);
+    showFocalSliderRef.current = showFocalSlider;
 
     const postsLoadGen = useRef(0);
+    const photoGridLoadGen = useRef(0);
     const ensuringProfileLiveRef = useRef(false);
+
+    const adShuffleKey = useMemo(
+        () => `${posts.slice(0, 48).map((p: { id: string }) => p.id).join(',')}:${posts.length}`,
+        [posts],
+    );
 
     /** Modo empresa: nunca mostrar el muro personal (misma UX que “usar como página”). */
     useEffect(() => {
@@ -158,6 +277,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
         }
         setPosts([]);
         setPostsLoading(true);
+        setPhotoGridItems([]);
         const gen = ++postsLoadGen.current;
         const init = async () => {
             const { data: sessionData } = await supabase.auth.getSession();
@@ -165,7 +285,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
                 setCurrentUser(sessionData.session.user);
                 setToken(sessionData.session.access_token);
                 try {
-                    await fetch('/api/auth/ensure-profile', {
+                    await fetchWithTimeout('/api/auth/ensure-profile', {
                         method: 'POST',
                         headers: { authorization: `Bearer ${sessionData.session.access_token}` },
                     });
@@ -188,7 +308,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
             let prof = seeded ? { ...(initialProfile as object) } : null;
 
             if (!prof) {
-                const profRes = await fetch(
+                const profRes = await fetchWithTimeout(
                     `/api/social/resolve-profile?slug=${encodeURIComponent(routeNorm)}`,
                     fetchOpts
                 );
@@ -203,7 +323,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
             // UUID en URL pero sin fila pública: misma sesión → /api/profile (admin) crea/recupera perfil
             if (!prof && sessionData.session?.access_token && routeNorm === sessionNorm) {
                 try {
-                    const ownRes = await fetch('/api/profile', {
+                    const ownRes = await fetchWithTimeout('/api/profile', {
                         ...fetchOpts,
                         headers: { authorization: `Bearer ${sessionData.session.access_token}` },
                     });
@@ -221,7 +341,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
                 String(prof.id).toLowerCase() === sessionNorm
             ) {
                 try {
-                    const ownRes = await fetch('/api/profile', {
+                    const ownRes = await fetchWithTimeout('/api/profile', {
                         ...fetchOpts,
                         headers: { authorization: `Bearer ${sessionData.session.access_token}` },
                     });
@@ -266,15 +386,17 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
 
             setProfile(prof);
             if (prof?.cover_url) setCoverUrl(prof.cover_url);
-            setCoverFocalX(clampCoverFocal(prof?.cover_focal_x));
-            setCoverFocalY(clampCoverFocal(prof?.cover_focal_y));
+            if (!showFocalSliderRef.current) {
+                setCoverFocalX(clampCoverFocal(prof?.cover_focal_x));
+                setCoverFocalY(clampCoverFocal(prof?.cover_focal_y));
+            }
 
             const actualId = prof?.id || profileId;
             setResolvedUuid(prof?.id ?? null);
 
             setLoading(false);
 
-            fetch(`/api/social/posts?userId=${encodeURIComponent(actualId)}&mode=profile`, {
+            fetchWithTimeout(`/api/social/posts?userId=${encodeURIComponent(actualId)}&mode=profile`, {
                 ...fetchOpts,
                 headers: sessionData.session
                     ? { authorization: `Bearer ${sessionData.session.access_token}` }
@@ -284,7 +406,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
                 .then(({ ok, status, data }) => {
                     if (gen !== postsLoadGen.current) return;
                     if (ok && Array.isArray(data.posts)) {
-                        setPosts(data.posts);
+                        setPosts(sortProfilePostsPinnedFirst(data.posts));
                     } else {
                         console.warn('[perfil] No se pudieron cargar posts:', data?.error || status);
                     }
@@ -300,7 +422,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
                     subHeaders['Authorization'] = `Bearer ${sessionData.session.access_token}`;
                 }
 
-                fetch(`/api/profile/${encodeURIComponent(prof.id)}/subscription-data?t=${Date.now()}`, {
+                fetchWithTimeout(`/api/profile/${encodeURIComponent(prof.id)}/subscription-data?t=${Date.now()}`, {
                     headers: subHeaders
                 })
                     .then(r => r.ok ? r.json() : null)
@@ -341,7 +463,13 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
             }
         };
         void init();
-    }, [profileId, initialProfile, activeBusinessProfile, router]);
+    }, [
+        profileId,
+        (initialProfile as { id?: string } | null)?.id,
+        activeBusinessProfile?.id,
+        activeBusinessProfile?.handle,
+        router,
+    ]);
 
     useEffect(() => {
         if (!resolvedUuid) {
@@ -354,7 +482,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
         setFollowersPreview(null);
         const headers: HeadersInit = { cache: 'no-store' };
         if (token) (headers as Record<string, string>).authorization = `Bearer ${token}`;
-        fetch(`/api/social/follows?${q.toString()}`, { headers })
+        fetchWithTimeout(`/api/social/follows?${q.toString()}`, { headers })
             .then((r) => r.json())
             .then((data) => {
                 setFollowData({
@@ -365,6 +493,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
                 setFollowersPreview(Array.isArray(data.followers_preview) ? data.followers_preview : []);
             })
             .catch(() => {
+                logClientUiIssue({ eventType: 'ui_public_profile_follow_summary_error' });
                 setFollowersPreview([]);
             });
     }, [resolvedUuid, currentUser?.id, token]);
@@ -408,7 +537,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
             return;
         }
         setFollowLoading(true);
-        const res = await fetch('/api/social/follows', {
+        const res = await fetchWithTimeout('/api/social/follows', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
             body: JSON.stringify({ target_id: resolvedUuid }),
@@ -422,7 +551,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
         const q = new URLSearchParams({ target_id: resolvedUuid, include_preview: 'followers', preview_limit: '18' });
         if (currentUser?.id) q.set('viewer_id', currentUser.id);
         try {
-            const r2 = await fetch(`/api/social/follows?${q.toString()}`, { headers: { authorization: `Bearer ${token}` } });
+            const r2 = await fetchWithTimeout(`/api/social/follows?${q.toString()}`, { headers: { authorization: `Bearer ${token}` } });
             const j2 = await r2.json();
             if (r2.ok) {
                 setFollowData({
@@ -433,13 +562,94 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
                 setFollowersPreview(Array.isArray(j2.followers_preview) ? j2.followers_preview : []);
             }
         } catch {
+            logClientUiIssue({ eventType: 'ui_public_profile_follow_refresh_error' });
             /* keep optimistic counts */
         }
         setFollowLoading(false);
     };
 
-    const handleNewPost = (post: any) => setPosts((p) => [post, ...p]);
-    const handleDeletePost = (id: string) => setPosts((p) => p.filter((post) => post.id !== id));
+    const handleNewPost = (post: any) => {
+        setPosts((p) => sortProfilePostsPinnedFirst([post, ...p]));
+        const meta = profileWallPostThumbMeta(post?.images);
+        if (!meta || !post?.id) return;
+        const pid = String(post.id);
+        setPhotoGridItems((items) => {
+            if (items.some((x) => x.postId === pid)) return items;
+            return [{ postId: pid, ...meta }, ...items];
+        });
+    };
+    const handleDeletePost = (id: string) => {
+        setPosts((p) => p.filter((post) => post.id !== id));
+        setPhotoGridItems((items) => items.filter((x) => x.postId !== id));
+    };
+
+    const reloadProfilePosts = useCallback(async () => {
+        const uid = resolvedUuid || (typeof profile?.id === 'string' ? profile.id : '');
+        if (!uid) return;
+        const headers: HeadersInit = { cache: 'no-store' };
+        if (token) (headers as Record<string, string>).authorization = `Bearer ${token}`;
+        const aq = actingBusinessQueryParam(activeBusinessProfile?.id);
+        setPostsLoading(true);
+        try {
+            const r = await fetchWithTimeout(
+                `/api/social/posts?userId=${encodeURIComponent(uid)}&mode=profile${aq}`,
+                { headers }
+            );
+            const data = await r.json().catch(() => ({}));
+            if (r.ok && Array.isArray(data.posts)) setPosts(sortProfilePostsPinnedFirst(data.posts));
+        } catch {
+            logClientUiIssue({ eventType: 'ui_public_profile_posts_reload_error' });
+            /* ignore */
+        } finally {
+            setPostsLoading(false);
+        }
+        try {
+            const r2 = await fetchWithTimeout(
+                `/api/social/posts?userId=${encodeURIComponent(uid)}&mode=profile&has_images=1&page=0${aq}`,
+                { headers }
+            );
+            const d2 = await r2.json().catch(() => ({}));
+            if (r2.ok && Array.isArray(d2.posts)) {
+                setPhotoGridItems(mapPostsToPhotoGridItems(d2.posts));
+            }
+        } catch {
+            logClientUiIssue({ eventType: 'ui_public_profile_photo_grid_reload_error' });
+        }
+    }, [resolvedUuid, profile?.id, token, activeBusinessProfile?.id]);
+
+    useEffect(() => {
+        if (!resolvedUuid) {
+            setPhotoGridItems([]);
+            return;
+        }
+        const gen = ++photoGridLoadGen.current;
+        setPhotoGridLoading(true);
+        const headers: HeadersInit = { cache: 'no-store' };
+        if (token) (headers as Record<string, string>).authorization = `Bearer ${token}`;
+        const aq = actingBusinessQueryParam(activeBusinessProfile?.id);
+        void fetchWithTimeout(
+            `/api/social/posts?userId=${encodeURIComponent(resolvedUuid)}&mode=profile&has_images=1&page=0${aq}`,
+            { headers }
+        )
+            .then(async (r) => ({ ok: r.ok, data: await r.json().catch(() => ({})) }))
+            .then(({ ok, data }) => {
+                if (gen !== photoGridLoadGen.current) return;
+                if (ok && Array.isArray(data.posts)) {
+                    setPhotoGridItems(mapPostsToPhotoGridItems(data.posts));
+                } else {
+                    setPhotoGridItems([]);
+                }
+            })
+            .catch(() => {
+                if (gen === photoGridLoadGen.current) {
+                    logClientUiIssue({ eventType: 'ui_public_profile_photo_grid_load_error' });
+                    setPhotoGridItems([]);
+                }
+            })
+            .finally(() => {
+                if (gen === photoGridLoadGen.current) setPhotoGridLoading(false);
+            });
+    }, [resolvedUuid, token, activeBusinessProfile?.id]);
 
     const handleCoverUpload = async (file: File) => {
         if (!token || !currentUser) return;
@@ -452,7 +662,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
             const form = new FormData();
             form.append('files', file);
             form.append('purpose', 'cover');
-            const res = await fetch('/api/social/upload', {
+            const res = await fetchWithTimeout('/api/social/upload', {
                 method: 'POST',
                 headers: { authorization: `Bearer ${currentToken}` },
                 body: form,
@@ -460,7 +670,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
             const data = await res.json();
             if (res.ok && data.urls?.[0]) {
                 const newUrl = data.urls[0];
-                const saveRes = await fetch('/api/social/profile-cover', {
+                const saveRes = await fetchWithTimeout('/api/social/profile-cover', {
                     method: 'PATCH',
                     headers: {
                         'Content-Type': 'application/json',
@@ -480,6 +690,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
                 alert(data.error || 'Error subiendo portada');
             }
         } catch (e: any) {
+            logClientUiIssue({ eventType: 'ui_public_profile_cover_upload_error' });
             alert('Error: ' + e.message);
         } finally {
             setCoverUploading(false);
@@ -516,6 +727,8 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
     const viewerComposerAvatarUrl = isOwnProfile
         ? currentProfile?.avatar_url || profile?.avatar_url || null
         : currentProfile?.avatar_url || null;
+    const wallAvatarResolved = wallSubjectAvatarUrl || DEFAULT_AVATAR_IMAGE;
+    const composerAvatarResolved = viewerComposerAvatarUrl || DEFAULT_AVATAR_IMAGE;
 
     /** Solo la sesión pública más reciente (evita varias tarjetas si quedaron sesiones viejas en vivo). */
     const profilePublicLives = (() => {
@@ -553,7 +766,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
             try {
                 await Promise.all(
                     ids.map((id) =>
-                        fetch('/api/social/live-posts/ensure', {
+                        fetchWithTimeout('/api/social/live-posts/ensure', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ session_id: id }),
@@ -563,12 +776,24 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
                 const headers: HeadersInit = { cache: 'no-store' };
                 if (token) (headers as Record<string, string>).authorization = `Bearer ${token}`;
                 const actingQ2 = actingBusinessQueryParam(activeBusinessProfile?.id);
-                const r = await fetch(
+                const r = await fetchWithTimeout(
                     `/api/social/posts?userId=${encodeURIComponent(resolvedUuid)}&mode=profile${actingQ2}`,
                     { headers }
                 );
                 const data = await r.json().catch(() => ({}));
-                if (Array.isArray(data.posts)) setPosts(data.posts);
+                if (Array.isArray(data.posts)) setPosts(sortProfilePostsPinnedFirst(data.posts));
+                try {
+                    const rPh = await fetchWithTimeout(
+                        `/api/social/posts?userId=${encodeURIComponent(resolvedUuid)}&mode=profile&has_images=1&page=0${actingQ2}`,
+                        { headers }
+                    );
+                    const dPh = await rPh.json().catch(() => ({}));
+                    if (rPh.ok && Array.isArray(dPh.posts)) {
+                        setPhotoGridItems(mapPostsToPhotoGridItems(dPh.posts));
+                    }
+                } catch {
+                    /* noop */
+                }
             } catch (e) {
                 console.warn('[perfil] ensure live posts:', e);
             } finally {
@@ -633,6 +858,68 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
     const rawNick = profile?.nickname?.replace(/^@+/, '');
     const perfilCanonicalHref = rawNick ? `/perfil/${encodeURIComponent(rawNick)}` : (profile?.id ? `/perfil/${profile.id}` : '#');
 
+    /** Galería del muro: solo en la columna lateral del perfil (lg+). */
+    const profilePhotosCard =
+        resolvedUuid ? (
+            <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+                <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-b border-gray-100">
+                    <div className="flex items-center gap-2 min-w-0">
+                        <Images className="w-4 h-4 text-red-600 shrink-0" aria-hidden />
+                        <h2 className="font-bold text-gray-900 text-xs uppercase tracking-wide">Fotos</h2>
+                    </div>
+                    <Link
+                        href={isOwnProfile ? '/dashboard/fotos' : `/perfil/${encodeURIComponent(resolvedUuid)}/fotos`}
+                        className="text-[11px] font-semibold text-red-600 hover:text-red-700 shrink-0"
+                    >
+                        Ver fotos
+                    </Link>
+                </div>
+                {photoGridLoading && photoGridItems.length === 0 ? (
+                    <div className="grid grid-cols-3 gap-px bg-gray-200 p-px">
+                        {Array.from({ length: 6 }).map((_, i) => (
+                            <div key={i} className="aspect-square bg-gray-100 animate-pulse" />
+                        ))}
+                    </div>
+                ) : photoGridItems.length === 0 ? (
+                    <p className="text-xs text-gray-500 px-3 py-6 text-center leading-snug">
+                        Aún no hay fotos ni vídeos con miniatura en este muro.
+                    </p>
+                ) : (
+                    <div className="grid grid-cols-3 gap-px bg-gray-200">
+                        {photoGridItems.slice(0, PROFILE_PHOTO_GRID_PREVIEW).map((cell) => (
+                            <Link
+                                key={cell.postId}
+                                href={`/perfil/${encodeURIComponent(resolvedUuid)}/p/${cell.postId}`}
+                                className="relative aspect-square bg-gray-100 block overflow-hidden group"
+                            >
+                                {cell.isVideo ? (
+                                    <VideoGridThumb
+                                        src={cell.thumbUrl}
+                                        posterUrl={cell.posterUrl}
+                                        className="pointer-events-none h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                                    />
+                                ) : (
+                                    /* eslint-disable-next-line @next/next/no-img-element */
+                                    <img
+                                        src={cell.thumbUrl}
+                                        alt=""
+                                        className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                                    />
+                                )}
+                                {cell.isVideo ? (
+                                    <span className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                                        <span className="rounded-full bg-black/50 p-1.5 shadow-md">
+                                            <Play className="w-4 h-4 text-white fill-white" aria-hidden />
+                                        </span>
+                                    </span>
+                                ) : null}
+                            </Link>
+                        ))}
+                    </div>
+                )}
+            </div>
+        ) : null;
+
     return (
         <div className="min-h-screen bg-[#F0F2F5]">
             <Suspense fallback={null}>
@@ -655,7 +942,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
                     const { data: s } = await supabase.auth.getSession();
                     const tok = s.session?.access_token || token;
                     if (!tok) return;
-                    const res = await fetch('/api/social/profile-cover', {
+                    const res = await fetchWithTimeout('/api/social/profile-cover', {
                         method: 'PATCH',
                         headers: { 'Content-Type': 'application/json', authorization: `Bearer ${tok}` },
                         body: JSON.stringify({ cover_focal_x: x, cover_focal_y: y }),
@@ -701,13 +988,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
                             )}
                             className="h-12 w-12 flex-shrink-0 shadow"
                         >
-                            {wallSubjectAvatarUrl ? (
-                                <img src={wallSubjectAvatarUrl} alt="" className="h-full w-full object-cover" />
-                            ) : (
-                                <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-red-400 to-pink-600 text-xl font-bold text-white">
-                                    {viewedName[0]?.toUpperCase()}
-                                </div>
-                            )}
+                            <img src={wallAvatarResolved} alt="" className="h-full w-full object-cover" />
                         </ProfileAvatarRingFrame>
                         <div className="min-w-0 flex-1 pt-0.5">
                             <Link href={perfilCanonicalHref} className="group block">
@@ -781,6 +1062,8 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
                         )}
                     </div>
 
+                    {profilePhotosCard}
+
                     {/* ── Vista previa para el DUEÑO: muestra que suscripción está activa ── */}
                     {isOwnProfile && subData?.enabled && (
                         <div className="overflow-hidden rounded-2xl shadow-sm border border-pink-200 bg-gradient-to-r from-pink-50 to-purple-50">
@@ -812,13 +1095,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
                                     <div className="relative z-10">
                                         <div className="flex items-center gap-3 mb-4">
                                             <div className="w-12 h-12 rounded-full border-2 border-white/40 overflow-hidden shadow-lg flex-shrink-0 bg-white/10 backdrop-blur-sm p-0.5">
-                                                {wallSubjectAvatarUrl ? (
-                                                    <img src={wallSubjectAvatarUrl} alt="" className="w-full h-full rounded-full object-cover" />
-                                                ) : (
-                                                    <div className="w-full h-full rounded-full bg-red-400/30 flex items-center justify-center text-lg font-bold text-white">
-                                                        {viewedName[0]?.toUpperCase()}
-                                                    </div>
-                                                )}
+                                                <img src={wallAvatarResolved} alt="" className="w-full h-full rounded-full object-cover" />
                                             </div>
                                             <div>
                                                 <p className="text-[11px] text-red-100 font-extrabold uppercase tracking-widest drop-shadow-sm">Suscripción Exclusiva</p>
@@ -874,7 +1151,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
 
                                                         setSubLoading(true);
                                                         try {
-                                                            const res = await fetch(`/api/profile/${resolvedUuid}/subscriptions`, {
+                                                            const res = await fetchWithTimeout(`/api/profile/${resolvedUuid}/subscriptions`, {
                                                                 method: 'POST',
                                                                 headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
                                                                 body: JSON.stringify({ plan_interval: plan.interval }),
@@ -885,7 +1162,10 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
                                                             alert('¡Suscripción procesada con éxito! Bienvenido al contenido exclusivo.');
                                                         }
                                                         else alert(data.error || 'No se pudo completar el pago. Verifica tu saldo en PocketCash.');
-                                                    } catch (e: any) { alert(e?.message || 'Error en la conexión'); }
+                                                    } catch (e: any) {
+                                                        logClientUiIssue({ eventType: 'ui_public_profile_subscribe_error' });
+                                                        alert(e?.message || 'Error en la conexión');
+                                                    }
                                                     finally { setSubLoading(false); }
                                                 }}
                                                 className={`w-full relative group flex items-center justify-between px-5 py-4 rounded-xl border-2 transition-all duration-300 disabled:opacity-50 ${
@@ -1066,6 +1346,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
                         <GlobalQuickLinks />
                     )}
 
+                    <LiveSidebarAd fetchContext="shell" rotationOffset={0} className="w-full shrink-0" />
                 </aside>
 
                 {isOwnProfile && (
@@ -1081,7 +1362,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
                             <StoriesBar
                                 profileUserId={resolvedUuid}
                                 hideUploader={!isOwnProfile || !token}
-                                uploaderAvatarUrl={isOwnProfile && token ? wallSubjectAvatarUrl : undefined}
+                                uploaderAvatarUrl={isOwnProfile && token ? wallAvatarResolved : undefined}
                                 uploaderDisplayName={isOwnProfile && token ? myName : undefined}
                                 uploaderFirst={Boolean(isOwnProfile && token)}
                             />
@@ -1143,7 +1424,7 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
                             token={token}
                             userId={currentUser.id}
                             displayName={myName}
-                            avatarUrl={viewerComposerAvatarUrl ?? null}
+                            avatarUrl={composerAvatarResolved}
                             avatarRingColor={(profile as { avatar_ring_color?: string | null })?.avatar_ring_color}
                             onPost={handleNewPost}
                             profileWallOnly
@@ -1211,36 +1492,51 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
                         </div>
                     ) : (
                         <div className="space-y-3">
-                            {posts.map((post) => {
+                            {posts.map((post, postIndex) => {
                                 const liveRow = profilePublicLives.find(
                                     (l: { id?: unknown }) => String(l.id) === String(post.live_session_id || '')
                                 ) as { viewer_count?: number } | undefined;
+                                const feedSlotAd = feedWallAdAfterPostIndex(postIndex, feedWallAds);
                                 return (
-                                <PostCard
-                                    key={post.id}
-                                    post={post}
-                                    currentUserId={currentUser?.id || null}
-                                    token={token}
-                                    onDelete={handleDeletePost}
-                                    currentUserAvatar={viewerComposerAvatarUrl ?? null}
-                                    currentUserName={myName}
-                                    viewedWallAvatarUrl={!isOwnProfile ? profile?.avatar_url ?? null : null}
-                                    viewerAvatarRingColor={
-                                        isOwnProfile
-                                            ? (currentProfile?.avatar_ring_color ?? profile?.avatar_ring_color ?? null)
-                                            : (currentProfile?.avatar_ring_color ?? null)
-                                    }
-                                    showCreatorBadgeNextToAuthor={
-                                        isViewedCreator &&
-                                        resolvedUuid &&
-                                        String(post.user_id || '').toLowerCase() === resolvedUuid.toLowerCase()
-                                    }
-                                    liveSessionActive={Boolean(post.live_session_id && liveRow)}
-                                    liveViewerCount={
-                                        typeof liveRow?.viewer_count === 'number' ? liveRow.viewer_count : 0
-                                    }
-                                />
-                            )})}
+                                    <Fragment key={post.id}>
+                                        <PostCard
+                                            post={post}
+                                            currentUserId={currentUser?.id || null}
+                                            token={token}
+                                            onDelete={handleDeletePost}
+                                            currentUserAvatar={composerAvatarResolved}
+                                            currentUserName={myName}
+                                            viewedWallAvatarUrl={!isOwnProfile ? profile?.avatar_url ?? null : null}
+                                            viewerAvatarRingColor={
+                                                isOwnProfile
+                                                    ? (currentProfile?.avatar_ring_color ?? profile?.avatar_ring_color ?? null)
+                                                    : (currentProfile?.avatar_ring_color ?? null)
+                                            }
+                                            showCreatorBadgeNextToAuthor={
+                                                isViewedCreator &&
+                                                resolvedUuid &&
+                                                String(post.user_id || '').toLowerCase() === resolvedUuid.toLowerCase()
+                                            }
+                                            liveSessionActive={Boolean(post.live_session_id && liveRow)}
+                                            liveViewerCount={
+                                                typeof liveRow?.viewer_count === 'number' ? liveRow.viewer_count : 0
+                                            }
+                                            onPinnedChange={reloadProfilePosts}
+                                        />
+                                        {feedSlotAd ? (
+                                            <FeedWallAdCard
+                                                key={`feed-ad-after-${post.id}`}
+                                                ad={feedSlotAd}
+                                                token={token}
+                                                onHide={() => hideFeedWallAd(feedSlotAd.id)}
+                                                patchAd={patchFeedWallAd}
+                                                trackImpression={trackFeedWallImpression}
+                                                trackClick={trackFeedWallClick}
+                                            />
+                                        ) : null}
+                                    </Fragment>
+                                );
+                            })}
                         </div>
                     )}
                 </main>
@@ -1328,17 +1624,13 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
                         </div>
                     )}
 
-                    <div className="bg-gradient-to-br from-red-600 to-pink-600 rounded-2xl p-5 text-white shadow-lg">
-                        <Radio className="w-6 h-6 mb-2 opacity-80" />
-                        <h3 className="font-bold text-sm mb-1">¿Listo para transmitir?</h3>
-                        <p className="text-[11px] opacity-80 mb-3 leading-tight">Inicia tu live y conecta con tu audiencia en tiempo real.</p>
-                        <Link
-                            href="/dashboard/panel"
-                            className="block text-center bg-white/20 hover:bg-white/30 font-bold text-xs py-2 rounded-xl transition-colors border border-white/20"
-                        >
-                            Ir al Panel de Transmisión
-                        </Link>
-                    </div>
+                    <LiveSidebarAd
+                        fetchContext="shell"
+                        columnSlots={2}
+                        rotationOffset={1}
+                        shuffleKey={adShuffleKey}
+                        className="w-full shrink-0"
+                    />
                 </aside>
             </div>
         </div>

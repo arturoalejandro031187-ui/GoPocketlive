@@ -27,6 +27,8 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { clampCoverFocal } from '@/components/social/ProfileSocialCoverBanner';
+import { setActingCreatorChannel } from '@/lib/social/creatorChannelActingStorage';
+import { useBusinessProfile } from '@/hooks/useBusinessProfile';
 import { PlayerWithChat } from '@/components/canal/PlayerWithChat';
 import { LiveChat } from '@/components/canal/LiveChat';
 import PostGiftPanel from '@/components/social/PostGiftPanel';
@@ -97,6 +99,7 @@ function isAudioMedia(ct: string | null, url: string): boolean {
 export default function CanalPublicPage() {
     const params = useParams<{ userId: string }>();
     const userId = typeof params?.userId === 'string' ? params.userId : '';
+    const { activeBusinessProfile, switchProfile } = useBusinessProfile();
 
     const [token, setToken] = useState<string | null>(null);
     const [viewerId, setViewerId] = useState<string | null>(null);
@@ -129,6 +132,7 @@ export default function CanalPublicPage() {
     const [subSelectedPeriod, setSubSelectedPeriod] = useState<'daily'|'weekly'|'monthly'|'six_months'>('monthly');
     /** UUID de fila creator_channels (API pública); usado para chat/suscripción por canal. */
     const [resolvedChannelId, setResolvedChannelId] = useState<string | null>(null);
+    const [resolvedChannelSlug, setResolvedChannelSlug] = useState<string | null>(null);
 
     const channelTitle = useMemo(() => {
         if (!owner) return '';
@@ -177,10 +181,12 @@ export default function CanalPublicPage() {
                 setErr(typeof j.error === 'string' ? j.error : 'No se pudo cargar el canal');
                 setOwner(null);
                 setFiles([]);
+                setResolvedChannelSlug(null);
                 return;
             }
             const ch = j.channel as { id?: string; slug?: string } | undefined;
             setResolvedChannelId(typeof ch?.id === 'string' ? ch.id : null);
+            setResolvedChannelSlug(typeof ch?.slug === 'string' ? ch.slug : null);
 
             const o = j.owner as OwnerPublic;
             setOwner({
@@ -208,6 +214,7 @@ export default function CanalPublicPage() {
             setErr(e instanceof Error ? e.message : 'Error de red');
             setOwner(null);
             setFiles([]);
+            setResolvedChannelSlug(null);
         } finally {
             setLoading(false);
         }
@@ -216,6 +223,27 @@ export default function CanalPublicPage() {
     useEffect(() => {
         void loadChannel();
     }, [loadChannel]);
+
+    /** Dueño viendo su canal: identidad para comentarios en el muro como «canal». */
+    useEffect(() => {
+        if (!isOwnerViewer || !resolvedChannelId || !owner?.id) return;
+        if (activeBusinessProfile) switchProfile(null);
+        setActingCreatorChannel({
+            id: resolvedChannelId,
+            owner_id: owner.id,
+            display_name: owner.canal_name?.trim() || channelTitle,
+            avatar_url: owner.canal_avatar_url,
+            slug: resolvedChannelSlug,
+        });
+    }, [
+        isOwnerViewer,
+        resolvedChannelId,
+        resolvedChannelSlug,
+        owner,
+        channelTitle,
+        activeBusinessProfile,
+        switchProfile,
+    ]);
 
     useEffect(() => {
         supabase.auth.getSession().then(({ data }) => {
@@ -331,14 +359,18 @@ export default function CanalPublicPage() {
         // para no forzar el canal "por defecto" cuando estás en otro canal.
         const canalUrl =
             typeof window !== 'undefined' ? `${window.location.origin}/canal/${encodeURIComponent(userId)}` : '';
-        const url = selected.public_url;
+        /** Página con Open Graph (Facebook/WhatsApp); nunca el MP4 crudo en R2. */
+        const watchUrl =
+            typeof window !== 'undefined'
+                ? `${window.location.origin}/v/${encodeURIComponent(selected.id)}`
+                : '';
         const text = `${channelTitle}: ${String(selected.description || selected.title || 'Contenido en GoPocket').trim()}`;
         if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
             void navigator
-                .share({ title: selected.title || 'GoPocket Live', text, url })
-                .catch(() => void navigator.clipboard.writeText(canalUrl || url));
+                .share({ title: selected.title || 'GoPocket Live', text, url: watchUrl })
+                .catch(() => void navigator.clipboard.writeText(watchUrl || canalUrl));
         } else {
-            void navigator.clipboard.writeText(canalUrl || url);
+            void navigator.clipboard.writeText(watchUrl || canalUrl);
             toast.message('Enlace copiado al portapapeles');
         }
     }
@@ -429,9 +461,11 @@ export default function CanalPublicPage() {
                     <img
                         src={owner.canal_cover_url}
                         alt=""
-                        className="absolute inset-0 w-full h-full object-cover transition-[object-position] duration-300"
+                        className="absolute inset-0 w-full h-full object-cover"
                         style={{
-                            objectPosition: `${owner.canal_cover_focal_x * 100}% ${owner.canal_cover_focal_y * 100}%`,
+                            objectPosition: `${(owner.canal_cover_focal_x * 100).toFixed(2)}% ${(owner.canal_cover_focal_y * 100).toFixed(2)}%`,
+                            objectFit: 'cover',
+                            willChange: 'object-position',
                         }}
                     />
                 ) : (

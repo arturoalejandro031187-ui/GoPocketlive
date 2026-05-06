@@ -46,7 +46,9 @@ export function StoryUploader({
     const [error, setError] = useState<string | null>(null);
     const [progress, setProgress] = useState(0);
     const galleryInputRef = useRef<HTMLInputElement>(null);
-    const cameraInputRef = useRef<HTMLInputElement>(null);
+    /** Cámara solo foto: en Android, `accept` mixto + `capture` abre casi siempre modo foto. */
+    const cameraPhotoInputRef = useRef<HTMLInputElement>(null);
+    const cameraVideoInputRef = useRef<HTMLInputElement>(null);
     const [sourceSheetOpen, setSourceSheetOpen] = useState(false);
     const offerSourceSheet = useOfferMediaSourceSheet();
 
@@ -184,6 +186,9 @@ export function StoryUploader({
 
             setProgress(100);
             setPreview(null);
+            if (typeof window !== 'undefined') {
+                window.dispatchEvent(new CustomEvent('gp_stories_refresh'));
+            }
             onUploaded?.();
         } catch (e: any) {
             setError(e.message || 'Error al subir la historia');
@@ -217,9 +222,17 @@ export function StoryUploader({
                 onChange={handleSelect}
             />
             <input
-                ref={cameraInputRef}
+                ref={cameraPhotoInputRef}
                 type="file"
-                accept="image/*,video/*"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={handleSelect}
+            />
+            <input
+                ref={cameraVideoInputRef}
+                type="file"
+                accept="video/*"
                 capture="environment"
                 className="hidden"
                 onChange={handleSelect}
@@ -230,7 +243,8 @@ export function StoryUploader({
                 title="Nueva historia"
                 onClose={() => setSourceSheetOpen(false)}
                 onPickGallery={() => galleryInputRef.current?.click()}
-                onPickCamera={() => cameraInputRef.current?.click()}
+                onPickCamera={() => cameraPhotoInputRef.current?.click()}
+                onPickCameraVideo={() => cameraVideoInputRef.current?.click()}
             />
             {preview && (
                 <div className="fixed inset-0 z-[300] bg-black/80 backdrop-blur-sm overflow-y-auto overscroll-contain">
@@ -299,7 +313,7 @@ export function StoryUploader({
                                     type="button"
                                     onClick={handleUpload}
                                     disabled={uploading}
-                                    className="flex-1 py-3 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 text-white text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-70"
+                                    className="flex-1 py-3 rounded-xl adm-gradient-r text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-70"
                                 >
                                     {uploading ? (
                                         <><Loader2 className="w-4 h-4 animate-spin" /> Subiendo...</>
@@ -321,10 +335,10 @@ export function StoryUploader({
                 <button
                     type="button"
                     onClick={openStoryPicker}
-                    className="relative flex-shrink-0 w-[100px] sm:w-[108px] aspect-[9/14] rounded-xl overflow-hidden shadow-md border border-pink-100 bg-white text-left group active:scale-[0.98] transition-transform"
+                    className="relative flex-shrink-0 w-[100px] sm:w-[108px] aspect-[9/14] rounded-xl overflow-hidden shadow-md border adm-border-light bg-white text-left group active:scale-[0.98] transition-transform"
                     aria-label="Crea tu momento"
                 >
-                    <div className="absolute top-0 left-0 right-0 bottom-[46px] overflow-hidden bg-gradient-to-br from-pink-100 to-purple-100">
+                    <div className="absolute top-0 left-0 right-0 bottom-[46px] overflow-hidden adm-gradient-soft-br">
                         <div className="relative w-full h-full">
                             {userAvatarUrl ? (
                                 /* <img> como en el perfil: URL original nítida; next/image + sizes pequeño degradaba la calidad */
@@ -336,20 +350,20 @@ export function StoryUploader({
                                     decoding="async"
                                 />
                             ) : (
-                                <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-pink-400 via-pink-500 to-purple-600">
+                                <div className="absolute inset-0 flex items-center justify-center adm-gradient-br">
                                     <span className="text-3xl font-bold text-white drop-shadow-sm">{initial}</span>
                                 </div>
                             )}
                         </div>
                     </div>
-                    <div className="absolute bottom-0 left-0 right-0 h-[46px] bg-gradient-to-b from-pink-50/95 to-white flex flex-col items-center justify-end pb-1.5 pt-5 border-t border-pink-100/90">
+                    <div className="absolute bottom-0 left-0 right-0 h-[46px] bg-gradient-to-b from-[var(--admin-p-softer)] to-white flex flex-col items-center justify-end pb-1.5 pt-5 border-t adm-border-light">
                         <span
-                            className="absolute -top-4 left-1/2 -translate-x-1/2 w-9 h-9 rounded-full bg-gradient-to-r from-pink-500 to-purple-600 text-white flex items-center justify-center shadow-lg border-[3px] border-white z-10 pointer-events-none"
+                            className="absolute -top-4 left-1/2 -translate-x-1/2 w-9 h-9 rounded-full adm-gradient-r flex items-center justify-center shadow-lg border-[3px] border-white z-10 pointer-events-none"
                             aria-hidden
                         >
                             <Plus className="w-[18px] h-[18px] stroke-[2.5]" />
                         </span>
-                        <span className="text-[10px] sm:text-[11px] font-bold text-pink-600 text-center px-1 leading-tight mt-0.5">
+                        <span className="text-[10px] sm:text-[11px] font-bold adm-text text-center px-1 leading-tight mt-0.5">
                             Crea tu momento
                         </span>
                     </div>

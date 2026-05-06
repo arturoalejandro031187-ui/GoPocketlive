@@ -42,7 +42,7 @@ export default function ShareLiveButton({ sessionId, title, hostName, size }: { 
                         </div>
                         <div className="flex items-center gap-2">
                             <input readOnly value={url} className="flex-1 text-sm border rounded-lg px-3 py-2 bg-gray-50" />
-                            <button onClick={copy} className="p-2 rounded-lg bg-red-500 text-white hover:bg-red-600">
+                            <button onClick={copy} className="p-2 rounded-lg gom-accent-bg">
                                 {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
                             </button>
                         </div>

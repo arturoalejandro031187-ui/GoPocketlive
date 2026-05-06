@@ -6,6 +6,7 @@ import {
     Battery, Radio, ExternalLink, X, Wifi
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { AdCreativeMedia } from '@/components/social/AdCreativeMedia';
 
 export function FeaturedPreviewPlayer() {
     const [session, setSession] = useState<any>(null);
@@ -158,10 +159,11 @@ export function FeaturedPreviewPlayer() {
                             className="relative w-full max-w-4xl aspect-video rounded-3xl overflow-hidden shadow-2xl ring-1 ring-white/20"
                         >
                             {activeInterstitial.content_url && (
-                                <img
-                                    src={activeInterstitial.content_url}
+                                <AdCreativeMedia
+                                    url={activeInterstitial.content_url}
                                     alt={activeInterstitial.title}
-                                    className="w-full h-full object-cover"
+                                    objectFit="contain"
+                                    className="h-full w-full"
                                 />
                             )}
                             <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
@@ -257,7 +259,7 @@ export function FeaturedPreviewPlayer() {
                         <div className="bg-black/95 backdrop-blur-3xl rounded-3xl overflow-hidden border border-white/20 shadow-2xl flex items-center p-3 gap-4">
                             <div className="w-20 h-20 bg-gray-800 shrink-0 rounded-2xl overflow-hidden animate-pulse">
                                 {activeAd.content_url && (
-                                    <img src={activeAd.content_url} alt={activeAd.title} className="w-full h-full object-cover" />
+                                    <AdCreativeMedia url={activeAd.content_url} alt={activeAd.title} className="h-full w-full object-cover" />
                                 )}
                             </div>
                             <div className="flex-1 min-w-0">

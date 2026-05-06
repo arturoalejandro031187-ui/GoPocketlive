@@ -2,7 +2,7 @@
 
 import { X } from 'lucide-react';
 
-/** Mensaje estilo Facebook cuando el archivo del muro ya no existe (404, borrado en R2, etc.). */
+/** Cuando la imagen/vídeo no cargó desde la URL (404, red, enlace incorrecto). No implica que el autor lo haya borrado. */
 export function PostFeedMediaUnavailable({ className = '' }: { className?: string }) {
     return (
         <div
@@ -13,10 +13,12 @@ export function PostFeedMediaUnavailable({ className = '' }: { className?: strin
                 <X className="h-5 w-5" aria-hidden />
             </div>
             <p className="max-w-md text-sm font-semibold text-gray-700">
-                El contenido de esta publicación ha sido eliminado por el creador o se ha eliminado de la fuente donde se
-                compartió.
+                No pudimos cargar este archivo desde el almacén.
             </p>
-            <p className="max-w-md text-xs text-gray-500">No podemos mostrar este archivo.</p>
+            <p className="max-w-md text-xs text-gray-500">
+                Suele ser un fallo de red, un enlace caducado o que el archivo ya no está en esa ubicación. Si acabas de
+                subirlo y otros sí lo ven, actualiza la página o comprueba tu conexión.
+            </p>
         </div>
     );
 }

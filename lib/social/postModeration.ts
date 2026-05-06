@@ -58,13 +58,23 @@ export async function userCanDeleteSocialPost(
 export async function userCanDeleteSocialComment(
     db: SupabaseClient,
     userId: string,
-    comment: { user_id: string; business_profile_id?: string | null },
+    comment: { user_id: string; business_profile_id?: string | null; channel_id?: string | null },
     post: PostModerationRow & { community_id?: string | null }
 ): Promise<boolean> {
     // Si puedo borrar el comentario por ser mio
     const canModerateComment = await userCanModerateSocialPost(db, userId, comment as PostModerationRow);
     if (canModerateComment) return true;
-    
+
+    const cid = comment.channel_id;
+    if (cid && String(cid).trim()) {
+        const { data: ch } = await db
+            .from('creator_channels')
+            .select('owner_id')
+            .eq('id', String(cid).trim())
+            .maybeSingle();
+        if (ch?.owner_id && String(ch.owner_id).toLowerCase() === String(userId).toLowerCase()) return true;
+    }
+
     // Si puedo borrar el post completo (autor original, negocio autor, o admin comunidad), puedo borrar cualquier comentario dentro
     return await userCanDeleteSocialPost(db, userId, post);
 }

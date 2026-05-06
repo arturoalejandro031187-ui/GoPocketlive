@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import Link from 'next/link';
-import { Loader2, Save, ExternalLink } from 'lucide-react';
+import { Loader2, Save, ExternalLink, Camera } from 'lucide-react';
 import {
     normalizeAvatarRingColor,
     AVATAR_RING_SOLID_KEYS,
@@ -19,11 +19,13 @@ import {
     businessCooldownAllowsChange,
     nextBusinessChangeLabel,
 } from '@/lib/business/businessProfileLimits';
+import { DEFAULT_AVATAR_IMAGE } from '@/lib/social/defaultProfileImages';
 
 export type BusinessDashboardEditRow = {
     id: string;
     name: string;
     handle: string;
+    avatar_url?: string | null;
     bio: string | null;
     category: string | null;
     gopocket_seller_id: string | null;
@@ -66,6 +68,8 @@ export function BusinessProfileEditForm({ profile, accessToken, onSaved }: Props
         profile.subscription_price_six_months != null ? String(profile.subscription_price_six_months) : ''
     );
     const [ringKey, setRingKey] = useState(normalizeAvatarRingColor(profile.avatar_ring_color));
+    const [avatarPreview, setAvatarPreview] = useState<string | null>(profile.avatar_url ?? null);
+    const [avatarUploading, setAvatarUploading] = useState(false);
     const [saving, setSaving] = useState(false);
     const [err, setErr] = useState<string | null>(null);
     const [okMsg, setOkMsg] = useState<string | null>(null);
@@ -85,6 +89,7 @@ export function BusinessProfileEditForm({ profile, accessToken, onSaved }: Props
         setPriceMonthly(profile.subscription_price_monthly != null ? String(profile.subscription_price_monthly) : '');
         setPriceSix(profile.subscription_price_six_months != null ? String(profile.subscription_price_six_months) : '');
         setRingKey(normalizeAvatarRingColor(profile.avatar_ring_color));
+        setAvatarPreview(profile.avatar_url ?? null);
         baselineHandle.current = normalizeBusinessHandle(profile.handle);
         setHandleAvail('idle');
         setErr(null);
@@ -102,6 +107,7 @@ export function BusinessProfileEditForm({ profile, accessToken, onSaved }: Props
         profile.subscription_price_weekly,
         profile.subscription_price_monthly,
         profile.subscription_price_six_months,
+        profile.avatar_url,
     ]);
 
     const canChangeName = businessCooldownAllowsChange(profile.business_name_changed_at, BUSINESS_NAME_CHANGE_COOLDOWN_MS);
@@ -241,6 +247,57 @@ export function BusinessProfileEditForm({ profile, accessToken, onSaved }: Props
         }
     };
 
+    const uploadBusinessAvatar = async (file: File) => {
+        setErr(null);
+        setOkMsg(null);
+        setAvatarUploading(true);
+        try {
+            const form = new FormData();
+            form.append('files', file);
+            // No usar `purpose=avatar` aquí: eso actualiza el avatar personal.
+            const upRes = await fetch('/api/social/upload', {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${accessToken}` },
+                body: form,
+            });
+            const upJson = await upRes.json().catch(() => ({}));
+            if (!upRes.ok || !upJson.urls?.[0]) {
+                setErr(typeof upJson.error === 'string' ? upJson.error : 'No se pudo subir la imagen.');
+                return;
+            }
+            const url = String(upJson.urls[0] || '').trim();
+            if (!url) {
+                setErr('No se recibió URL de imagen.');
+                return;
+            }
+            const patchRes = await fetch(`/api/business-profiles/${profile.id}`, {
+                method: 'PATCH',
+                headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ avatar_url: url }),
+            });
+            const patchJson = await patchRes.json().catch(() => ({}));
+            if (!patchRes.ok) {
+                setErr(typeof patchJson.error === 'string' ? patchJson.error : 'No se pudo guardar el logo del negocio.');
+                return;
+            }
+            const nextProfile = (patchJson.profile as BusinessDashboardEditRow | undefined) ?? {
+                ...profile,
+                avatar_url: url,
+            };
+            setAvatarPreview(nextProfile.avatar_url ?? url);
+            onSaved(nextProfile);
+            setOkMsg('Foto de empresa actualizada.');
+            setTimeout(() => setOkMsg(null), 3500);
+        } catch (e: unknown) {
+            setErr(e instanceof Error ? e.message : 'Error de red al subir imagen.');
+        } finally {
+            setAvatarUploading(false);
+        }
+    };
+
     return (
         <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm space-y-5">
             <div>
@@ -270,18 +327,28 @@ export function BusinessProfileEditForm({ profile, accessToken, onSaved }: Props
 
             <div className="flex items-center gap-3">
                 <ProfileAvatarRingFrame variant="profile" colorKey={ringKey} className="h-14 w-14 shrink-0 shadow">
-                    {profile.avatar_url ? (
-                        <img src={profile.avatar_url} alt="" className="h-full w-full object-cover" />
-                    ) : (
-                        <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-pink-500 to-rose-600 text-lg font-bold text-white">
-                            {(name[0] || '?').toUpperCase()}
-                        </span>
-                    )}
+                    <img src={avatarPreview || DEFAULT_AVATAR_IMAGE} alt="" className="h-full w-full object-cover" />
                 </ProfileAvatarRingFrame>
-                <p className="text-xs text-gray-500">
-                    La foto se cambia desde el muro público o la barra lateral. Aquí eliges el color del anillo (como en tu perfil
-                    personal).
-                </p>
+                <div className="min-w-0">
+                    <p className="text-xs text-gray-500">
+                        Cambia el logo/foto de empresa aquí. Se refleja para dueño y espectadores en el muro del negocio.
+                    </p>
+                    <label className="mt-2 inline-flex items-center gap-2 rounded-xl bg-pink-600 hover:bg-pink-700 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer">
+                        {avatarUploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Camera className="h-3.5 w-3.5" />}
+                        {avatarUploading ? 'Subiendo…' : 'Cambiar foto de empresa'}
+                        <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            disabled={avatarUploading}
+                            onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) void uploadBusinessAvatar(f);
+                                e.currentTarget.value = '';
+                            }}
+                        />
+                    </label>
+                </div>
             </div>
 
             <div>

@@ -40,8 +40,10 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: 'CSV inválido: sin filas válidas' }, { status: 400 });
         }
 
+        const hostTicketOpts = { ownerUserIdForAnonymous: String(session.host_id) };
+
         if (replace) {
-            await replaceRifaTickets(sessionId, normalized);
+            await replaceRifaTickets(sessionId, normalized, hostTicketOpts);
             return NextResponse.json({
                 ok: true,
                 inserted: normalized.length,
@@ -50,7 +52,7 @@ export async function POST(req: NextRequest) {
             });
         }
 
-        const mergeResult = await mergeRifaTickets(sessionId, normalized);
+        const mergeResult = await mergeRifaTickets(sessionId, normalized, hostTicketOpts);
 
         return NextResponse.json({
             ok: true,

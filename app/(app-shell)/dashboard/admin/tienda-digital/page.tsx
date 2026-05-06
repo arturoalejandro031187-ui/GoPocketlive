@@ -134,7 +134,7 @@ export default function AdminTiendaDigitalPage() {
             <div className="flex items-center justify-between flex-wrap gap-4">
                 <div>
                     <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
-                        <Store className="w-7 h-7 text-[#ff9800]" />
+                        <Store className="w-7 h-7 adm-icon" />
                         Tienda Digital (Skins y Emojis)
                     </h1>
                     <p className="text-sm text-gray-500 mt-1">
@@ -143,7 +143,7 @@ export default function AdminTiendaDigitalPage() {
                 </div>
                 <button
                     onClick={() => setIsModalOpen(true)}
-                    className="flex items-center gap-2 px-4 py-2 bg-pink-600 hover:bg-pink-700 text-white font-bold text-sm rounded-xl transition-colors shadow-sm"
+                    className="flex items-center gap-2 px-4 py-2 adm-bg-solid font-bold text-sm rounded-xl transition-colors shadow-sm"
                 >
                     <Plus className="w-4 h-4" />
                     Nuevo Artículo
@@ -164,8 +164,8 @@ export default function AdminTiendaDigitalPage() {
                 </div>
             ) : items.length === 0 && !error ? (
                 <div className="flex flex-col items-center justify-center py-20 text-center border-2 border-dashed border-gray-200 rounded-2xl bg-white">
-                    <div className="w-16 h-16 bg-pink-50 rounded-full flex items-center justify-center mb-3">
-                        <Package className="w-8 h-8 text-pink-500" />
+                    <div className="w-16 h-16 adm-bg-soft rounded-full flex items-center justify-center mb-3">
+                        <Package className="w-8 h-8 adm-icon" />
                     </div>
                     <h3 className="text-lg font-bold text-gray-800">Inventario Vacío</h3>
                     <p className="text-gray-500 text-sm mt-1 max-w-sm">
@@ -190,7 +190,7 @@ export default function AdminTiendaDigitalPage() {
                             <div className="p-4 flex flex-col flex-1">
                                 <div className="flex justify-between items-start gap-2 mb-2">
                                     <h3 className="font-bold text-gray-900 leading-tight">{item.name}</h3>
-                                    <span className="font-black text-pink-600 bg-pink-50 px-2 py-0.5 rounded text-sm shrink-0 whitespace-nowrap">
+                                    <span className="font-black adm-text adm-bg-soft px-2 py-0.5 rounded text-sm shrink-0 whitespace-nowrap">
                                         ${item.price_coins}
                                     </span>
                                 </div>
@@ -240,7 +240,7 @@ export default function AdminTiendaDigitalPage() {
                                         disabled={uploading}
                                         onChange={e => setFormName(e.target.value)}
                                         placeholder="Ej. Reacciones de Batman"
-                                        className="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm font-semibold outline-none focus:ring-2 focus:ring-pink-500"
+                                        className="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm font-semibold outline-none adm-input"
                                     />
                                 </div>
                                 <div className="grid grid-cols-2 gap-4">
@@ -250,7 +250,7 @@ export default function AdminTiendaDigitalPage() {
                                             value={formType}
                                             disabled={uploading}
                                             onChange={e => setFormType(e.target.value as any)}
-                                            className="w-full border border-gray-200 rounded-xl px-4 py-3 bg-white text-sm font-semibold outline-none focus:ring-2 focus:ring-pink-500"
+                                            className="w-full border border-gray-200 rounded-xl px-4 py-3 bg-white text-sm font-semibold outline-none adm-input"
                                         >
                                             <option value="emoji_pack">Reacciones (Emojis)</option>
                                             <option value="marco">Marco de Perfil</option>
@@ -267,7 +267,7 @@ export default function AdminTiendaDigitalPage() {
                                                 value={formPrice}
                                                 disabled={uploading}
                                                 onChange={e => setFormPrice(e.target.value)}
-                                                className="w-full border border-gray-200 rounded-xl pl-8 pr-4 py-3 text-sm font-bold outline-none focus:ring-2 focus:ring-pink-500"
+                                                className="w-full border border-gray-200 rounded-xl pl-8 pr-4 py-3 text-sm font-bold outline-none adm-input"
                                             />
                                         </div>
                                     </div>
@@ -276,15 +276,15 @@ export default function AdminTiendaDigitalPage() {
                                     <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1.5">Archivo / Imagen (.png)</label>
                                     <div 
                                         onClick={() => !uploading && fileRef.current?.click()}
-                                        className={`w-full border-2 border-dashed rounded-2xl flex flex-col items-center justify-center p-6 transition-colors ${selectedFile ? 'border-pink-300 bg-pink-50' : 'border-gray-200 bg-gray-50 hover:bg-gray-100 hover:border-gray-300 cursor-pointer'}`}
+                                        className={`w-full border-2 border-dashed rounded-2xl flex flex-col items-center justify-center p-6 transition-colors ${selectedFile ? 'adm-border adm-bg-soft' : 'border-gray-200 bg-gray-50 hover:bg-gray-100 hover:border-gray-300 cursor-pointer'}`}
                                     >
                                         {selectedFile ? (
                                             <>
-                                                <div className="w-12 h-12 rounded-full bg-pink-100 flex items-center justify-center mb-2">
-                                                    <CheckCircle className="w-6 h-6 text-pink-500" />
+                                                <div className="w-12 h-12 rounded-full adm-bg-soft flex items-center justify-center mb-2">
+                                                    <CheckCircle className="w-6 h-6 adm-icon" />
                                                 </div>
-                                                <p className="text-sm font-bold text-pink-900 truncate max-w-[200px]">{selectedFile.name}</p>
-                                                <p className="text-xs text-pink-600 mt-1">Clic para cambiar</p>
+                                                <p className="text-sm font-bold adm-text-ink truncate max-w-[200px]">{selectedFile.name}</p>
+                                                <p className="text-xs adm-text mt-1">Clic para cambiar</p>
                                             </>
                                         ) : (
                                             <>

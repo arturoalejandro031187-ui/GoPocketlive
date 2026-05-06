@@ -111,7 +111,7 @@ function NegociosInner() {
     if (loading) {
         return (
             <div className="flex justify-center py-24">
-                <Loader2 className="w-10 h-10 animate-spin text-pink-600" />
+                <Loader2 className="w-10 h-10 animate-spin adm-icon" />
             </div>
         );
     }
@@ -138,7 +138,7 @@ function NegociosInner() {
                 </div>
                 <Link
                     href="/negocio/crear"
-                    className="shrink-0 rounded-xl bg-gradient-to-r from-pink-600 to-rose-600 text-white text-sm font-bold px-4 py-2.5 shadow-md hover:opacity-95"
+                    className="shrink-0 rounded-xl adm-gradient-r text-sm font-bold px-4 py-2.5 shadow-md hover:opacity-95"
                 >
                     + Crear
                 </Link>
@@ -158,7 +158,7 @@ function NegociosInner() {
                 <div className="rounded-2xl border border-dashed border-gray-200 bg-white p-10 text-center text-gray-500">
                     <Building2 className="w-12 h-12 mx-auto mb-3 text-gray-300" />
                     <p className="font-semibold text-gray-700">Aún no tienes un perfil de empresa</p>
-                    <Link href="/negocio/crear" className="inline-block mt-4 text-pink-600 font-bold text-sm hover:underline">
+                    <Link href="/negocio/crear" className="inline-block mt-4 adm-text font-bold text-sm hover:underline">
                         Crear perfil de empresa
                     </Link>
                 </div>
@@ -171,10 +171,10 @@ function NegociosInner() {
                             <li
                                 key={p.id}
                                 className={`rounded-2xl border bg-white p-4 flex items-center gap-4 shadow-sm ${
-                                    isHi ? 'border-pink-400 ring-2 ring-pink-100' : 'border-gray-100'
+                                    isHi ? 'border-[color:var(--admin-p-border)] ring-2 ring-[color:var(--admin-p-soft)]' : 'border-gray-100'
                                 }`}
                             >
-                                <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-pink-500 to-rose-600 flex items-center justify-center text-white font-black text-lg overflow-hidden shrink-0">
+                                <div className="w-14 h-14 rounded-2xl adm-gradient-br flex items-center justify-center text-white font-black text-lg overflow-hidden shrink-0">
                                     {p.avatar_url ? (
                                         <img src={p.avatar_url} alt="" className="w-full h-full object-cover" />
                                     ) : (
@@ -272,7 +272,7 @@ export default function NegociosDashboardPage() {
         <Suspense
             fallback={
                 <div className="flex justify-center py-24">
-                    <Loader2 className="w-10 h-10 animate-spin text-pink-600" />
+                    <Loader2 className="w-10 h-10 animate-spin adm-icon" />
                 </div>
             }
         >

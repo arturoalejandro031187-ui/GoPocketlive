@@ -470,11 +470,24 @@ export default function AdminModerationPage() {
                                             )}
                                             {post.images && post.images.length > 0 && (
                                                 <div className="flex gap-2 flex-wrap">
-                                                    {post.images.slice(0, 3).map((url, i) => (
-                                                        <a key={i} href={url} target="_blank" rel="noopener noreferrer">
-                                                            <img src={url} alt="" className="h-20 w-20 object-cover rounded-lg border border-gray-100 hover:opacity-90 transition-opacity" />
-                                                        </a>
-                                                    ))}
+                                                    {post.images.slice(0, 3).map((url, i) => {
+                                                        const isVideo = url.match(/\.(mp4|webm|m3u8)(\?.*)?$/i);
+                                                        return (
+                                                            <div key={i} className="relative group h-24 w-auto min-w-[6rem] max-w-sm">
+                                                                {isVideo ? (
+                                                                    <video 
+                                                                        src={url} 
+                                                                        className="h-full w-full object-cover rounded-lg border border-gray-100 bg-black" 
+                                                                        controls
+                                                                    />
+                                                                ) : (
+                                                                    <a href={url} target="_blank" rel="noopener noreferrer">
+                                                                        <img src={url} alt="" className="h-full w-24 object-cover rounded-lg border border-gray-100 hover:opacity-90 transition-opacity" />
+                                                                    </a>
+                                                                )}
+                                                            </div>
+                                                        );
+                                                    })}
                                                 </div>
                                             )}
                                         </div>

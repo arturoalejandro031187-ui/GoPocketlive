@@ -57,9 +57,25 @@ export async function ensureUserProfilesInAuthAndLive(user: User): Promise<Ensur
         const derivedAvatar = metaString(meta, 'avatar_url', 'picture', 'avatar_url_public');
 
         const authAdmin = supabaseAdminAuth();
-        const { data: existing } = await authAdmin.from('profiles').select('id, full_name, nickname, avatar_url').eq('id', user.id).maybeSingle();
+        const { data: existing } = await authAdmin
+            .from('profiles')
+            .select('id, full_name, first_name, last_name, nickname, phone, avatar_url')
+            .eq('id', user.id)
+            .maybeSingle();
 
-        const full_name = existing?.full_name?.trim() || derivedName;
+        const metaFirst = metaString(meta, 'first_name', 'given_name');
+        const metaLast = metaString(meta, 'last_name', 'family_name');
+        const metaPhone = metaString(meta, 'phone', 'phone_number');
+
+        const first_name = (existing?.first_name as string | null | undefined)?.trim() || metaFirst || null;
+        const last_name = (existing?.last_name as string | null | undefined)?.trim() || metaLast || null;
+        const phone = (existing?.phone as string | null | undefined)?.trim() || metaPhone || null;
+
+        let full_name = (existing?.full_name as string | null | undefined)?.trim() || '';
+        if (!full_name && first_name && last_name) {
+            full_name = `${first_name} ${last_name}`.trim();
+        }
+        if (!full_name) full_name = derivedName;
         let nickname = existing?.nickname?.trim() || '';
         if (!nickname) {
             let fromMeta = slugifyNickname(metaString(meta, 'nickname', 'username', 'preferred_username'));
@@ -77,11 +93,15 @@ export async function ensureUserProfilesInAuthAndLive(user: User): Promise<Ensur
             id: user.id,
             email: user.email ?? null,
             full_name,
+            first_name,
+            last_name,
+            phone,
             nickname,
             avatar_url,
             updated_at: new Date().toISOString(),
         };
 
+        const isNewProfile = !existing;
         const authUpsert = await authAdmin.from('profiles').upsert(payload);
         if (authUpsert.error) {
             return { ok: false, error: authUpsert.error.message || 'Error al guardar perfil' };
@@ -101,10 +121,88 @@ export async function ensureUserProfilesInAuthAndLive(user: User): Promise<Ensur
             liveOk = false;
         }
 
+        // Aviso para admins únicamente cuando el perfil se crea por primera vez.
+        if (isNewProfile) {
+            void notifyAdminsAboutNewRegistration({
+                userId: user.id,
+                email: user.email ?? null,
+                fullName: full_name,
+                nickname,
+            });
+        }
+
         return { ok: true, profile: payload, liveOk };
     } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : 'Error';
         return { ok: false, error: msg };
+    }
+}
+
+async function getAdminRecipientIds(
+    liveAdmin: ReturnType<typeof supabaseAdminLive>
+): Promise<string[]> {
+    const ids = new Set<string>();
+
+    const [{ data: profileAdmins }, { data: tableAdmins }] = await Promise.all([
+        liveAdmin.from('profiles').select('id').eq('is_admin', true),
+        liveAdmin.from('admin_users').select('user_id'),
+    ]);
+
+    (profileAdmins || []).forEach((row: { id?: string | null }) => {
+        const id = String(row?.id || '').trim();
+        if (id) ids.add(id);
+    });
+    (tableAdmins || []).forEach((row: { user_id?: string | null }) => {
+        const id = String(row?.user_id || '').trim();
+        if (id) ids.add(id);
+    });
+
+    return Array.from(ids);
+}
+
+async function notifyAdminsAboutNewRegistration(args: {
+    userId: string;
+    email: string | null;
+    fullName: string;
+    nickname: string;
+}) {
+    try {
+        const liveAdmin = supabaseAdminLive();
+        const adminIds = await getAdminRecipientIds(liveAdmin);
+        if (adminIds.length === 0) return;
+
+        const safeName = (args.fullName || '').trim() || 'Nuevo usuario';
+        const safeNick = (args.nickname || '').trim();
+        const email = (args.email || '').trim();
+        const bodyParts = [
+            safeNick ? `@${safeNick}` : '',
+            email ? `(${email})` : '',
+        ].filter(Boolean);
+
+        const payload = adminIds
+            .filter((adminId) => adminId !== args.userId)
+            .map((adminId) => ({
+                user_id: adminId,
+                type: 'notification',
+                kind: 'admin_new_registration',
+                title: 'Nuevo registro en la plataforma',
+                body: `${safeName}${bodyParts.length ? ` — ${bodyParts.join(' ')}` : ''}`,
+                link_to: '/dashboard/admin/usuarios',
+                data: {
+                    kind: 'admin_new_registration',
+                    registered_user_id: args.userId,
+                    registered_email: email || null,
+                    registered_nickname: safeNick || null,
+                    registered_full_name: safeName,
+                },
+                is_read: false,
+            }));
+
+        if (payload.length > 0) {
+            await liveAdmin.from('notifications').insert(payload);
+        }
+    } catch (err) {
+        console.warn('[ensureUserProfiles] notify admins failed:', err);
     }
 }
 

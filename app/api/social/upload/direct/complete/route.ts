@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { HeadObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { supabaseAdminAuth } from '@/lib/supabase/multi-client';
+import {
+  shouldTranscodePostVideoKey,
+  triggerPostVideoTranscode,
+} from '@/lib/social/triggerPostVideoTranscodeServer';
 
 const cleanEnv = (v?: string) => (v || '').replace(/['"\r\n\s]+/g, '');
 
@@ -54,10 +58,16 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Archivo no encontrado en R2' }, { status: 404 });
   }
 
+  const finalUrl = `${publicUrl}/${key}`;
+  /** Misma cola que multipart /api/social/upload: subida directa a R2 no disparaba Hetzner antes. */
+  if (shouldTranscodePostVideoKey(key)) {
+    await triggerPostVideoTranscode(finalUrl, key);
+  }
+
   return NextResponse.json(
     {
       ok: true,
-      url: `${publicUrl}/${key}`,
+      url: finalUrl,
     },
     { status: 200 },
   );

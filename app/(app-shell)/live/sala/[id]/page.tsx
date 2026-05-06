@@ -573,7 +573,11 @@ export default function LiveSalaViewerPage({ params }: { params: Promise<{ id: s
                             </div>
                         </div>
                         <div className="rounded-2xl overflow-hidden border border-gray-100 shadow-sm bg-white">
-                            <LiveSidebarAd className="border-0 shadow-none rounded-none" />
+                            <LiveSidebarAd
+                                fetchContext="shell"
+                                columnSlots={1}
+                                className="border-0 shadow-none rounded-none"
+                            />
                         </div>
                     </aside>
                 </div>

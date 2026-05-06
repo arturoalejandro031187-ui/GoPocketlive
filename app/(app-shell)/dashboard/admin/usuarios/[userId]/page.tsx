@@ -227,14 +227,14 @@ export default function AdminUsuarioDetallePage() {
         <div className="p-4 sm:p-6 max-w-4xl mx-auto space-y-6">
             <Link
                 href="/dashboard/admin/usuarios"
-                className="inline-flex items-center gap-1 text-sm font-bold text-violet-700 hover:underline"
+                className="inline-flex items-center gap-1 text-sm font-bold adm-text hover:underline"
             >
                 <ArrowLeft className="w-4 h-4" /> Volver al listado
             </Link>
 
             {loading && !detail ? (
                 <div className="flex justify-center py-20">
-                    <Loader2 className="w-10 h-10 animate-spin text-violet-600" />
+                    <Loader2 className="w-10 h-10 animate-spin adm-icon" />
                 </div>
             ) : !detail ? (
                 <p className="text-red-600 text-sm">No se pudo cargar el usuario.</p>
@@ -278,7 +278,7 @@ export default function AdminUsuarioDetallePage() {
                                 type="button"
                                 onClick={() => setTab(k)}
                                 className={`rounded-lg px-3 py-1.5 text-xs font-bold ${
-                                    tab === k ? 'bg-violet-600 text-white' : 'bg-gray-100 text-gray-700'
+                                    tab === k ? 'adm-tab-active' : 'bg-gray-100 text-gray-700'
                                 }`}
                             >
                                 {label}
@@ -351,7 +351,7 @@ export default function AdminUsuarioDetallePage() {
                                     <button
                                         type="button"
                                         onClick={() => void postBan('unban')}
-                                        className="rounded-lg border border-emerald-600 text-emerald-800 text-xs font-bold px-3 py-2 inline-flex items-center gap-1"
+                                        className="rounded-lg border adm-border adm-text-ink text-xs font-bold px-3 py-2 inline-flex items-center gap-1 adm-bg-softer"
                                     >
                                         <ShieldOff className="w-3.5 h-3.5" /> Quitar sanción
                                     </button>

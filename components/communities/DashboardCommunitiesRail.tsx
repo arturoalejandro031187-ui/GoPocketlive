@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Users, Clock, PlusCircle, ChevronRight } from 'lucide-react';
+import { Users, Clock, PlusCircle, ChevronRight, Shield } from 'lucide-react';
 import { getRecentCommunities, type RecentCommunity } from '@/lib/communities/recentVisits';
 
 type Mine = { id: string; name: string; cover_url: string | null; privacy: string; my_role?: string };
@@ -45,15 +45,22 @@ export function DashboardCommunitiesRail() {
 
     return (
         <div className="px-2 pb-1.5 space-y-2">
-            <div className="rounded-xl bg-gradient-to-br from-pink-50 to-rose-50 border border-pink-100 p-2.5">
+            <div className="rounded-xl adm-gradient-soft-br border adm-border p-2.5">
                 <Link
                     href="/dashboard/comunidades/crear"
-                    className="flex items-center gap-2 text-sm font-bold text-pink-700 hover:text-pink-800"
+                    className="flex items-center gap-2 text-sm font-bold adm-text hover:opacity-90"
                 >
-                    <PlusCircle className="w-4 h-4 shrink-0" />
+                    <PlusCircle className="w-4 h-4 shrink-0 adm-icon" />
                     Crear comunidad
                 </Link>
-                <p className="text-[10px] text-pink-600/80 mt-1 leading-snug">Grupos públicos o privados — para todos los perfiles</p>
+                <p className="text-[10px] adm-text mt-1 leading-snug opacity-90">Grupos públicos o privados — para todos los perfiles</p>
+                <Link
+                    href="/dashboard/comunidades"
+                    className="mt-2 flex items-center gap-1.5 text-[11px] font-bold adm-text hover:opacity-90"
+                >
+                    <Shield className="h-3.5 w-3.5 shrink-0 adm-icon" />
+                    Administrar mis comunidades
+                </Link>
             </div>
 
             {mine.length > 0 && (
@@ -77,7 +84,7 @@ export function DashboardCommunitiesRail() {
                                         </div>
                                     )}
                                 </div>
-                                <span className="truncate flex-1 font-medium group-hover:text-pink-600">{c.name}</span>
+                                <span className="truncate flex-1 font-medium group-hover:text-[var(--admin-p)]">{c.name}</span>
                                 <ChevronRight className="w-3.5 h-3.5 text-gray-300 shrink-0" />
                             </Link>
                         ))}

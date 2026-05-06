@@ -74,14 +74,7 @@ export default function PostGiftPanel({
       void loadBalance();
     }
   }, [open, loadBalance]);
-
   const effectiveAmount = selectedAmount ?? parseAmount(customRaw);
-
-  const handlePickPreset = (n: number) => {
-    setCustomRaw('');
-    setSelectedAmount(n);
-    setStep('confirm_gift');
-  };
 
   const handleCustomContinue = () => {
     const n = parseAmount(customRaw);
@@ -171,7 +164,9 @@ export default function PostGiftPanel({
             </div>
             <div className="min-w-0">
               <h2 id="post-gift-title" className="text-[15px] font-bold text-slate-900 leading-tight truncate">
-                {step === 'grid' ? 'Donar GoCoins' : 'Confirmar donación'}
+                {step === 'grid' || step === 'pick_qty'
+                  ? 'Donar GoCoins'
+                  : 'Confirmar donación'}
               </h2>
               <p className="text-[11px] text-teal-800/80 font-medium truncate">A {recipientName}</p>
             </div>
@@ -196,7 +191,7 @@ export default function PostGiftPanel({
               <div className="flex gap-2 rounded-xl border border-teal-100 bg-teal-50/90 px-3 py-2.5 text-[11px] leading-snug text-teal-950">
                 <Info className="w-4 h-4 shrink-0 mt-0.5 text-teal-700" aria-hidden />
                 <p>
-                  Donas GoCoins al creador del contenido (muro o canal de vídeos). No se usan imágenes ni catálogo de regalos.
+                  Elige una cantidad y dona GoCoins al creador (muro o canal de vídeos).
                 </p>
               </div>
 
@@ -212,17 +207,22 @@ export default function PostGiftPanel({
                 </p>
               </div>
 
-              <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 px-0.5">Elegir cantidad</p>
-              <ul className="grid grid-cols-2 gap-2">
+              <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 px-0.5">Cantidades rápidas</p>
+              <ul className="grid grid-cols-3 gap-2">
                 {GOCOINS_POST_GIFT_PRESETS.map((n) => (
                   <li key={n}>
                     <button
                       type="button"
                       disabled={!token}
-                      onClick={() => handlePickPreset(n)}
+                      onClick={() => {
+                        setError(null);
+                        setCustomRaw('');
+                        setSelectedAmount(n);
+                        setStep('confirm_gift');
+                      }}
                       className="w-full rounded-2xl border border-slate-200 bg-white px-3 py-3 text-center shadow-sm transition-all hover:border-teal-400 hover:bg-teal-50/50 active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none"
                     >
-                      <span className="block text-lg font-bold tabular-nums text-slate-900">{n.toLocaleString('es-MX')}</span>
+                      <span className="block text-xs font-bold text-slate-900">{n.toLocaleString('es-MX')}</span>
                       <span className="block text-[10px] font-bold uppercase tracking-wide text-teal-700 mt-0.5">GoCoins</span>
                     </button>
                   </li>
@@ -263,8 +263,7 @@ export default function PostGiftPanel({
               </div>
               <div className="space-y-2">
                 <h3 className="text-lg font-bold text-slate-900 px-1 leading-snug">
-                  ¿Donar{' '}
-                  <span className="text-teal-700 tabular-nums">{effectiveAmount.toLocaleString('es-MX')} GoCoins</span> a{' '}
+                  ¿Donar <span className="text-teal-700 tabular-nums">{effectiveAmount.toLocaleString('es-MX')} GoCoins</span> a{' '}
                   <span className="text-teal-900">{recipientName}</span>?
                 </h3>
                 <p className="text-xs text-slate-500 leading-relaxed">

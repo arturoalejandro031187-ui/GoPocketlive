@@ -176,7 +176,7 @@ export default function AdminVerificacionesPage() {
         <div className="p-6 max-w-5xl space-y-8">
             <div>
                 <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
-                    <UserCheck className="w-7 h-7 text-purple-600" />
+                    <UserCheck className="w-7 h-7 adm-icon" />
                     Verificaciones y creadores
                 </h1>
                 <p className="text-sm text-gray-600 mt-1">
@@ -224,7 +224,7 @@ export default function AdminVerificacionesPage() {
                     type="button"
                     onClick={() => void saveTax()}
                     disabled={savingTax || !taxDraft}
-                    className="inline-flex items-center gap-2 bg-purple-600 hover:bg-purple-700 text-white text-sm font-semibold px-4 py-2 rounded-xl disabled:opacity-50"
+                    className="inline-flex items-center gap-2 adm-bg-solid text-sm font-semibold px-4 py-2 rounded-xl disabled:opacity-50"
                 >
                     {savingTax ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
                     Guardar tasas
@@ -247,7 +247,7 @@ export default function AdminVerificacionesPage() {
                                 onClick={() => setTab(t.id)}
                                 className={`px-3 py-1.5 rounded-xl text-sm font-semibold transition-colors ${
                                     tab === t.id
-                                        ? 'bg-purple-100 text-purple-800'
+                                        ? 'adm-badge-soft adm-text-ink'
                                         : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
                                 }`}
                             >
@@ -276,7 +276,7 @@ export default function AdminVerificacionesPage() {
 
                 {loading ? (
                     <div className="flex justify-center py-12">
-                        <Loader2 className="w-8 h-8 animate-spin text-purple-500" />
+                        <Loader2 className="w-8 h-8 animate-spin adm-icon" />
                     </div>
                 ) : profiles.length === 0 ? (
                     <p className="text-sm text-gray-500 py-8 text-center">No hay registros en esta vista.</p>

@@ -26,12 +26,12 @@ export async function GET(req: NextRequest) {
             }
         }
 
-        const context = searchParams.get('context') ?? 'live'; // 'feed' | 'sidebar' | 'live'
+        const context = searchParams.get('context') ?? 'live'; // 'feed' | 'sidebar' | 'live' | 'shell'
 
         // Obtener anuncios activos y aprobados con presupuesto restante
         let query = admin
             .from('live_ad_campaigns')
-            .select('id, type, title, subtitle, caption, content_url, target_url, cta_text, duration_secs, frequency_mins, advertiser_name, advertiser_id, priority, objective, budget_mxn, budget_spent, billing_model, cost_per_impression, show_in_feed, show_in_live_sidebar')
+            .select('id, type, title, subtitle, caption, content_url, target_url, cta_text, duration_secs, frequency_mins, advertiser_name, advertiser_id, priority, objective, budget_mxn, budget_spent, billing_model, cost_per_impression, show_in_feed, show_in_live_sidebar, promotion_subject, promotion_ref')
             .eq('is_active', true)
             .eq('approval_status', 'approved');
 
@@ -40,6 +40,9 @@ export async function GET(req: NextRequest) {
             query = query.eq('show_in_feed', true);
         } else if (context === 'sidebar') {
             query = query.eq('show_in_live_sidebar', true);
+        } else if (context === 'shell') {
+            // Menú global / franja principal: cualquier campaña visible en muro o panel live
+            query = query.or('show_in_feed.eq.true,show_in_live_sidebar.eq.true');
         }
 
         // Filtrar por tipo si se especifica

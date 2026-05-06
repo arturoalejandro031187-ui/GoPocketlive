@@ -4,6 +4,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { supabaseAdminAuth } from '@/lib/supabase/multi-client';
 import {
   isPostVideoMime,
+  postVideoContentTypeFromExt,
   postVideoExtensionFromMime,
   postVideoExtensionFromName,
 } from '@/lib/social/postAttachmentMedia';
@@ -84,20 +85,11 @@ export async function POST(req: NextRequest) {
   const validByMime = mimeType ? isPostVideoMime(mimeType) : false;
   const validByExt = Boolean(ext);
   if (!validByMime && !validByExt) {
-    return NextResponse.json({ error: 'Vídeo no permitido (solo MP4, WEBM u OGG)' }, { status: 400 });
+    return NextResponse.json({ error: 'Vídeo no permitido (solo MP4, MOV, M4V, 3GP, WEBM u OGG)' }, { status: 400 });
   }
 
   const key = `social/${user.id}/${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
-  const contentType =
-    ext === 'mp4'
-      ? 'video/mp4'
-      : ext === 'webm'
-        ? 'video/webm'
-        : ext === 'ogg'
-          ? 'video/ogg'
-          : ext === 'mov'
-            ? 'video/quicktime'
-            : 'video/x-m4v';
+  const contentType = postVideoContentTypeFromExt(ext);
   const client = getR2Client();
   try {
     await ensureBucketCors(client, bucket);

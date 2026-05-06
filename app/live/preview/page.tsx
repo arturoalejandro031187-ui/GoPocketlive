@@ -94,6 +94,17 @@ function StudioContent() {
     const productIds = searchParams.get('products')?.split(',').filter(Boolean) || [];
     const isEmbedded = searchParams.get('embedded') === 'true';
 
+    // En móviles evitamos el Studio legacy para no mostrar dos flujos de inicio.
+    useEffect(() => {
+        if (isEmbedded) return;
+        if (typeof window === 'undefined') return;
+        const ua = navigator.userAgent || '';
+        const isMobile = /iPhone|iPad|iPod|Android/i.test(ua);
+        if (isMobile) {
+            router.replace('/live/go');
+        }
+    }, [isEmbedded, router]);
+
     // ── Access Type State ────────────────────────────────────────────────
     const [selectedAccessType, setSelectedAccessType] = useState(accessTypeParam);
     const [accessCode, setAccessCode] = useState<string | null>(null);
@@ -824,9 +835,13 @@ function StudioContent() {
                             </div>
                         )}
                     </div>
-                    <button type="button" onClick={() => setShowDevices(!showDevices)} className="p-2 rounded-full hover:bg-gray-100 border border-gray-200 bg-white">
-                        <Settings className="w-5 h-5 text-gray-700" />
-                    </button>
+                    {!(eventType === 'servicio' && isEmbedded) ? (
+                        <button type="button" onClick={() => setShowDevices(!showDevices)} className="p-2 rounded-full hover:bg-gray-100 border border-gray-200 bg-white">
+                            <Settings className="w-5 h-5 text-gray-700" />
+                        </button>
+                    ) : (
+                        <span className="w-10 shrink-0" aria-hidden />
+                    )}
                 </div>
 
                 {/* Camera Preview — object-contain evita zoom en iOS (frame completo) */}

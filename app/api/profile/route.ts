@@ -17,6 +17,7 @@ import {
 import { mergeLiveAuthProfiles } from '@/lib/creator/mergeProfileRows';
 import { normalizeAvatarRingColor } from '@/lib/social/profileRingColor';
 import { ensureUserProfilesInAuthAndLive } from '@/lib/profile/ensureUserProfiles';
+import { fireAndForgetRewardsProfileComplete } from '@/lib/rewards/sync';
 
 function safeJsonForSupabaseErr(err: unknown): string {
     try {
@@ -188,6 +189,10 @@ export async function PUT(req: NextRequest) {
 
         const fnValue = fnBody.value;
         const lnValue = lnBody.value;
+        const lnParts = lnValue.split(/\s+/).filter(Boolean);
+        if (lnParts.length > 0 && lnParts.length < 2) {
+            return NextResponse.json({ error: 'Debes incluir apellido paterno y materno.' }, { status: 400 });
+        }
 
         let fullName = sanitizePersonName(body.full_name, FULL_NAME_MAX);
         if (fnValue || lnValue) {
@@ -337,6 +342,10 @@ export async function PUT(req: NextRequest) {
             updated_at: new Date().toISOString(),
         };
 
+        if (!payload.phone || String(payload.phone).trim().length < 8) {
+            return NextResponse.json({ error: 'El teléfono es obligatorio.' }, { status: 400 });
+        }
+
         if (nickChanging) {
             payload.nickname_changed_at = new Date().toISOString();
         } else if (current?.nickname_changed_at != null && String(current.nickname_changed_at).trim() !== '') {
@@ -366,7 +375,23 @@ export async function PUT(req: NextRequest) {
                 supabaseCombinedErrorMessage(liveUpsert.error) || liveUpsert.error.message,
             );
         }
-        return NextResponse.json({ ok: true, live_mirror_ok: !liveUpsert.error });
+
+        const [{ data: authFresh }, { data: liveFresh }] = await Promise.all([
+            authAdmin.from('profiles').select('*').eq('id', user.id).maybeSingle(),
+            liveAdmin.from('profiles').select('*').eq('id', user.id).maybeSingle(),
+        ]);
+        const mergedProfile = mergeLiveAuthProfiles(
+            liveFresh as Record<string, unknown>,
+            authFresh as Record<string, unknown>
+        );
+
+        fireAndForgetRewardsProfileComplete(user.id);
+
+        return NextResponse.json({
+            ok: true,
+            live_mirror_ok: !liveUpsert.error,
+            profile: mergedProfile,
+        });
     } catch (e: unknown) {
         const msg = supabaseCombinedErrorMessage(e) || (e instanceof Error ? e.message : '') || 'Error';
         return NextResponse.json({ error: msg }, { status: 500 });

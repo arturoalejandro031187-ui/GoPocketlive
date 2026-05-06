@@ -1,0 +1,19 @@
+---
+description: Web móvil sin cambios de interfaz salvo petición; código de Lives intocable salvo orden explícita
+alwaysApply: true
+---
+
+# Web móvil (solo funcionamiento) y Lives (no tocar)
+
+## Web móvil (PWA / navegador en teléfono)
+
+- **No** rediseñar ni cambiar layout, clases Tailwind “solo para móvil”, copy, ni flujos visuales de la web móvil **salvo** que el usuario pida explícitamente un cambio de **funcionamiento** (bugs, validación, rendimiento, accesibilidad sin rediseño).
+- Si hace falta arreglar lógica: tocar el **mínimo** necesario y **no** “aprovechar” para unificar UI móvil vs escritorio.
+
+## Lives (intocable)
+
+- **No** modificar rutas, componentes, APIs, estilos ni comportamiento relacionados con **lives** (sesiones en vivo, estudio/OBS, salas, HLS del live, `/live/go`, toolbars de live, menú “tipos de lives”, embeds de sala, etc.) salvo **orden explícita del usuario** en ese mensaje.
+- Objetivo: en **móvil y en web** los lives deben **verse y comportarse tal como están**; no “mejorar”, unificar ni refactorizar lives por iniciativa propia.
+- Áreas típicas a **no tocar** sin permiso explícito (no exhaustivo): `app/live/**`, `app/(app-shell)/live/**`, `components/live/**`, `components/studio/**`, `app/api/live/**`, `lib/**` solo si el cambio es **solo** para live.
+
+Si un bug obliga a tocar un archivo compartido con live, **avisar al usuario** en la respuesta y limitar el diff al mínimo imprescindible.

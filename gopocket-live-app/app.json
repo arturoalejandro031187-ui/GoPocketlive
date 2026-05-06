@@ -1,0 +1,117 @@
+{
+  "expo": {
+    "name": "GoPocket Live",
+    "slug": "gopocket-live-app",
+    "owner": "arturo031187",
+    "version": "1.0.1",
+    "runtimeVersion": { "policy": "appVersion" },
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "scheme": "gopocket-live",
+    "newArchEnabled": false,
+    "updates": {
+      "url": "https://u.expo.dev/d5ba9e1d-83ab-4b7d-8d73-302fd6ad6333",
+      "enabled": true,
+      "checkAutomatically": "ON_ERROR_RECOVERY",
+      "fallbackToCacheTimeout": 0
+    },
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#E91E63"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.gopocket.live",
+      "associatedDomains": ["applinks:live.gopocket.com.mx"],
+      "infoPlist": {
+        "NSUserNotificationUsageDescription": "GoPocket Live te notifica sobre nuevos seguidores, likes, comentarios y transmisiones en vivo.",
+        "NSCameraUsageDescription": "Necesitamos acceso a la cámara para que puedas transmitir en vivo.",
+        "NSPhotoLibraryUsageDescription": "Necesitamos acceso a tus fotos para que puedas publicar imágenes.",
+        "NSMicrophoneUsageDescription": "Necesitamos acceso al micrófono para tus transmisiones en vivo."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#E91E63"
+      },
+      "package": "com.gopocket.live",
+      "versionCode": 2,
+      "permissions": [
+        "POST_NOTIFICATIONS",
+        "RECEIVE_BOOT_COMPLETED",
+        "CAMERA",
+        "READ_EXTERNAL_STORAGE",
+        "WRITE_EXTERNAL_STORAGE",
+        "RECORD_AUDIO",
+        "VIBRATE"
+      ],
+      "edgeToEdgeEnabled": true,
+      "googleServicesFile": "./google-services.json",
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "live.gopocket.com.mx",
+              "pathPrefix": "/"
+            },
+            {
+              "scheme": "http",
+              "host": "live.gopocket.com.mx",
+              "pathPrefix": "/"
+            }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro"
+    },
+    "notification": {
+      "icon": "./assets/adaptive-icon.png",
+      "color": "#E91E63",
+      "androidMode": "default",
+      "androidCollapsedTitle": "GoPocket Live"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-font",
+      "expo-secure-store",
+      "expo-web-browser",
+      "expo-splash-screen",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/adaptive-icon.png",
+          "color": "#E91E63",
+          "sounds": []
+        }
+      ],
+      [
+        "@react-native-google-signin/google-signin",
+        {
+          "iosUrlScheme": "com.googleusercontent.apps.296957615577-rkekiumo46dt4vdq5k2o0o85qj3ncnkq"
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "GoPocket Live accede a tus fotos y videos para historias y publicaciones.",
+          "cameraPermission": "GoPocket Live usa la cámara para historias, perfil y contenido."
+        }
+      ]
+    ],
+    "experiments": { "typedRoutes": true },
+    "extra": {
+      "router": {},
+      "eas": { "projectId": "d5ba9e1d-83ab-4b7d-8d73-302fd6ad6333" }
+    }
+  }
+}

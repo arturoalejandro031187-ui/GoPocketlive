@@ -65,13 +65,19 @@ export const supabaseLive: SupabaseClient = useSharedAuthClientForLive
  * Cliente Admin Central (para queries servidor de tablas en la BD origen como admin_users, profiles)
  */
 export function supabaseAdminAuth() {
-    /** Misma URL que el navegador (emisión del JWT); SUPABASE_URL mal copiado en Vercel rompía getUser en API. */
-    const rawUrl =
-        normalizeUrl(process.env.NEXT_PUBLIC_SUPABASE_URL) || normalizeUrl(process.env.SUPABASE_URL);
+    /** 
+     * Misma URL que el navegador (emisión del JWT); SUPABASE_URL mal copiado en Vercel rompía getUser en API. 
+     * Priorizamos authUrl (basado en NEXT_PUBLIC_SUPABASE_URL) para coincidir con el emisor del token.
+     */
+    const rawUrl = authUrl || normalizeUrl(process.env.SUPABASE_URL);
     const rawKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
+    if (process.env.NODE_ENV === 'production') {
+        console.log('[supabaseAdminAuth] URL used for validation:', rawUrl?.split('.')[0] + '... (matches browser:', rawUrl === authUrl, ')');
+    }
+
     if (!rawUrl || !rawKey) {
-        throw new Error('Missing Supabase Auth Admin variables');
+        throw new Error('Missing Supabase Auth Admin variables (NEXT_PUBLIC_SUPABASE_URL or SUPABASE_URL + SERVICE_ROLE_KEY)');
     }
 
     const serviceKey = sanitizeSupabaseServiceRoleKey(rawKey, 'supabaseAdminAuth');

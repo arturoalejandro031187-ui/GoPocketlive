@@ -1,7 +1,9 @@
 'use client';
 
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useMemo } from 'react';
 import { ExternalLink, MessageCircle, User, Heart, MousePointer, Eye, Megaphone, X } from 'lucide-react';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
+import { AdCreativeMedia } from '@/components/social/AdCreativeMedia';
 
 interface Ad {
     id: string;
@@ -16,121 +18,104 @@ interface Ad {
     frequency_mins: number;
 }
 
+export type LiveAdFetchContext = 'sidebar' | 'shell';
+
 interface Props {
     className?: string;
+    /** sidebar = solo panel live; shell = muro o panel (menú global / franja). */
+    fetchContext?: LiveAdFetchContext;
+    /**
+     * Reparto entre varias zonas de anuncio en la misma vista (ej. izq / der = 2; muro móvil + dos columnas = 3).
+     * 1 = muestra todos los anuncios apilados en esta zona.
+     */
+    columnSlots?: 1 | 2 | 3;
+    /** Índice de franja 0..columnSlots-1 (antes servía como desfase de carrusel). */
+    rotationOffset?: number;
+    /** Cuando cambia (p. ej. al actualizar el feed de posts), se vuelve a mezclar al azar el orden de los anuncios. */
+    shuffleKey?: string | number;
 }
 
 const OBJ_CTA: Record<string, { label: string; icon: React.ElementType }> = {
-    impressions:     { label: 'Ver más',       icon: Eye },
-    clicks:          { label: 'Visitar',        icon: MousePointer },
-    profile_traffic: { label: 'Ver perfil',     icon: User },
-    messages:        { label: 'Enviar mensaje', icon: MessageCircle },
-    reactions:       { label: '❤️ Me gusta',    icon: Heart },
+    impressions: { label: 'Ver más', icon: Eye },
+    clicks: { label: 'Visitar', icon: MousePointer },
+    profile_traffic: { label: 'Ver perfil', icon: User },
+    messages: { label: 'Enviar mensaje', icon: MessageCircle },
+    reactions: { label: '❤️ Me gusta', icon: Heart },
 };
 
-export function LiveSidebarAd({ className = '' }: Props) {
-    const [ads, setAds]         = useState<Ad[]>([]);
-    const [current, setCurrent] = useState(0);
-    const [dismissed, setDismissed] = useState(false);
-    const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+function shuffleAds<T>(items: T[]): T[] {
+    const arr = [...items];
+    for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+}
 
-    const loadAds = useCallback(async () => {
-        try {
-            const res = await fetch('/api/ads?context=sidebar');
-            const data = await res.json();
-            setAds(Array.isArray(data.ads) ? data.ads : []);
-        } catch { }
-    }, []);
+async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 45000): Promise<Response> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(input, { ...init, signal: controller.signal });
+    } finally {
+        window.clearTimeout(timer);
+    }
+}
 
-    useEffect(() => { loadAds(); }, [loadAds]);
-
-    useEffect(() => {
-        if (ads.length === 0) {
-            setCurrent(0);
-            return;
-        }
-        setCurrent(c => Math.min(c, ads.length - 1));
-    }, [ads.length]);
-
-    // Auto-rotate
-    useEffect(() => {
-        if (ads.length <= 1) return;
-        const freq = (ads[current]?.frequency_mins ?? 5) * 60 * 1000;
-        timerRef.current = setTimeout(() => {
-            setDismissed(false);
-            setCurrent(p => (p + 1) % ads.length);
-        }, freq);
-        return () => { if (timerRef.current) clearTimeout(timerRef.current); };
-    }, [ads, current]);
-
-    const trackImpression = useCallback(async (adId: string) => {
-        try {
-            await fetch('/api/ads', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ campaign_id: adId, type: 'impression' }),
-            });
-        } catch { }
-    }, []);
-
-    const trackClick = useCallback(async (adId: string) => {
-        try {
-            await fetch('/api/ads', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ campaign_id: adId, type: 'click' }),
-            });
-        } catch { }
-    }, []);
-
-    const activeAdId = ads[current]?.id;
-    useEffect(() => {
-        if (!activeAdId || dismissed) return;
-        void trackImpression(activeAdId);
-    }, [activeAdId, dismissed, trackImpression]);
-
-    const ad = ads[current];
-
-    if (!ad || dismissed) return null;
-
+function AdCard({
+    ad,
+    onDismiss,
+    onImpression,
+    onTrackClick,
+}: {
+    ad: Ad;
+    onDismiss: () => void;
+    onImpression: (id: string) => void;
+    onTrackClick: (id: string) => void;
+}) {
     const ctaConfig = OBJ_CTA[ad.objective] ?? OBJ_CTA.impressions;
     const CtaIcon = ctaConfig.icon;
     const ctaLabel = ad.cta_text || ctaConfig.label;
 
+    useEffect(() => {
+        onImpression(ad.id);
+    }, [ad.id, onImpression]);
+
     return (
-        <div className={`bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden ${className}`}>
-            {/* Header — "Publicidad" label + dismiss */}
-            <div className="flex items-center justify-between px-3 py-2 border-b border-gray-100">
+        <div className="overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-sm">
+            <div className="flex items-center justify-between border-b border-gray-100 px-3 py-2">
                 <div className="flex items-center gap-1.5">
-                    <Megaphone className="w-3 h-3 text-pink-500" />
-                    <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wide">Publicidad</span>
+                    <Megaphone className="adm-icon h-3 w-3" />
+                    <span className="text-[10px] font-bold uppercase tracking-wide text-gray-400">Publicidad</span>
                 </div>
                 <button
-                    onClick={() => setDismissed(true)}
-                    className="text-gray-300 hover:text-gray-500 transition-colors"
+                    type="button"
+                    onClick={onDismiss}
+                    className="text-gray-300 transition-colors hover:text-gray-500"
                     aria-label="Cerrar anuncio"
                 >
-                    <X className="w-3.5 h-3.5" />
+                    <X className="h-3.5 w-3.5" />
                 </button>
             </div>
 
-            {/* Imagen — proporción cuadrada igual que los posts del feed */}
-            <div className="w-full aspect-square overflow-hidden bg-gray-100">
-                <img
-                    src={ad.content_url}
+            <div className="relative flex min-h-[10rem] max-h-[min(55vh,18rem)] w-full shrink-0 items-center justify-center overflow-hidden bg-gray-50 sm:min-h-[11rem] sm:max-h-[min(58vh,20rem)] lg:max-h-[min(60vh,22rem)]">
+                <AdCreativeMedia
+                    url={ad.content_url}
                     alt={ad.title}
-                    className="w-full h-full object-cover hover:scale-105 transition-transform duration-300"
+                    objectFit="contain"
+                    className="h-full w-full max-h-full max-w-full"
                 />
             </div>
 
-            {/* Info + CTA */}
-            <div className="px-3 py-2.5 space-y-1.5">
+            <div className="space-y-1.5 border-t border-gray-100 bg-white px-3 py-2.5">
                 {ad.advertiser_name && (
-                    <p className="text-[9px] text-gray-400 font-semibold uppercase tracking-wide">{ad.advertiser_name}</p>
+                    <p className="text-[9px] font-semibold uppercase tracking-wide text-gray-400">{ad.advertiser_name}</p>
                 )}
-                <p className="text-xs font-bold text-gray-900 leading-snug">{ad.title}</p>
+                <p className="text-xs font-bold leading-snug text-gray-900 [overflow-wrap:anywhere] break-words">{ad.title}</p>
                 {ad.caption && (
-                    <p className="text-[11px] text-gray-500 line-clamp-2 leading-snug">{ad.caption}</p>
+                    <p className="line-clamp-6 text-[11px] leading-relaxed text-gray-600 [overflow-wrap:anywhere] break-words">
+                        {ad.caption}
+                    </p>
                 )}
 
                 {ad.target_url ? (
@@ -138,34 +123,107 @@ export function LiveSidebarAd({ className = '' }: Props) {
                         href={ad.target_url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        onClick={() => trackClick(ad.id)}
-                        className="mt-1 w-full flex items-center justify-center gap-1.5 bg-pink-600 hover:bg-pink-700 text-white text-[11px] font-bold py-2 rounded-xl transition-colors shadow-sm"
+                        onClick={() => onTrackClick(ad.id)}
+                        className="mt-1 flex w-full items-center justify-center gap-1.5 rounded-xl bg-pink-600 py-2 text-[11px] font-bold text-white shadow-sm transition-colors hover:bg-pink-700"
                     >
-                        <CtaIcon className="w-3 h-3" />
+                        <CtaIcon className="h-3 w-3" />
                         {ctaLabel}
-                        <ExternalLink className="w-2.5 h-2.5 opacity-70" />
+                        <ExternalLink className="h-2.5 w-2.5 opacity-70" />
                     </a>
                 ) : (
-                    <div className="mt-1 w-full flex items-center justify-center gap-1.5 bg-gray-100 text-gray-500 text-[11px] font-bold py-2 rounded-xl">
-                        <CtaIcon className="w-3 h-3" />
+                    <div className="mt-1 flex w-full items-center justify-center gap-1.5 rounded-xl bg-gray-100 py-2 text-[11px] font-bold text-gray-500">
+                        <CtaIcon className="h-3 w-3" />
                         {ctaLabel}
                     </div>
                 )}
             </div>
+        </div>
+    );
+}
 
-            {/* Dots — si hay más de 1 anuncio */}
-            {ads.length > 1 && (
-                <div className="flex items-center justify-center gap-1 pb-2.5">
-                    {ads.map((_, idx) => (
-                        <button
-                            key={idx}
-                            onClick={() => { setCurrent(idx); setDismissed(false); }}
-                            className={`h-1.5 rounded-full transition-all ${idx === current ? 'w-4 bg-pink-500' : 'w-1.5 bg-gray-200'}`}
-                            aria-label={`Anuncio ${idx + 1}`}
-                        />
-                    ))}
-                </div>
-            )}
+export function LiveSidebarAd({
+    className = '',
+    fetchContext = 'sidebar',
+    columnSlots = 1,
+    rotationOffset = 0,
+    shuffleKey,
+}: Props) {
+    const [ads, setAds] = useState<Ad[]>([]);
+    const [dismissed, setDismissed] = useState<Record<string, boolean>>({});
+
+    const loadAds = useCallback(async () => {
+        try {
+            const ctx = fetchContext === 'shell' ? 'shell' : 'sidebar';
+            const res = await fetchWithTimeout(`/api/ads?context=${ctx}`);
+            const data = await res.json();
+            setAds(Array.isArray(data.ads) ? data.ads : []);
+        } catch {
+            logClientUiIssue({ eventType: 'ui_live_sidebar_ads_load_error' });
+        }
+    }, [fetchContext]);
+
+    useEffect(() => {
+        void loadAds();
+    }, [loadAds]);
+
+    const adsSignature = useMemo(() => ads.map((a) => a.id).join('|'), [ads]);
+
+    const slottedAds = useMemo(() => {
+        if (ads.length === 0) return [];
+        const shuffled = shuffleAds(ads);
+        const slots = columnSlots >= 3 ? 3 : columnSlots >= 2 ? 2 : 1;
+        if (slots <= 1) return shuffled;
+        const phase = ((rotationOffset % slots) + slots) % slots;
+        const picked = shuffled.filter((_, i) => i % slots === phase);
+        // Pocos anuncios: evita columna vacía (repite uno según fase).
+        if (picked.length === 0 && shuffled.length > 0) {
+            return [shuffled[phase % shuffled.length]];
+        }
+        return picked;
+    }, [ads, adsSignature, shuffleKey, columnSlots, rotationOffset]);
+
+    const visibleAds = useMemo(
+        () => slottedAds.filter((ad) => !dismissed[ad.id]),
+        [slottedAds, dismissed],
+    );
+
+    const trackImpression = useCallback(async (adId: string) => {
+        try {
+            await fetchWithTimeout('/api/ads', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ campaign_id: adId, type: 'impression' }),
+            });
+        } catch {
+            logClientUiIssue({ eventType: 'ui_live_sidebar_ads_impression_error' });
+        }
+    }, []);
+
+    const trackClick = useCallback(async (adId: string) => {
+        try {
+            await fetchWithTimeout('/api/ads', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ campaign_id: adId, type: 'click' }),
+            });
+        } catch {
+            logClientUiIssue({ eventType: 'ui_live_sidebar_ads_click_error' });
+        }
+    }, []);
+
+    if (visibleAds.length === 0) return null;
+
+    return (
+        <div className={`space-y-3 ${className}`}>
+            {visibleAds.map((ad) => (
+                <AdCard
+                    key={ad.id}
+                    ad={ad}
+                    onDismiss={() => setDismissed((d) => ({ ...d, [ad.id]: true }))}
+                    onImpression={trackImpression}
+                    onTrackClick={trackClick}
+                />
+            ))}
         </div>
     );
 }

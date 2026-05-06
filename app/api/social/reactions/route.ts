@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdminLive, supabaseAdminAuth } from '@/lib/supabase/multi-client';
 import { emitNotification } from '@/lib/notifications/emit';
 import { buildPostNotificationDeepLink } from '@/lib/notifications/postDeepLinkServer';
+import { notificationAvatarAbsoluteUrl } from '@/lib/notifications/notificationAvatarUrl';
 import { ensureLiveProfileForStories } from '@/lib/profile/ensureUserProfiles';
 
 export async function POST(req: NextRequest) {
@@ -63,6 +64,25 @@ export async function POST(req: NextRequest) {
     const { data: post } = await db.from('social_posts').select('user_id, business_profile_id, body').eq('id', post_id).single();
 
     if (post && post.business_profile_id) {
+        let actorName = 'Alguien';
+        let actorAvatar: string | null = null;
+        if (business_profile_id) {
+            const { data: bpActor } = await db
+                .from('business_profiles')
+                .select('name, avatar_url')
+                .eq('id', business_profile_id)
+                .maybeSingle();
+            actorName = String(bpActor?.name || '').trim() || actorName;
+            actorAvatar = bpActor?.avatar_url ? notificationAvatarAbsoluteUrl(String(bpActor.avatar_url)) : null;
+        } else {
+            const { data: actor } = await db
+                .from('profiles')
+                .select('nickname, full_name, avatar_url')
+                .eq('id', user.id)
+                .maybeSingle();
+            actorName = String(actor?.full_name || actor?.nickname || '').trim() || actorName;
+            actorAvatar = actor?.avatar_url ? notificationAvatarAbsoluteUrl(String(actor.avatar_url)) : null;
+        }
         await db.from('business_notifications').insert({
             business_profile_id: post.business_profile_id,
             type: 'reaction',
@@ -72,25 +92,50 @@ export async function POST(req: NextRequest) {
                 reaction_type: emoji,
                 post_id: post_id,
                 post_snippet: post.body?.substring(0, 50),
+                message: 'reaccionó a tu publicación',
+                actor_name: actorName,
+                user_name: actorName,
+                actor_avatar: actorAvatar || undefined,
+                user_avatar: actorAvatar || undefined,
             },
         });
     }
 
     if (post && !post.business_profile_id && post.user_id && post.user_id !== user.id) {
-        const { data: actor } = await db
-            .from('profiles')
-            .select('nickname, full_name')
-            .eq('id', user.id)
-            .maybeSingle();
-        const name = actor?.full_name || actor?.nickname || 'Alguien';
+        let name = 'Alguien';
+        let actorAvatar: string | null = null;
+        if (business_profile_id) {
+            const { data: bp } = await db
+                .from('business_profiles')
+                .select('name, avatar_url')
+                .eq('id', business_profile_id)
+                .maybeSingle();
+            name = String(bp?.name || '').trim() || name;
+            actorAvatar = bp?.avatar_url ? notificationAvatarAbsoluteUrl(String(bp.avatar_url)) : null;
+        } else {
+            const { data: actor } = await db
+                .from('profiles')
+                .select('nickname, full_name, avatar_url')
+                .eq('id', user.id)
+                .maybeSingle();
+            name = String(actor?.full_name || actor?.nickname || '').trim() || name;
+            actorAvatar = actor?.avatar_url ? notificationAvatarAbsoluteUrl(String(actor.avatar_url)) : null;
+        }
         const postLink = await buildPostNotificationDeepLink(db, post_id);
         await emitNotification({
             recipientId: post.user_id,
             kind: 'social_post_like',
-            title: 'Nuevo me gusta',
-            body: `${name} reaccionó a tu publicación`,
+            title: `${name} reaccionó a tu publicación`,
+            body: `Toca para ver la publicación`,
             linkTo: postLink,
-            data: { post_id, from_user_id: user.id, reaction: emoji },
+            data: {
+                post_id,
+                from_user_id: user.id,
+                reaction: emoji,
+                actor_name: name,
+                actor_avatar: actorAvatar || undefined,
+                business_profile_id: business_profile_id || null,
+            },
         });
     }
 

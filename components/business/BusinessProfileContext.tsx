@@ -2,6 +2,13 @@
 
 import { createContext, useEffect, useState, useCallback, type ReactNode } from 'react';
 import { supabase } from '@/lib/supabase/client';
+import { normalizeBusinessHandle } from '@/lib/business/assertBusinessHandleAvailable';
+import {
+    GP_ACTIVE_BUSINESS_PROFILE_ID_KEY as SESSION_KEY,
+    GP_ACTIVE_BUSINESS_SNAPSHOT_KEY as SESSION_SNAPSHOT_KEY,
+} from '@/lib/social/businessActingStorageKeys';
+import { patchShellCacheBusiness } from '@/lib/social/shellSessionCache';
+import { clearActingCreatorChannel } from '@/lib/social/creatorChannelActingStorage';
 
 export type BusinessProfile = {
     id: string;
@@ -28,10 +35,6 @@ type ActiveProfileCtx = {
     switchProfile: (profile: BusinessProfile | null) => void;
     refreshProfiles: () => Promise<void>;
 };
-
-const SESSION_KEY = 'gp_active_business_profile_id';
-/** JSON mínimo para restaurar modo empresa antes del fetch (evita flash del muro personal en `/perfil`). */
-const SESSION_SNAPSHOT_KEY = 'gp_active_business_snapshot';
 
 function readBrowserStorage(key: string): string | null {
     if (typeof window === 'undefined') return null;
@@ -85,7 +88,7 @@ function readSnapshotBusiness(): BusinessProfile | null {
         if (!raw) return null;
         const j = JSON.parse(raw) as Record<string, unknown>;
         const id = typeof j.id === 'string' ? j.id : null;
-        const handle = typeof j.handle === 'string' ? String(j.handle).replace(/^@+/, '').trim() : '';
+        const handle = normalizeBusinessHandle(typeof j.handle === 'string' ? j.handle : '');
         if (!id || !handle) return null;
         const name = typeof j.name === 'string' && j.name.trim() ? String(j.name).trim() : handle;
         return {
@@ -113,6 +116,10 @@ function writeSnapshot(profile: BusinessProfile | null) {
     if (typeof window === 'undefined') return;
     if (!profile) {
         writeBrowserStorage(SESSION_SNAPSHOT_KEY, null);
+        void supabase.auth.getSession().then(({ data }) => {
+            const uid = data.session?.user?.id;
+            if (uid) patchShellCacheBusiness(uid, null);
+        });
         return;
     }
     writeBrowserStorage(
@@ -132,6 +139,17 @@ function writeSnapshot(profile: BusinessProfile | null) {
             created_at: profile.created_at,
         })
     );
+    void supabase.auth.getSession().then(({ data }) => {
+        const uid = data.session?.user?.id;
+        if (!uid) return;
+        patchShellCacheBusiness(uid, {
+            id: profile.id,
+            name: profile.name,
+            handle: profile.handle,
+            avatar_url: profile.avatar_url,
+            avatar_ring_color: profile.avatar_ring_color ?? null,
+        });
+    });
 }
 
 /** Contexto exportado para `useBusinessProfile` en `@/hooks/useBusinessProfile` (único patrón recomendado). */
@@ -176,7 +194,7 @@ export function BusinessProfileProvider({ children }: { children: ReactNode }) {
                         return found;
                     }
                     writeBrowserStorage(SESSION_KEY, null);
-                    writeBrowserStorage(SESSION_SNAPSHOT_KEY, null);
+                    writeSnapshot(null);
                     return null;
                 }
                 if (prev?.id) {
@@ -185,7 +203,7 @@ export function BusinessProfileProvider({ children }: { children: ReactNode }) {
                         writeSnapshot(found);
                         return found;
                     }
-                    writeBrowserStorage(SESSION_SNAPSHOT_KEY, null);
+                    writeSnapshot(null);
                     return null;
                 }
                 return prev;
@@ -220,6 +238,7 @@ export function BusinessProfileProvider({ children }: { children: ReactNode }) {
     }, [fetchProfiles]);
 
     const switchProfile = useCallback((profile: BusinessProfile | null) => {
+        clearActingCreatorChannel();
         setActive(profile);
         writeSnapshot(profile);
         writeBrowserStorage(SESSION_KEY, profile ? profile.id : null);

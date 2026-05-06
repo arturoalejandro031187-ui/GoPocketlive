@@ -125,22 +125,18 @@ export async function PATCH(req: NextRequest, props: { params: Promise<{ id: str
     if (authErr || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
     const bodyData = await req.json().catch(() => ({}));
-    const newBody = (bodyData.body || '').trim();
+    const newBody = typeof bodyData.body === 'string' ? bodyData.body.trim() : '';
     const rawImages: string[] = Array.isArray(bodyData.images) ? bodyData.images : [];
     const expectedUpdatedAt = bodyData.expected_updated_at;
+    const pinInRequest =
+        typeof bodyData.is_pinned_to_profile === 'boolean' ? bodyData.is_pinned_to_profile : null;
+    const wantsPinOnly =
+        pinInRequest !== null &&
+        !Object.prototype.hasOwnProperty.call(bodyData, 'body') &&
+        !Object.prototype.hasOwnProperty.call(bodyData, 'images');
 
     // Normalizing and deduplicating
     const newImages = [...new Set(rawImages.filter(i => typeof i === 'string' && i.trim().length > 0))];
-
-    if (newBody.length === 0 && newImages.length === 0) {
-        return NextResponse.json({ error: 'El post no puede estar vacio' }, { status: 400 });
-    }
-    if (newBody.length > 2000) {
-        return NextResponse.json({ error: 'El texto es muy largo' }, { status: 400 });
-    }
-    if (newImages.length > 15) {
-        return NextResponse.json({ error: 'Máximo 15 imágenes' }, { status: 400 });
-    }
 
     const candidates = [liveAdmin, authAdmin];
     let post: any = null;
@@ -149,9 +145,18 @@ export async function PATCH(req: NextRequest, props: { params: Promise<{ id: str
     for (const db of candidates) {
         let res = await db
             .from('social_posts')
-            .select('id, user_id, images, updated_at, created_at, business_profile_id, is_share, shared_post_id')
+            .select(
+                'id, user_id, images, updated_at, created_at, business_profile_id, is_share, shared_post_id, community_id, is_pinned_to_profile, pinned_to_profile_at'
+            )
             .eq('id', params.id)
             .maybeSingle();
+        if (res.error) {
+            res = await db
+                .from('social_posts')
+                .select('id, user_id, images, updated_at, created_at, business_profile_id, is_share, shared_post_id, community_id')
+                .eq('id', params.id)
+                .maybeSingle();
+        }
         if (res.error) {
             res = await db
                 .from('social_posts')
@@ -176,28 +181,124 @@ export async function PATCH(req: NextRequest, props: { params: Promise<{ id: str
         return NextResponse.json({ error: 'El post fue modificado en otra sesion', current_version: currentVersion }, { status: 409 });
     }
 
+    const isoNow = new Date().toISOString();
+    const MAX_PROFILE_PINS = 8;
+
+    if (wantsPinOnly && pinInRequest !== null) {
+        if (post.community_id != null && String(post.community_id).trim() !== '') {
+            return NextResponse.json(
+                { error: 'Las publicaciones de grupo no se pueden fijar en el perfil' },
+                { status: 400 }
+            );
+        }
+        if (pinInRequest === true) {
+            let countQ = dbForUpdate
+                .from('social_posts')
+                .select('id', { count: 'exact', head: true })
+                .eq('is_pinned_to_profile', true)
+                .neq('id', params.id)
+                .is('community_id', null);
+            if (post.business_profile_id) {
+                countQ = countQ.eq('business_profile_id', post.business_profile_id);
+            } else {
+                countQ = countQ.eq('user_id', post.user_id).is('business_profile_id', null);
+            }
+            const { count: pinCount, error: cErr } = await countQ;
+            if (cErr) {
+                const msg = (cErr.message || '').toLowerCase();
+                if (!msg.includes('is_pinned_to_profile')) {
+                    return NextResponse.json({ error: cErr.message }, { status: 500 });
+                }
+            } else if ((pinCount ?? 0) >= MAX_PROFILE_PINS) {
+                return NextResponse.json(
+                    { error: `Solo puedes fijar hasta ${MAX_PROFILE_PINS} publicaciones en el perfil` },
+                    { status: 400 }
+                );
+            }
+        }
+        const pinPayload: Record<string, unknown> = {
+            is_pinned_to_profile: pinInRequest,
+            pinned_to_profile_at: pinInRequest ? isoNow : null,
+            updated_at: isoNow,
+        };
+        const { error: pinErr } = await dbForUpdate.from('social_posts').update(pinPayload).eq('id', params.id);
+        if (pinErr) {
+            const msg = (pinErr.message || '').toLowerCase();
+            if (msg.includes('is_pinned_to_profile') || msg.includes('pinned_to_profile_at')) {
+                return NextResponse.json(
+                    { error: 'Tu base de datos aún no tiene la función de fijar. Aplica la migración más reciente.' },
+                    { status: 503 }
+                );
+            }
+            return NextResponse.json({ error: pinErr.message }, { status: 500 });
+        }
+        return NextResponse.json({ ok: true, updated_at: isoNow, is_pinned_to_profile: pinInRequest });
+    }
+
+    if (newBody.length === 0 && newImages.length === 0) {
+        return NextResponse.json({ error: 'El post no puede estar vacio' }, { status: 400 });
+    }
+    if (newBody.length > 2000) {
+        return NextResponse.json({ error: 'El texto es muy largo' }, { status: 400 });
+    }
+    if (newImages.length > 15) {
+        return NextResponse.json({ error: 'Máximo 15 imágenes' }, { status: 400 });
+    }
+
     // Calcular fotos huérfanas
     const oldImages: string[] = Array.isArray(post.images) ? post.images : [];
     const orphanedUrls = oldImages.filter(url => !newImages.includes(url));
-    
+
     // Strict URL Prefix Validation (only delete own objects)
     const keysToDelete = orphanedUrls
         .map(parseR2KeyFromUrl)
         .filter((k): k is string => Boolean(k) && k.startsWith(`social/${user.id}/`));
 
-    const isoNow = new Date().toISOString();
     console.log(`[social/posts/PATCH] Editando ${params.id}. Borrando de R2: ${keysToDelete.length} files.`);
 
-    const { error: updateError } = await dbForUpdate
-        .from('social_posts')
-        .update({
-            body: newBody || null,
-            images: newImages,
-            updated_at: isoNow
-        })
-        .eq('id', params.id);
+    const updateRow: Record<string, unknown> = {
+        body: newBody || null,
+        images: newImages,
+        updated_at: isoNow,
+    };
+    if (pinInRequest !== null && (post.community_id == null || String(post.community_id).trim() === '')) {
+        if (pinInRequest === true) {
+            let countQ = dbForUpdate
+                .from('social_posts')
+                .select('id', { count: 'exact', head: true })
+                .eq('is_pinned_to_profile', true)
+                .neq('id', params.id)
+                .is('community_id', null);
+            if (post.business_profile_id) {
+                countQ = countQ.eq('business_profile_id', post.business_profile_id);
+            } else {
+                countQ = countQ.eq('user_id', post.user_id).is('business_profile_id', null);
+            }
+            const { count: pinCount, error: cErr } = await countQ;
+            if (!cErr && (pinCount ?? 0) >= MAX_PROFILE_PINS) {
+                return NextResponse.json(
+                    { error: `Solo puedes fijar hasta ${MAX_PROFILE_PINS} publicaciones en el perfil` },
+                    { status: 400 }
+                );
+            }
+        }
+        updateRow.is_pinned_to_profile = pinInRequest;
+        updateRow.pinned_to_profile_at = pinInRequest ? isoNow : null;
+    }
 
-    if (updateError) return NextResponse.json({ error: updateError.message }, { status: 500 });
+    const { error: updateError } = await dbForUpdate.from('social_posts').update(updateRow).eq('id', params.id);
+
+    if (updateError) {
+        const msg = (updateError.message || '').toLowerCase();
+        if (msg.includes('is_pinned_to_profile') || msg.includes('pinned_to_profile_at')) {
+            delete updateRow.is_pinned_to_profile;
+            delete updateRow.pinned_to_profile_at;
+            const { error: retryErr } = await dbForUpdate.from('social_posts').update(updateRow).eq('id', params.id);
+            if (retryErr) return NextResponse.json({ error: retryErr.message }, { status: 500 });
+        } else {
+            return NextResponse.json({ error: updateError.message }, { status: 500 });
+        }
+    }
 
     const skipLp =
         Boolean((post as { shared_post_id?: string | null }).shared_post_id) ||

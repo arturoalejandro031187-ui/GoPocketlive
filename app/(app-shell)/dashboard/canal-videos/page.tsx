@@ -2,6 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { CoverPanOverlay } from '@/components/social/CoverPanOverlay';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase/client';
 import {
@@ -502,14 +503,17 @@ function CanalVideosInner() {
 
     function shareSelected() {
         if (!selected) return;
-        const url = selected.public_url;
+        const watchUrl =
+            typeof window !== 'undefined'
+                ? `${window.location.origin}/v/${encodeURIComponent(selected.id)}`
+                : '';
         const text = String(selected.description || selected.title || 'Contenido en GoPocket').trim();
         if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
             void navigator
-                .share({ title: selected.title || 'GoPocket Live', text, url })
-                .catch(() => void navigator.clipboard.writeText(url));
+                .share({ title: selected.title || 'GoPocket Live', text, url: watchUrl })
+                .catch(() => void navigator.clipboard.writeText(watchUrl));
         } else {
-            void navigator.clipboard.writeText(url);
+            void navigator.clipboard.writeText(watchUrl);
             window.alert('Enlace copiado al portapapeles');
         }
     }
@@ -546,14 +550,14 @@ function CanalVideosInner() {
     if (token && !loading && channelsList.length === 0) {
         return (
             <div className="mx-auto max-w-lg px-4 py-16 text-center">
-                <Tv2 className="mx-auto h-14 w-14 text-violet-500 mb-4" />
+                <Tv2 className="mx-auto h-14 w-14 adm-icon mb-4" />
                 <h1 className="text-xl font-black text-gray-900">Aún no tienes canales</h1>
                 <p className="mt-2 text-sm text-gray-600">
                     Crea tu primer canal (o espera a que la base de datos termine de configurarse). Ahí podrás editar portada, logo y biblioteca por separado.
                 </p>
                 <Link
                     href="/dashboard/mis-canales"
-                    className="mt-6 inline-flex items-center gap-2 rounded-xl bg-[#E91E63] px-5 py-2.5 text-sm font-bold text-white hover:bg-pink-700"
+                    className="mt-6 inline-flex items-center gap-2 rounded-xl gom-accent-bg px-5 py-2.5 text-sm font-bold "
                 >
                     Ir a Mis canales
                     <ChevronRight className="h-4 w-4" />
@@ -574,7 +578,7 @@ function CanalVideosInner() {
                                 const id = e.target.value;
                                 router.push(`/dashboard/canal-videos?channel=${encodeURIComponent(id)}`);
                             }}
-                            className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-1.5 text-xs font-bold text-gray-900 focus:border-[#E91E63] focus:outline-none focus:ring-1 focus:ring-pink-200 max-w-[min(100vw-2rem,280px)]"
+                            className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-1.5 text-xs font-bold text-gray-900 focus:border-[var(--admin-p)] focus:outline-none focus:ring-1 focus:ring-[color:var(--admin-p-border)] max-w-[min(100vw-2rem,280px)]"
                         >
                             {channelsList.map((c) => (
                                 <option key={c.id} value={c.id}>
@@ -593,22 +597,63 @@ function CanalVideosInner() {
                 </div>
             )}
             {/* ── Hero / Banner ─────────────────────────────────────────── */}
-            <div className="relative w-full h-[260px] md:h-[320px] overflow-hidden bg-gradient-to-br from-[#1a0a2e] via-[#12141a] to-black">
-                {canalCoverUrl ? (
-                    <img
-                        src={canalCoverUrl}
-                        alt=""
-                        className="absolute inset-0 w-full h-full object-cover transition-[object-position] duration-300"
-                        style={{ objectPosition: `${canalFocalX * 100}% ${canalFocalY * 100}%` }}
-                    />
-                ) : (
-                    <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top_left,_#E91E6330,_transparent_60%),_radial-gradient(ellipse_at_bottom_right,_#7c3aed30,_transparent_60%)]" />
-                )}
-                {/* Gradient overlay */}
-                <div className="absolute inset-0 bg-gradient-to-t from-[#0d0e12] via-black/40 to-black/10" />
+            <div className="relative w-full overflow-hidden bg-gradient-to-br from-[#1a0a2e] via-[#12141a] to-black group">
+                {/* Aspect Ratio Spacer (3:1 aprox, compatible con perfiles sociales) */}
+                <div style={{ paddingTop: '33.3333%' }} />
 
-                {/* Bottom content */}
-                <div className="absolute bottom-0 left-0 right-0 px-5 md:px-10 pb-5 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
+                <div className="absolute inset-0 w-full h-full">
+                    {canalCoverUrl ? (
+                        <img
+                            src={canalCoverUrl}
+                            alt=""
+                            draggable={false}
+                            className="object-cover motion-reduce:transition-none pointer-events-none select-none"
+                            style={{
+                                display: 'block',
+                                width: '100%',
+                                height: '100%',
+                                objectPosition: `${(canalFocalX * 100).toFixed(2)}% ${(canalFocalY * 100).toFixed(2)}%`,
+                                objectFit: 'cover',
+                                willChange: 'object-position',
+                                userSelect: 'none',
+                                WebkitUserDrag: 'none',
+                            }}
+                        />
+                    ) : (
+                        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top_left,color-mix(in_srgb,var(--admin-p)_24%,transparent),transparent_60%),radial-gradient(ellipse_at_bottom_right,#7c3aed30,transparent_60%)]" />
+                    )}
+
+                    {/* Drag-to-pan overlay */}
+                    {encuadrarOpen && canalCoverUrl && (
+                        <div className="absolute inset-0 z-10">
+                            <CoverPanOverlay
+                                enabled
+                                focalX={canalFocalX}
+                                focalY={canalFocalY}
+                                onLive={(x, y) => {
+                                    setCanalFocalX(x);
+                                    setCanalFocalY(y);
+                                }}
+                                onCommit={(x, y) => {
+                                    void saveFocal(x, y);
+                                }}
+                            />
+                        </div>
+                    )}
+
+                    {/* Gradient overlay */}
+                    <div className="absolute inset-0 bg-gradient-to-t from-[#0d0e12] via-black/40 to-black/10 pointer-events-none" />
+                </div>
+
+
+                {/* Bottom content — con encuadrar abierto: sin esto, la franja a ancho completo queda encima del CoverPanOverlay y roba el arrastre. */}
+                <div
+                    className={`absolute bottom-0 left-0 right-0 px-5 md:px-10 pb-5 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 ${
+                        encuadrarOpen
+                            ? 'pointer-events-none [&_a]:pointer-events-auto [&_button]:pointer-events-auto [&_label]:pointer-events-auto'
+                            : ''
+                    }`}
+                >
                     <div className="flex items-center gap-4">
                         <div className="w-16 h-16 md:w-20 md:h-20 rounded-full bg-white/10 shrink-0 overflow-hidden border-2 border-white/20 shadow-2xl backdrop-blur-md flex items-center justify-center">
                             {canalAvatarUrl ? (
@@ -672,7 +717,7 @@ function CanalVideosInner() {
                         </label>
                         <Link
                             href={managedChannelId ? `/dashboard/almacen-videos?channel=${encodeURIComponent(managedChannelId)}` : '/dashboard/almacen-videos'}
-                            className="inline-flex items-center gap-2 rounded-xl bg-[#E91E63] hover:bg-pink-700 border border-transparent px-3.5 py-2 text-xs font-bold text-white transition-colors shadow-lg shadow-pink-900/30"
+                            className="inline-flex items-center gap-2 rounded-xl gom-accent-bg border border-transparent px-3.5 py-2 text-xs font-bold transition-colors shadow-lg"
                         >
                             <HardDrive className="w-3.5 h-3.5" />
                             Subir videos
@@ -710,8 +755,9 @@ function CanalVideosInner() {
                             <input
                                 type="range" min={0} max={1} step={0.01}
                                 value={canalFocalX}
+                                onInput={(e) => setCanalFocalX(Number((e.target as HTMLInputElement).value))}
                                 onChange={(e) => setCanalFocalX(Number(e.target.value))}
-                                className="w-full accent-[#E91E63]"
+                                className="w-full min-h-[44px] accent-[var(--admin-p)] touch-manipulation [-webkit-tap-highlight-color:transparent]"
                             />
                             <div className="flex justify-between text-[9px] text-white/25 mt-0.5">
                                 <span>◀ Izquierda</span><span>Derecha ▶</span>
@@ -722,8 +768,9 @@ function CanalVideosInner() {
                             <input
                                 type="range" min={0} max={1} step={0.01}
                                 value={canalFocalY}
+                                onInput={(e) => setCanalFocalY(Number((e.target as HTMLInputElement).value))}
                                 onChange={(e) => setCanalFocalY(Number(e.target.value))}
-                                className="w-full accent-[#E91E63]"
+                                className="w-full min-h-[44px] accent-[var(--admin-p)] touch-manipulation [-webkit-tap-highlight-color:transparent]"
                             />
                             <div className="flex justify-between text-[9px] text-white/25 mt-0.5">
                                 <span>▲ Arriba</span><span>Abajo ▼</span>
@@ -735,7 +782,7 @@ function CanalVideosInner() {
                             type="button"
                             disabled={focalSaving}
                             onClick={() => { void saveFocal(canalFocalX, canalFocalY); setEncuadrarOpen(false); }}
-                            className="inline-flex items-center gap-2 rounded-xl bg-[#E91E63] hover:bg-pink-700 px-4 py-2 text-xs font-bold text-white transition-colors disabled:opacity-50"
+                            className="inline-flex items-center gap-2 rounded-xl gom-accent-bg px-4 py-2 text-xs font-bold transition-colors disabled:opacity-50"
                         >
                             {focalSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
                             Guardar encuadre
@@ -792,7 +839,7 @@ function CanalVideosInner() {
                         </div>
                         <Link
                             href={managedChannelId ? `/dashboard/almacen-videos?channel=${encodeURIComponent(managedChannelId)}` : '/dashboard/almacen-videos'}
-                            className="inline-flex items-center gap-2 rounded-xl bg-[#E91E63] hover:bg-pink-700 px-5 py-2.5 text-sm font-bold text-white transition-colors"
+                            className="inline-flex items-center gap-2 rounded-xl gom-accent-bg px-5 py-2.5 text-sm font-bold transition-colors"
                         >
                             <HardDrive className="w-4 h-4" />
                             Ir al Almacén de videos
@@ -810,7 +857,7 @@ function CanalVideosInner() {
                                     value={search}
                                     onChange={(e) => setSearch(e.target.value)}
                                     placeholder="Buscar en tu biblioteca…"
-                                    className="w-full bg-white border border-gray-200 rounded-2xl pl-11 pr-10 py-3 text-sm text-gray-900 placeholder-gray-400 shadow-sm focus:outline-none focus:border-[#E91E63] focus:ring-2 focus:ring-[#E91E63]/20 transition-colors"
+                                    className="w-full bg-white border border-gray-200 rounded-2xl pl-11 pr-10 py-3 text-sm text-gray-900 placeholder-gray-400 shadow-sm focus:outline-none focus:border-[var(--admin-p)] focus:ring-2 focus:ring-[var(--admin-p)]/20 transition-colors"
                                 />
                                 {search && (
                                     <button
@@ -837,7 +884,7 @@ function CanalVideosInner() {
                                         onClick={() => setActiveFilter(tab.id)}
                                         className={`px-5 py-2 rounded-2xl text-[11px] font-black uppercase tracking-wider border transition-all duration-300 ${
                                             activeFilter === tab.id
-                                                ? 'bg-[#E91E63] border-[#E91E63] text-white shadow-[0_8px_15px_-3px_rgba(233,30,99,0.3)] scale-105'
+                                                ? 'gom-accent-bg border-[color:var(--admin-p)] text-white shadow-[0_8px_15px_-3px_color-mix(in_srgb,var(--admin-p)_35%,transparent)] scale-105'
                                                 : 'bg-white border-gray-300 text-gray-800 shadow-sm hover:bg-gray-50 hover:border-gray-400'
                                         }`}
                                     >
@@ -881,7 +928,7 @@ function CanalVideosInner() {
                             <div className="text-center py-16 text-gray-600">
                                 <Film className="w-10 h-10 mx-auto mb-3 text-gray-400" />
                                 <p className="text-sm">No se encontraron resultados para «{search}»</p>
-                                <button type="button" onClick={() => { setSearch(''); setActiveFilter('todos'); }} className="mt-3 text-xs text-[#E91E63] hover:underline">Limpiar filtros</button>
+                                <button type="button" onClick={() => { setSearch(''); setActiveFilter('todos'); }} className="mt-3 text-xs text-[var(--admin-p)] hover:underline">Limpiar filtros</button>
                             </div>
                         )}
 
@@ -899,7 +946,7 @@ function CanalVideosInner() {
                                             key={f.id}
                                             className={`group relative rounded-2xl overflow-hidden border transition-all duration-500 hover:-translate-y-1.5 ${
                                                 selectedId === f.id
-                                                    ? 'border-[#E91E63] shadow-[0_0_40px_-10px_rgba(233,30,99,0.3)] bg-[#1a0a14]'
+                                                    ? 'border-[color:var(--admin-p)] shadow-[0_0_40px_-10px_color-mix(in_srgb,var(--admin-p)_30%,transparent)] bg-[#1a0a14]'
                                                     : 'bg-[#0d0e12]/60 border-white/5 hover:border-white/20 hover:bg-[#12141a]'
                                             }`}
                                         >
@@ -918,26 +965,26 @@ function CanalVideosInner() {
                                                     )}
                                                     
                                                     {/* Play Overlay */}
-                                                    <div className="absolute inset-0 bg-[#E91E63]/20 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center backdrop-blur-[1px]">
-                                                        <div className="w-10 h-10 rounded-full bg-[#E91E63] text-white flex items-center justify-center shadow-2xl scale-75 group-hover:scale-100 transition-transform">
+                                                    <div className="absolute inset-0 bg-[var(--admin-p)]/20 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center backdrop-blur-[1px]">
+                                                        <div className="w-10 h-10 rounded-full gom-accent-bg flex items-center justify-center shadow-2xl scale-75 group-hover:scale-100 transition-transform">
                                                             <Play className="w-5 h-5 fill-current ml-0.5" />
                                                         </div>
                                                     </div>
 
-                                                    <div className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded-md bg-black/70 text-[10px] font-black text-white/80 backdrop-blur-md border border-white/10 group-hover:border-[#E91E63]/30 transition-colors">
+                                                    <div className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded-md bg-black/70 text-[10px] font-black text-white/80 backdrop-blur-md border border-white/10 group-hover:border-[var(--admin-p)]/30 transition-colors">
                                                         {formatBytes(f.bytes)}
                                                     </div>
                                                 </div>
                                                 <div className="p-4">
                                                     <h4 className={`text-[13px] font-bold leading-tight line-clamp-2 mb-2 transition-colors duration-300 ${
-                                                        selectedId === f.id ? 'text-[#E91E63]' : 'text-white/80 group-hover:text-white'
+                                                        selectedId === f.id ? 'text-[var(--admin-p)]' : 'text-white/80 group-hover:text-white'
                                                     }`}>
                                                         {f.title || 'Sin título'}
                                                     </h4>
                                                     <div className="flex items-center gap-3 text-[10px] font-bold text-white/20 group-hover:text-white/40 transition-colors">
                                                         <span>{timeAgo(f.created_at)}</span>
                                                         {typeof f.like_count === 'number' && f.like_count > 0 && (
-                                                            <div className="flex items-center gap-1 text-pink-500/60">
+                                                            <div className="flex items-center gap-1 text-[color:color-mix(in_srgb,var(--admin-p)_55%,transparent)]">
                                                                 <Heart className="w-3 h-3 fill-current" /> {f.like_count}
                                                             </div>
                                                         )}
@@ -1038,7 +1085,7 @@ function CanalVideosInner() {
                                                 type="button"
                                                 onClick={() => setSelectedId(f.id)}
                                                 title={f.title || 'Sin título'}
-                                                className={`w-2 h-2 rounded-full transition-all ${f.id === selected.id ? 'bg-[#E91E63] scale-125' : 'bg-white/20 hover:bg-white/40'}`}
+                                                className={`w-2 h-2 rounded-full transition-all ${f.id === selected.id ? 'bg-[var(--admin-p)] scale-125' : 'bg-white/20 hover:bg-white/40'}`}
                                             />
                                         ))}
                                     </div>
@@ -1079,7 +1126,7 @@ function CanalVideosInner() {
                                 onClick={() => void setVideoReaction('smile')}
                                 className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-bold transition-colors ${
                                     videoReactions.my_reaction === 'smile'
-                                        ? 'bg-pink-600/30 text-pink-200 ring-1 ring-pink-500/40'
+                                        ? 'bg-[color:color-mix(in_srgb,var(--admin-p)_28%,transparent)] text-white/90 ring-1 ring-[color:color-mix(in_srgb,var(--admin-p)_45%,transparent)]'
                                         : 'bg-white/10 text-white/85 hover:bg-white/15'
                                 }`}
                             >
@@ -1151,7 +1198,7 @@ function CanalVideosInner() {
                                             key={f.id}
                                             type="button"
                                             onClick={() => setSelectedId(f.id)}
-                                            className={`shrink-0 flex flex-col rounded-xl overflow-hidden w-[120px] border transition-all ${isActive ? 'border-[#E91E63] shadow-lg shadow-pink-900/30' : 'border-white/10 hover:border-white/25'}`}
+                                            className={`shrink-0 flex flex-col rounded-xl overflow-hidden w-[120px] border transition-all ${isActive ? 'border-[color:var(--admin-p)] shadow-lg' : 'border-white/10 hover:border-white/25'}`}
                                         >
                                             {isAud ? (
                                                 <div className="w-full aspect-video bg-emerald-900/20 flex items-center justify-center">
@@ -1170,7 +1217,7 @@ function CanalVideosInner() {
                                                         />
                                                     )}
                                                     {isActive && (
-                                                        <div className="absolute inset-0 bg-[#E91E63]/20 flex items-center justify-center">
+                                                        <div className="absolute inset-0 bg-[var(--admin-p)]/20 flex items-center justify-center">
                                                             <Play className="w-4 h-4 text-white" />
                                                         </div>
                                                     )}
@@ -1240,7 +1287,7 @@ function CanalVideosInner() {
                                         value={canalName}
                                         onChange={(e) => setCanalName(e.target.value)}
                                         placeholder="Escribe el nombre de tu marca..."
-                                        className="w-full px-4 py-3 rounded-2xl bg-gray-50 border border-gray-200 focus:outline-none focus:border-[#E91E63] focus:ring-2 focus:ring-[#E91E63]/20 transition-all font-medium text-gray-900"
+                                        className="w-full px-4 py-3 rounded-2xl bg-gray-50 border border-gray-200 focus:outline-none focus:border-[var(--admin-p)] focus:ring-2 focus:ring-[var(--admin-p)]/20 transition-all font-medium text-gray-900"
                                     />
                                     <p className="text-[9px] text-gray-400 px-1 italic">Este nombre aparecerá en la cabecera e información del video.</p>
                                 </div>
@@ -1256,7 +1303,7 @@ function CanalVideosInner() {
                                     {canalSubMode === 'none' && (
                                         <div className="rounded-xl bg-gray-100 p-3 text-center">
                                             <p className="text-xs text-gray-500">Sin suscripción activa.</p>
-                                            <a href="/dashboard/perfil" className="text-xs font-bold text-[#E91E63] hover:underline mt-0.5 block">
+                                            <a href="/dashboard/perfil" className="text-xs font-bold text-[var(--admin-p)] hover:underline mt-0.5 block">
                                                 Activarla en Editar Perfil →
                                             </a>
                                         </div>
@@ -1272,15 +1319,15 @@ function CanalVideosInner() {
                                     )}
 
                                     {canalSubMode === 'unified' && (
-                                        <div className="rounded-xl bg-pink-50 border border-pink-200 p-3">
+                                        <div className="rounded-xl adm-surface p-3">
                                             <div className="flex items-center gap-1.5 mb-1">
-                                                <Zap className="w-4 w-4 text-[#E91E63]" />
-                                                <p className="text-xs font-black text-[#E91E63]">Precio Unificado activo</p>
+                                                <Zap className="w-4 w-4 text-[var(--admin-p)]" />
+                                                <p className="text-xs font-black text-[var(--admin-p)]">Precio Unificado activo</p>
                                             </div>
-                                            <p className="text-[11px] text-pink-700 leading-snug">
+                                            <p className="text-[11px] adm-text-ink leading-snug">
                                                 Un pago cubre perfil y canal. Los precios se gestionan desde Editar Perfil.
                                             </p>
-                                            <a href="/dashboard/perfil" className="text-xs font-bold text-[#E91E63] hover:underline mt-1.5 block">
+                                            <a href="/dashboard/perfil" className="text-xs font-bold text-[var(--admin-p)] hover:underline mt-1.5 block">
                                                 Ver precios en Editar Perfil →
                                             </a>
                                         </div>
@@ -1379,7 +1426,7 @@ function CanalVideosInner() {
                                 <button
                                     onClick={handleIdentitySave}
                                     disabled={savingIdentity}
-                                    className="flex-[2] h-12 rounded-2xl bg-[#E91E63] text-white font-bold hover:bg-pink-700 disabled:opacity-50 transition-all shadow-lg shadow-pink-200"
+                                    className="flex-[2] h-12 rounded-2xl gom-accent-bg font-bold disabled:opacity-50 transition-all shadow-lg"
                                 >
                                     {savingIdentity ? <Loader2 className="w-5 h-5 animate-spin mx-auto" /> : 'Guardar Cambios'}
                                 </button>

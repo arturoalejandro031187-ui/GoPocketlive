@@ -3,12 +3,15 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Crown, Sparkles, Trophy } from 'lucide-react';
-import { supabaseLive } from '@/lib/supabase/multi-client';
+import { supabaseLiveBrowser } from '@/lib/supabase/client';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
 
 export type GiftRow = {
     id: string;
     userId?: string;
     user: string;
+    /** Ciudad / estado (perfil) para vista espectador beneficencia */
+    userLocation?: string | null;
     avatar?: string | null;
     gift: string;
     emoji: string;
@@ -17,19 +20,30 @@ export type GiftRow = {
     time: string;
 };
 
-/** Donador agregado: emoji del regalo individual de mayor monto (para modo espectador). */
+/** Donador agregado: emoji del regalo de mayor monto (solo host / montos visibles). */
 export type DonorAggregateRow = {
     userId?: string;
     user: string;
+    userLocation?: string | null;
     avatar?: string | null;
     total: number;
     count: number;
     leadEmoji: string;
 };
 
-/** ~5 MXN por ícono visible: escala aproximada sin revelar monto exacto. */
+/** ~5 MXN por ícono visible: escala aproximada sin revelar monto exacto (solo host). */
 const MXN_PER_VISIBLE_ICON = 5;
 const MAX_VISIBLE_ICONS = 32;
+
+async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 45000): Promise<Response> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(input, { ...init, signal: controller.signal });
+    } finally {
+        window.clearTimeout(timer);
+    }
+}
 
 export function iconCountFromMxn(mxn: number): number {
     const p = Number(mxn) || 0;
@@ -41,14 +55,16 @@ export function DonorAmountDisplay({
     hideAmounts,
     emoji,
     amountMxn,
+    /** Perfil: ciudad, estado, etc. Vista espectador beneficencia (sin montos ni rejilla de emojis). */
+    location,
     className,
 }: {
     hideAmounts: boolean;
     emoji: string;
     amountMxn: number;
+    location?: string | null;
     className?: string;
 }) {
-    const e = (emoji && emoji.trim()) || '🎁';
     if (!hideAmounts) {
         return <span className={className}>${Number(amountMxn).toLocaleString('es-MX')}</span>;
     }
@@ -56,21 +72,18 @@ export function DonorAmountDisplay({
         .replace(/\btext-emerald-[a-z0-9]+(?:\/\d+)?\b/g, '')
         .replace(/\s{2,}/g, ' ')
         .trim();
-    const n = iconCountFromMxn(amountMxn);
+    const loc = typeof location === 'string' ? location.trim() : '';
     return (
-        <span
-            className={`${layoutClass} inline-flex flex-wrap justify-end gap-px content-center max-w-[min(160px,42vw)]`.trim()}
-            aria-label="Apoyo simbólico (sin monto)"
+        <div
+            className={`${layoutClass} text-right min-w-0 max-w-[min(220px,50vw)]`.trim()}
+            aria-label="Ubicación del donador"
         >
-            {Array.from({ length: n }, (_, i) => (
-                <span
-                    key={i}
-                    className="inline-block text-[10px] sm:text-[11px] leading-tight select-none text-white/45"
-                >
-                    {e}
-                </span>
-            ))}
-        </span>
+            {loc ? (
+                <p className="text-[9px] sm:text-[10px] font-semibold text-sky-200/95 leading-snug break-words">{loc}</p>
+            ) : (
+                <p className="text-[9px] text-white/40 italic leading-snug">Sin ubicación en perfil</p>
+            )}
+        </div>
     );
 }
 
@@ -84,10 +97,12 @@ export function aggregateDonorsByTotal(gifts: GiftRow[]): DonorAggregateRow[] {
         const p = Number(g.price) || 0;
         const em = (g.emoji && g.emoji.trim()) ? g.emoji : '🎁';
         const prev = m.get(k);
+        const loc = (g.userLocation && String(g.userLocation).trim()) || null;
         if (!prev) {
             m.set(k, {
                 userId: uid || undefined,
                 user: g.user || 'Anónimo',
+                userLocation: loc,
                 avatar: g.avatar ?? undefined,
                 total: p,
                 count: 1,
@@ -104,6 +119,7 @@ export function aggregateDonorsByTotal(gifts: GiftRow[]): DonorAggregateRow[] {
             }
             if (g.user && prev.user === 'Anónimo') prev.user = g.user;
             if (uid && !prev.userId) prev.userId = uid;
+            if (!prev.userLocation && loc) prev.userLocation = loc;
         }
     }
     return [...m.values()]
@@ -130,14 +146,18 @@ export function useLiveSessionGifts(sessionId: string) {
     const refresh = useCallback(async () => {
         if (!sessionId) return;
         try {
-            const res = await fetch(`/api/live/gifts?session_id=${encodeURIComponent(sessionId)}`);
+            const res = await fetchWithTimeout(`/api/live/gifts?session_id=${encodeURIComponent(sessionId)}`, { cache: 'no-store' });
             const data = await res.json();
-            if (data?.ok && Array.isArray(data.gifts)) {
+            if (Array.isArray(data?.gifts)) {
                 setGifts(
                     data.gifts.map((g: Record<string, unknown>) => ({
                         id: String(g.id ?? ''),
                         userId: g.userId ? String(g.userId) : undefined,
                         user: String(g.user ?? 'Anónimo'),
+                        userLocation:
+                            typeof g.userLocation === 'string' && g.userLocation.trim()
+                                ? g.userLocation.trim()
+                                : null,
                         avatar: (g.avatar as string | null | undefined) ?? null,
                         gift: String(g.gift ?? ''),
                         emoji: String(g.emoji ?? '🎁'),
@@ -148,14 +168,14 @@ export function useLiveSessionGifts(sessionId: string) {
                 );
             }
         } catch {
-            /* noop */
+            logClientUiIssue({ eventType: 'ui_beneficencia_donors_load_error' });
         }
     }, [sessionId]);
 
     useEffect(() => {
         void refresh();
-        const poll = setInterval(() => void refresh(), 4000);
-        const ch = supabaseLive
+        const poll = setInterval(() => void refresh(), 2500);
+        const ch = supabaseLiveBrowser
             .channel(`benef-donors:${sessionId}`)
             .on(
                 'postgres_changes',
@@ -167,7 +187,7 @@ export function useLiveSessionGifts(sessionId: string) {
             .subscribe();
         return () => {
             clearInterval(poll);
-            supabaseLive.removeChannel(ch);
+            supabaseLiveBrowser.removeChannel(ch);
         };
     }, [sessionId, refresh]);
 
@@ -191,7 +211,7 @@ const podiumOrder = [
 export function BeneficenciaTopDonorsStrip({
     sessionId,
     variant = 'overlay',
-    /** Espectador: sin pesos, solo emojis repetidos según escala simbólica */
+    /** Espectador: sin montos; nombre + ubicación (perfil), sin rejilla de emojis */
     hideAmounts = false,
 }: {
     sessionId: string;
@@ -258,11 +278,18 @@ export function BeneficenciaTopDonorsStrip({
                                                 )}
                                                 {!isFirst && rank === 2 && <Trophy className="w-4 h-4 text-slate-300 mb-0.5" />}
                                                 {!isFirst && rank === 3 && <Trophy className="w-4 h-4 text-amber-700 mb-0.5" />}
-                                                <p className="text-[9px] font-black text-white text-center truncate w-full px-0.5">{d.user}</p>
+                                                <p
+                                                    className={`text-[9px] font-black text-white text-center w-full px-0.5 ${
+                                                        hideAmounts ? 'line-clamp-2 break-words leading-snug' : 'truncate'
+                                                    }`}
+                                                >
+                                                    {d.user}
+                                                </p>
                                                 <DonorAmountDisplay
                                                     hideAmounts={hideAmounts}
                                                     emoji={d.leadEmoji}
                                                     amountMxn={d.total}
+                                                    location={d.userLocation}
                                                     className="text-[10px] font-black text-emerald-400 tabular-nums text-center justify-center w-full"
                                                 />
                                             </div>
@@ -362,11 +389,18 @@ export function BeneficenciaDonorsLeaderboard({
                                             transition={place === 1 ? { duration: 2.4, repeat: Infinity, ease: 'easeInOut' } : {}}
                                         >
                                             <span className="text-[10px] font-black text-white/80 mb-1">#{place}</span>
-                                            <p className="text-[11px] font-bold text-white text-center truncate w-full">{donor.user}</p>
+                                            <p
+                                                className={`text-[11px] font-bold text-white text-center w-full ${
+                                                    hideAmounts ? 'line-clamp-2 break-words leading-snug' : 'truncate'
+                                                }`}
+                                            >
+                                                {donor.user}
+                                            </p>
                                             <DonorAmountDisplay
                                                 hideAmounts={hideAmounts}
                                                 emoji={donor.leadEmoji}
                                                 amountMxn={donor.total}
+                                                location={donor.userLocation}
                                                 className="text-xs font-black text-emerald-400 tabular-nums"
                                             />
                                         </motion.div>
@@ -404,15 +438,29 @@ export function BeneficenciaDonorsLeaderboard({
                                     {i + 1}
                                 </span>
                                 <div className="flex-1 min-w-0">
-                                    <p className="text-white text-xs font-bold truncate">{d.user}</p>
-                                    <p className="text-[9px] text-gray-500">{d.count} donación{d.count !== 1 ? 'es' : ''}</p>
+                                    <p
+                                        className={`text-white text-xs font-bold ${hideAmounts ? 'line-clamp-2 break-words leading-snug' : 'truncate'}`}
+                                    >
+                                        {d.user}
+                                    </p>
+                                    {hideAmounts ? (
+                                        <p className="text-[9px] text-sky-200/85 mt-0.5 line-clamp-2 break-words leading-snug">
+                                            {d.userLocation?.trim() || 'Sin ubicación en perfil'}
+                                        </p>
+                                    ) : (
+                                        <p className="text-[9px] text-gray-500">
+                                            {d.count} donación{d.count !== 1 ? 'es' : ''}
+                                        </p>
+                                    )}
                                 </div>
-                                <DonorAmountDisplay
-                                    hideAmounts={hideAmounts}
-                                    emoji={d.leadEmoji}
-                                    amountMxn={d.total}
-                                    className="text-emerald-400 text-xs font-black tabular-nums shrink-0"
-                                />
+                                {!hideAmounts && (
+                                    <DonorAmountDisplay
+                                        hideAmounts={false}
+                                        emoji={d.leadEmoji}
+                                        amountMxn={d.total}
+                                        className="text-emerald-400 text-xs font-black tabular-nums shrink-0"
+                                    />
+                                )}
                             </motion.li>
                         ))}
                     </ul>
@@ -427,24 +475,38 @@ export function BeneficenciaDonorsLeaderboard({
                     <ul className={`space-y-2 ${recentMax} overflow-y-auto live-scroll pr-1`}>
                         {gifts.map((g) => (
                             <li key={g.id} className="bg-white/[0.04] rounded-xl p-2.5 border border-white/5">
-                                <div className="flex items-center gap-2">
-                                    <span className="text-lg shrink-0">{g.emoji || '🎁'}</span>
-                                    <div className="flex-1 min-w-0">
-                                        <p className="text-white text-[11px] font-bold truncate">{g.user}</p>
-                                        <p className="text-[9px] text-gray-500 truncate">
-                                            {g.gift}
-                                            {g.time && <span className="ml-1 text-gray-600">{fmtTime(g.time)}</span>}
+                                {hideAmounts ? (
+                                    <div className="min-w-0 space-y-1">
+                                        <p className="text-white text-[11px] font-bold leading-snug break-words">{g.user}</p>
+                                        <p className="text-[9px] text-sky-200/90 leading-snug break-words">
+                                            {g.userLocation?.trim() || 'Sin ubicación en perfil'}
                                         </p>
+                                        {g.time && (
+                                            <p className="text-[9px] text-gray-600">{fmtTime(g.time)}</p>
+                                        )}
                                     </div>
-                                    <DonorAmountDisplay
-                                        hideAmounts={hideAmounts}
-                                        emoji={g.emoji || '🎁'}
-                                        amountMxn={Number(g.price)}
-                                        className="text-emerald-400 text-[11px] font-black shrink-0"
-                                    />
-                                </div>
-                                {g.message && (
-                                    <p className="text-[9px] text-amber-200/80 mt-1.5 italic truncate">&quot;{g.message}&quot;</p>
+                                ) : (
+                                    <>
+                                        <div className="flex items-center gap-2">
+                                            <span className="text-lg shrink-0">{g.emoji || '🎁'}</span>
+                                            <div className="flex-1 min-w-0">
+                                                <p className="text-white text-[11px] font-bold truncate">{g.user}</p>
+                                                <p className="text-[9px] text-gray-500 truncate">
+                                                    {g.gift}
+                                                    {g.time && <span className="ml-1 text-gray-600">{fmtTime(g.time)}</span>}
+                                                </p>
+                                            </div>
+                                            <DonorAmountDisplay
+                                                hideAmounts={false}
+                                                emoji={g.emoji || '🎁'}
+                                                amountMxn={Number(g.price)}
+                                                className="text-emerald-400 text-[11px] font-black shrink-0"
+                                            />
+                                        </div>
+                                        {g.message && (
+                                            <p className="text-[9px] text-amber-200/80 mt-1.5 italic truncate">&quot;{g.message}&quot;</p>
+                                        )}
+                                    </>
                                 )}
                             </li>
                         ))}

@@ -43,7 +43,16 @@ export async function incrementUserVideoStats(
         return { ok: false, error: error.message || 'rpc_error' };
     }
 
-    const row = data as { ok?: boolean; error?: string; view_count?: number; play_count?: number } | null;
+    let raw: unknown = data;
+    if (typeof raw === 'string') {
+        try {
+            raw = JSON.parse(raw) as unknown;
+        } catch {
+            return { ok: false, error: 'rpc_payload_parse_error' };
+        }
+    }
+
+    const row = raw as { ok?: boolean; error?: string; view_count?: unknown; play_count?: unknown } | null;
     if (!row || row.ok === false) {
         return { ok: false, error: typeof row?.error === 'string' ? row.error : 'not_found' };
     }

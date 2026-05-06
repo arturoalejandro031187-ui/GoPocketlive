@@ -1,12 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAuthAdmin } from '@/lib/supabase/auth-admin';
 import { supabaseLiveDataAdmin } from '@/lib/supabase/multi-client';
+import { ensureLiveProfileForStories } from '@/lib/profile/ensureUserProfiles';
+import { emitNotification } from '@/lib/notifications/emit';
+import { buildFollowEmail } from '@/lib/notifications/templates/base';
+import { notificationAvatarAbsoluteUrl } from '@/lib/notifications/notificationAvatarUrl';
 
 export const dynamic = 'force-dynamic';
 
 /**
- * GET: Check follow state + follower count for a session
- * POST: Toggle follow/unfollow for the current user
+ * GET: estado de seguimiento + conteo (misma fuente que /perfil: social_follows).
+ * POST: alternar seguir / dejar de seguir al host del live (following_id = host_id).
  */
 export async function GET(req: NextRequest) {
     const sessionId = req.nextUrl.searchParams.get('session_id');
@@ -15,40 +19,37 @@ export async function GET(req: NextRequest) {
     const authAdmin = supabaseAuthAdmin();
     const admin = supabaseLiveDataAdmin();
 
-    // Get host_id from session
     const { data: session } = await admin
         .from('live_sessions')
         .select('host_id')
         .eq('id', sessionId)
         .single();
 
-    if (!session) return NextResponse.json({ ok: true, following: false, follower_count: 0 });
+    if (!session?.host_id) return NextResponse.json({ ok: true, following: false, follower_count: 0 });
 
     const hostId = session.host_id;
 
-    // Count followers
     const { count } = await admin
-        .from('streamer_follows')
-        .select('id', { count: 'exact', head: true })
-        .eq('host_id', hostId);
+        .from('social_follows')
+        .select('follower_id', { count: 'exact', head: true })
+        .eq('following_id', hostId);
 
-    // Check if current user follows
     let following = false;
     const token = req.headers.get('authorization')?.replace('Bearer ', '');
     if (token) {
         const { data: { user } } = await authAdmin.auth.getUser(token);
         if (user) {
             const { data: existing } = await admin
-                .from('streamer_follows')
-                .select('id')
+                .from('social_follows')
+                .select('follower_id')
                 .eq('follower_id', user.id)
-                .eq('host_id', hostId)
+                .eq('following_id', hostId)
                 .maybeSingle();
             following = !!existing;
         }
     }
 
-    return NextResponse.json({ ok: true, following, follower_count: count || 0 });
+    return NextResponse.json({ ok: true, following, follower_count: count || 0, host_id: hostId });
 }
 
 export async function POST(req: NextRequest) {
@@ -61,17 +62,21 @@ export async function POST(req: NextRequest) {
         const { data: { user } } = await authAdmin.auth.getUser(token);
         if (!user) return NextResponse.json({ error: 'Usuario no encontrado' }, { status: 401 });
 
+        const ensured = await ensureLiveProfileForStories(user);
+        if (!ensured.ok) {
+            return NextResponse.json({ error: ensured.error }, { status: 503 });
+        }
+
         const { session_id } = await req.json();
         if (!session_id) return NextResponse.json({ error: 'session_id requerido' }, { status: 400 });
 
-        // Get host_id
         const { data: session } = await admin
             .from('live_sessions')
             .select('host_id')
             .eq('id', session_id)
             .single();
 
-        if (!session) return NextResponse.json({ error: 'Sesión no encontrada' }, { status: 404 });
+        if (!session?.host_id) return NextResponse.json({ error: 'Sesión no encontrada' }, { status: 404 });
 
         const hostId = session.host_id;
 
@@ -79,38 +84,57 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: 'No puedes seguirte a ti mismo' }, { status: 400 });
         }
 
-        // Check if already following
         const { data: existing } = await admin
-            .from('streamer_follows')
-            .select('id')
+            .from('social_follows')
+            .select('follower_id')
             .eq('follower_id', user.id)
-            .eq('host_id', hostId)
+            .eq('following_id', hostId)
             .maybeSingle();
 
         let following: boolean;
 
         if (existing) {
-            // Unfollow
-            await admin.from('streamer_follows').delete().eq('id', existing.id);
+            await admin.from('social_follows').delete().eq('follower_id', user.id).eq('following_id', hostId);
             following = false;
         } else {
-            // Follow
-            await admin.from('streamer_follows').insert({
-                follower_id: user.id,
-                host_id: hostId,
-            });
+            await admin.from('social_follows').insert({ follower_id: user.id, following_id: hostId });
             following = true;
+
+            const { data: follower } = await admin
+                .from('profiles')
+                .select('nickname, full_name, avatar_url')
+                .eq('id', user.id)
+                .maybeSingle();
+            const name = follower?.full_name || follower?.nickname || 'Alguien';
+            await emitNotification({
+                recipientId: hostId,
+                kind: 'social_follow',
+                title: `${name} comenzó a seguirte`,
+                body: 'Toca para ver su perfil',
+                linkTo: `/perfil/${user.id}`,
+                data: {
+                    follower_id: user.id,
+                    actor_name: name,
+                    actor_avatar: follower?.avatar_url ? notificationAvatarAbsoluteUrl(String(follower.avatar_url)) : undefined,
+                },
+                emailHtml: buildFollowEmail({
+                    follower_name: name,
+                    follower_avatar: follower?.avatar_url || undefined,
+                    profile_url: `/perfil/${user.id}`,
+                }),
+            });
         }
 
-        // Get updated count
         const { count } = await admin
-            .from('streamer_follows')
-            .select('id', { count: 'exact', head: true })
-            .eq('host_id', hostId);
+            .from('social_follows')
+            .select('follower_id', { count: 'exact', head: true })
+            .eq('following_id', hostId);
 
-        return NextResponse.json({ ok: true, following, follower_count: count || 0 });
-    } catch (e: any) {
+        return NextResponse.json({ ok: true, following, follower_count: count || 0, host_id: hostId });
+    } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : 'Error';
         console.error('[Follow] Error:', e);
-        return NextResponse.json({ error: e.message }, { status: 500 });
+        return NextResponse.json({ error: msg }, { status: 500 });
     }
 }
+

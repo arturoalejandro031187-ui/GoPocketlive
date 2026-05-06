@@ -15,23 +15,48 @@ async function sendExpoPush({
     title,
     body,
     conversationId,
-    db,
 }: {
     recipientId: string;
     title: string;
     body: string;
     conversationId: string;
-    db: ReturnType<typeof supabaseAdminLive>;
 }) {
     try {
-        const { data: tokens } = await db
-            .from('push_tokens')
-            .select('token')
-            .eq('user_id', recipientId);
+        // ── Search tokens in BOTH databases (Live AND Main) ───────────────────
+        // The token could be in either DB depending on which version the user installed.
+        const liveDb = supabaseAdminLive();
+        const mainDb = supabaseAdminAuth();
 
-        if (!tokens || tokens.length === 0) return;
+        const [liveResult, mainResult] = await Promise.all([
+            liveDb.from('push_tokens').select('token').eq('user_id', recipientId),
+            (async () => {
+                try {
+                    return await mainDb.from('push_tokens').select('token').eq('user_id', recipientId);
+                } catch {
+                    return { data: [] as { token: string }[] };
+                }
+            })(),
+        ]);
 
-        const messages = tokens
+        const allTokens = [
+            ...(liveResult.data || []),
+            ...(mainResult.data || []),
+        ];
+
+        // Deduplicate tokens
+        const seen = new Set<string>();
+        const uniqueTokens = allTokens.filter((t: { token: string }) => {
+            if (!t.token || seen.has(t.token)) return false;
+            seen.add(t.token);
+            return true;
+        });
+
+        if (uniqueTokens.length === 0) {
+            console.warn(`[push] No tokens found for user ${recipientId}`);
+            return;
+        }
+
+        const messages = uniqueTokens
             .filter((t: { token: string }) => t.token?.startsWith('ExponentPushToken'))
             .map((t: { token: string }) => ({
                 to: t.token,
@@ -41,11 +66,15 @@ async function sendExpoPush({
                 sound: 'default',
                 badge: 1,
                 priority: 'high',
+                channelId: 'messages',
             }));
 
-        if (messages.length === 0) return;
+        if (messages.length === 0) {
+            console.warn(`[push] Tokens found but none are valid ExponentPushTokens for ${recipientId}`);
+            return;
+        }
 
-        await fetch('https://exp.host/--/api/v2/push/send', {
+        const response = await fetch('https://exp.host/--/api/v2/push/send', {
             method: 'POST',
             headers: {
                 'Accept': 'application/json',
@@ -54,11 +83,15 @@ async function sendExpoPush({
             },
             body: JSON.stringify(messages),
         });
+
+        const result = await response.json().catch(() => ({}));
+        console.log(`[push] Sent to ${messages.length} device(s) for ${recipientId}:`, JSON.stringify(result).slice(0, 200));
     } catch (e) {
         // Fire-and-forget: never break the main flow
         console.warn('[dm POST] expo push error:', e);
     }
 }
+
 
 type Att = {
     kind: 'image' | 'video' | 'file' | 'link';
@@ -615,7 +648,6 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
             title: `💬 ${senderName}`,
             body: preview,
             conversationId,
-            db,
         });
 
         await emitNotification({

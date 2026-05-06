@@ -1,11 +1,11 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { supabase } from '@/lib/supabase/client';
 import { supabaseLive } from '@/lib/supabase/multi-client';
 import Link from 'next/link';
 import { Radio, Users, Loader2, RefreshCw } from 'lucide-react';
-import { useIsLiveAppAdmin } from '@/lib/hooks/useIsLiveAppAdmin';
+import { usePlatformAdminMenuAccess } from '@/lib/hooks/useIsLiveAppAdmin';
 import { AdminCollapsibleMenu } from '@/components/admin/AdminCollapsibleMenu';
 import dynamic from 'next/dynamic';
 import { publicProfileHeadlineName } from '@/lib/social/publicDisplayName';
@@ -14,6 +14,9 @@ import { ProfileSocialCoverBanner, clampCoverFocal } from '@/components/social/P
 import { useBusinessProfile } from '@/hooks/useBusinessProfile';
 import { actingBusinessQueryParam } from '@/lib/social/socialReactionViewer';
 import { GlobalQuickLinks } from '@/components/common/GlobalQuickLinks';
+import { LiveSidebarAd } from '@/components/live/LiveSidebarAd';
+import { writeShellCache, clearShellCache } from '@/lib/social/shellSessionCache';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
 
 const CreatePostBox = dynamic(() => import('@/components/social/CreatePostBox'), { ssr: false });
 const StoriesBar = dynamic(() => import('@/components/stories/StoriesBar').then(m => m.StoriesBar), { ssr: false });
@@ -39,6 +42,16 @@ interface LiveCard {
     event_type: string;
 }
 
+async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 45000): Promise<Response> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(input, { ...init, signal: controller.signal });
+    } finally {
+        window.clearTimeout(timer);
+    }
+}
+
 export default function SocialFeedPage() {
     const { activeBusinessProfile } = useBusinessProfile();
     // Restore cached profile from sessionStorage for instant render (no flash)
@@ -56,56 +69,72 @@ export default function SocialFeedPage() {
     const [loading, setLoading] = useState(true);
     const [loadingMore, setLoadingMore] = useState(false);
     const [lives, setLives] = useState<LiveCard[]>([]);
-    const [feedMode, setFeedMode] = useState<'feed' | 'explore'>('explore');
-    const isLiveAdmin = useIsLiveAppAdmin(user?.id);
+    const { loading: adminAccessLoading, gate: adminGate, showAdminBlock: isLiveAdmin } = usePlatformAdminMenuAccess(user?.id);
+    const legacyAdmin = Boolean((profile as { is_admin?: boolean } | null)?.is_admin);
+    const adminNavGate = adminAccessLoading && legacyAdmin ? undefined : adminGate ?? null;
+
+    const adShuffleKey = useMemo(
+        () => `${posts.slice(0, 48).map((p) => p.id).join(',')}:${posts.length}:${page}`,
+        [posts, page],
+    );
 
     useEffect(() => {
         const init = async () => {
-            await supabase.auth.getUser();
-            const { data } = await supabase.auth.getSession();
-            if (!data.session) { window.location.href = '/login'; return; }
-
-            // Persist user so next render is instant
-            try { sessionStorage.setItem('gp_dash_user', JSON.stringify(data.session.user)); } catch { /* noop */ }
-            setUser(data.session.user);
-            setToken(data.session.access_token);
-
-            const { data: prof } = await supabase
-                .from('profiles')
-                .select('id, full_name, nickname, avatar_url, avatar_ring_color, cover_url, cover_focal_x, cover_focal_y, first_name, last_name')
-                .eq('id', data.session.user.id)
-                .maybeSingle();
-            let merged: typeof prof = prof;
             try {
-                const res = await fetch('/api/profile', {
-                    headers: { authorization: `Bearer ${data.session.access_token}` },
-                    cache: 'no-store',
-                });
-                const j = await res.json().catch(() => ({}));
-                if (res.ok && j.profile && typeof j.profile === 'object') {
-                    merged = { ...(prof || {}), ...j.profile };
+                await supabase.auth.getUser();
+                const { data } = await supabase.auth.getSession();
+                if (!data.session) {
+                    clearShellCache();
+                    window.location.href = '/login';
+                    return;
                 }
+
+                // Persist user so next render is instant
+                try { sessionStorage.setItem('gp_dash_user', JSON.stringify(data.session.user)); } catch { /* noop */ }
+                setUser(data.session.user);
+                setToken(data.session.access_token);
+
+                const { data: prof } = await supabase
+                    .from('profiles')
+                    .select('id, full_name, nickname, avatar_url, avatar_ring_color, cover_url, cover_focal_x, cover_focal_y, first_name, last_name')
+                    .eq('id', data.session.user.id)
+                    .maybeSingle();
+                let merged: typeof prof = prof;
+                try {
+                    const res = await fetchWithTimeout('/api/profile', {
+                        headers: { authorization: `Bearer ${data.session.access_token}` },
+                        cache: 'no-store',
+                    });
+                    const j = await res.json().catch(() => ({}));
+                    if (res.ok && j.profile && typeof j.profile === 'object') {
+                        merged = { ...(prof || {}), ...j.profile };
+                    }
+                } catch {
+                    /* noop */
+                }
+
+                // Persist profile so next render is instant (no more "Usuario" flash)
+                try { sessionStorage.setItem('gp_dash_profile', JSON.stringify(merged)); } catch { /* noop */ }
+                writeShellCache(data.session.user, merged as Record<string, unknown>);
+                setProfile(merged);
+                const m = merged as { cover_url?: string | null; cover_focal_x?: unknown; cover_focal_y?: unknown } | null;
+                if (m?.cover_url) setCoverUrl(String(m.cover_url));
+                setCoverFocalX(clampCoverFocal(m?.cover_focal_x));
+                setCoverFocalY(clampCoverFocal(m?.cover_focal_y));
+
+                // Load live sessions
+                const { data: liveSessions } = await supabaseLive
+                    .from('live_sessions')
+                    .select('id, title, host_id, viewer_count, thumbnail_url, event_type')
+                    .eq('status', 'live')
+                    .order('viewer_count', { ascending: false })
+                    .limit(6);
+                setLives((liveSessions || []) as LiveCard[]);
             } catch {
-                /* noop */
+                logClientUiIssue({ eventType: 'ui_dashboard_init_error' });
+            } finally {
+                setProfileLoading(false);
             }
-
-            // Persist profile so next render is instant (no more "Usuario" flash)
-            try { sessionStorage.setItem('gp_dash_profile', JSON.stringify(merged)); } catch { /* noop */ }
-            setProfile(merged);
-            setProfileLoading(false);
-            const m = merged as { cover_url?: string | null; cover_focal_x?: unknown; cover_focal_y?: unknown } | null;
-            if (m?.cover_url) setCoverUrl(String(m.cover_url));
-            setCoverFocalX(clampCoverFocal(m?.cover_focal_x));
-            setCoverFocalY(clampCoverFocal(m?.cover_focal_y));
-
-            // Load live sessions
-            const { data: liveSessions } = await supabaseLive
-                .from('live_sessions')
-                .select('id, title, host_id, viewer_count, thumbnail_url, event_type')
-                .eq('status', 'live')
-                .order('viewer_count', { ascending: false })
-                .limit(6);
-            setLives((liveSessions || []) as LiveCard[]);
         };
         init();
     }, []);
@@ -144,13 +173,16 @@ export default function SocialFeedPage() {
     }, []);
 
     const loadPosts = useCallback(
-        async (p: number, mode: 'feed' | 'explore', tok: string | null) => {
+        async (p: number, tok: string | null) => {
             if (!tok) return;
             const aq = actingBusinessQueryParam(activeBusinessProfile?.id);
-            const res = await fetch(`/api/social/posts?page=${p}&mode=${mode}${aq}`, {
+            const res = await fetchWithTimeout(`/api/social/posts?page=${p}&mode=feed${aq}`, {
                 headers: { authorization: `Bearer ${tok}` },
             });
-            const data = await res.json();
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                throw new Error((data as { error?: string }).error || 'No se pudo cargar el feed');
+            }
             return data;
         },
         [activeBusinessProfile?.id]
@@ -159,23 +191,36 @@ export default function SocialFeedPage() {
     useEffect(() => {
         if (!token) return;
         setLoading(true);
-        loadPosts(0, feedMode, token).then(data => {
-            setPosts(data?.posts || []);
-            setHasMore(data?.hasMore ?? false);
-            setPage(0);
-            setLoading(false);
-        });
-    }, [token, feedMode, loadPosts, activeBusinessProfile?.id]);
+        loadPosts(0, token)
+            .then(data => {
+                setPosts(data?.posts || []);
+                setHasMore(data?.hasMore ?? false);
+                setPage(0);
+            })
+            .catch(() => {
+                logClientUiIssue({ eventType: 'ui_dashboard_load_posts_error' });
+                setPosts([]);
+                setHasMore(false);
+            })
+            .finally(() => {
+                setLoading(false);
+            });
+    }, [token, loadPosts, activeBusinessProfile?.id]);
 
     const handleLoadMore = async () => {
         if (loadingMore || !hasMore || !token) return;
         setLoadingMore(true);
-        const nextPage = page + 1;
-        const data = await loadPosts(nextPage, feedMode, token);
-        setPosts(p => [...p, ...(data?.posts || [])]);
-        setHasMore(data?.hasMore ?? false);
-        setPage(nextPage);
-        setLoadingMore(false);
+        try {
+            const nextPage = page + 1;
+            const data = await loadPosts(nextPage, token);
+            setPosts(p => [...p, ...(data?.posts || [])]);
+            setHasMore(data?.hasMore ?? false);
+            setPage(nextPage);
+        } catch {
+            logClientUiIssue({ eventType: 'ui_dashboard_load_more_error' });
+        } finally {
+            setLoadingMore(false);
+        }
     };
 
     const handleNewPost = (post: Post) => {
@@ -210,7 +255,7 @@ export default function SocialFeedPage() {
             const form = new FormData();
             form.append('files', file);
             form.append('purpose', 'cover');
-            const res = await fetch('/api/social/upload', {
+            const res = await fetchWithTimeout('/api/social/upload', {
                 method: 'POST',
                 headers: { authorization: `Bearer ${currentToken}` },
                 body: form,
@@ -218,7 +263,7 @@ export default function SocialFeedPage() {
             const data = await res.json();
             if (res.ok && data.urls?.[0]) {
                 const newCoverUrl = data.urls[0] as string;
-                const saveRes = await fetch('/api/social/profile-cover', {
+                const saveRes = await fetchWithTimeout('/api/social/profile-cover', {
                     method: 'PATCH',
                     headers: {
                         'Content-Type': 'application/json',
@@ -238,6 +283,7 @@ export default function SocialFeedPage() {
                 alert(data.error || 'Error subiendo portada');
             }
         } catch (e: any) {
+            logClientUiIssue({ eventType: 'ui_dashboard_cover_upload_error' });
             alert('Error subiendo imagen: ' + e.message);
         } finally {
             setCoverUploading(false);
@@ -266,7 +312,7 @@ export default function SocialFeedPage() {
                     const { data: s } = await supabase.auth.getSession();
                     const tok = s.session?.access_token || token;
                     if (!tok) return;
-                    const res = await fetch('/api/social/profile-cover', {
+                    const res = await fetchWithTimeout('/api/social/profile-cover', {
                         method: 'PATCH',
                         headers: { 'Content-Type': 'application/json', authorization: `Bearer ${tok}` },
                         body: JSON.stringify({ cover_focal_x: x, cover_focal_y: y }),
@@ -318,13 +364,13 @@ export default function SocialFeedPage() {
                     ) : (
                         <Link href={user ? `/perfil/${profile?.nickname?.replace(/^@+/, '') || user.id}` : '#'}
                             className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 flex items-center gap-3 hover:shadow-md transition-shadow group">
-                            <div className="w-12 h-12 rounded-full bg-gradient-to-br from-red-400 to-pink-600 flex items-center justify-center text-white font-bold overflow-hidden ring-2 ring-white shadow">
+                            <div className="w-12 h-12 rounded-full adm-gradient-br flex items-center justify-center text-white font-bold overflow-hidden ring-2 ring-white shadow">
                                 {profile?.avatar_url
                                     ? <img src={profile.avatar_url} alt="" className="w-full h-full object-cover" />
                                     : initial}
                             </div>
                             <div className="min-w-0">
-                                <p className="font-semibold text-sm text-gray-900 group-hover:text-red-500 transition-colors truncate">{displayName}</p>
+                                <p className="font-semibold text-sm text-gray-900 group-hover:text-[var(--admin-p)] transition-colors truncate">{displayName}</p>
                                 <p className="text-[11px] text-gray-400">Ver mi perfil →</p>
                             </div>
                         </Link>
@@ -332,7 +378,14 @@ export default function SocialFeedPage() {
 
                     {/* Quick links */}
                     <GlobalQuickLinks />
-                    {isLiveAdmin && <AdminCollapsibleMenu />}
+                    {isLiveAdmin && <AdminCollapsibleMenu navGate={adminNavGate} />}
+                    <LiveSidebarAd
+                        fetchContext="shell"
+                        columnSlots={2}
+                        rotationOffset={0}
+                        shuffleKey={adShuffleKey}
+                        className="w-full shrink-0"
+                    />
                 </aside>
 
                 {/* ── CENTER: Feed ──────────────────────────────────────── */}
@@ -345,14 +398,11 @@ export default function SocialFeedPage() {
                         />
                     </div>
 
-                    {/* Mode Toggle */}
-                    <div className="flex items-center gap-2 bg-white rounded-2xl shadow-sm border border-gray-100 p-1">
-                        {(['explore', 'feed'] as const).map(mode => (
-                            <button key={mode} onClick={() => setFeedMode(mode)}
-                                className={`flex-1 py-2 text-sm font-semibold rounded-xl transition-all ${feedMode === mode ? 'bg-red-600 text-white shadow' : 'text-gray-500 hover:bg-gray-50'}`}>
-                                {mode === 'explore' ? '🌐 Explorar' : '👥 Mis Seguidos'}
-                            </button>
-                        ))}
+                    <div className="flex items-center gap-2.5 bg-white rounded-2xl shadow-sm border border-gray-100 px-4 py-3">
+                        <Users className="w-4 h-4 text-[color:var(--admin-p)] shrink-0" />
+                        <p className="text-sm font-semibold text-gray-800">
+                            Solo publicaciones de <span className="text-[color:var(--admin-p)]">personas y negocios que sigues</span>
+                        </p>
                     </div>
 
                     {/* Live sessions carousel */}
@@ -388,7 +438,7 @@ export default function SocialFeedPage() {
                             </div>
                             <Link
                                 href={`/perfil/${profile?.nickname?.replace(/^@+/, '') || user.id}`}
-                                className="inline-flex items-center gap-2 bg-red-600 hover:bg-red-700 text-white font-bold px-4 py-2 rounded-xl text-xs transition-colors whitespace-nowrap"
+                                className="inline-flex items-center gap-2 adm-bg-solid font-bold px-4 py-2 rounded-xl text-xs transition-colors whitespace-nowrap"
                             >
                                 Ir a mi muro
                             </Link>
@@ -398,25 +448,16 @@ export default function SocialFeedPage() {
                     {/* Posts */}
                     {loading ? (
                         <div className="flex items-center justify-center py-16">
-                            <Loader2 className="w-8 h-8 animate-spin text-red-500" />
+                            <Loader2 className="w-8 h-8 animate-spin adm-icon" />
                         </div>
                     ) : posts.length === 0 ? (
                         <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-12 text-center">
                             <Users className="w-12 h-12 text-gray-200 mx-auto mb-3" />
-                            <h3 className="font-bold text-gray-600 mb-1">
-                                {feedMode === 'feed' ? 'Tu feed está vacío' : 'Aún no hay publicaciones'}
-                            </h3>
+                            <h3 className="font-bold text-gray-600 mb-1">Tu feed está vacío</h3>
                             <p className="text-sm text-gray-400 mb-4">
-                                {feedMode === 'feed'
-                                    ? 'Sigue a otros creadores para ver su contenido aquí.'
-                                    : 'Sé el primero en publicar algo.'}
+                                Sigue perfiles o negocios desde su muro o desde Explorar en la página principal para ver sus
+                                publicaciones aquí.
                             </p>
-                            {feedMode === 'feed' && (
-                                <button onClick={() => setFeedMode('explore')}
-                                    className="inline-flex items-center gap-2 bg-red-600 hover:bg-red-700 text-white font-bold px-5 py-2.5 rounded-xl text-sm transition-colors">
-                                    <RefreshCw className="w-4 h-4" /> Explorar contenido
-                                </button>
-                            )}
                         </div>
                     ) : (
                         <>
@@ -479,16 +520,13 @@ export default function SocialFeedPage() {
                         </div>
                     )}
 
-                    {/* Go Live CTA */}
-                    <div className="bg-gradient-to-br from-red-600 to-pink-600 rounded-2xl p-5 text-white shadow-lg">
-                        <Radio className="w-6 h-6 mb-2 opacity-80" />
-                        <h3 className="font-bold text-sm mb-1">¿Listo para transmitir?</h3>
-                        <p className="text-[11px] opacity-80 mb-3 leading-tight">Inicia tu live y conecta con tu audiencia en tiempo real.</p>
-                        <Link href="/dashboard/panel"
-                            className="block text-center bg-white/20 hover:bg-white/30 font-bold text-xs py-2 rounded-xl transition-colors border border-white/20">
-                            Ir al Panel de Transmisión
-                        </Link>
-                    </div>
+                    <LiveSidebarAd
+                        fetchContext="shell"
+                        columnSlots={2}
+                        rotationOffset={1}
+                        shuffleKey={adShuffleKey}
+                        className="w-full shrink-0"
+                    />
                 </aside>
             </div>
         </div>

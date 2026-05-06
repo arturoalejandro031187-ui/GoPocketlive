@@ -5,9 +5,10 @@ import {
     Mic, MicOff, Video, VideoOff, PhoneOff,
     MessageSquare, HelpCircle, Users,
     Send, ChevronRight, Radio, Clock, BarChart2,
-    CheckCircle, Loader2, Circle, ChevronDown, ChevronUp, Settings,
-    Disc, StopCircle, X, MonitorUp, Pencil, FileText,
+    CheckCircle, Loader2, Circle, ChevronDown, ChevronUp,
+    Disc, StopCircle, X, MonitorUp, Pencil, FileText, RefreshCw,
     SlidersHorizontal, Lock, Smile, VolumeX, UserX, Ban, Eye, EyeOff, Trash2,
+    Plus,
 } from 'lucide-react';
 import {
     LiveKitRoom,
@@ -19,7 +20,7 @@ import {
     useParticipants,
     useRoomContext,
 } from '@livekit/components-react';
-import { Track, ConnectionState, RoomEvent } from 'livekit-client';
+import { Track, ConnectionState, RoomEvent, createLocalVideoTrack } from 'livekit-client';
 import { LocalRecorder } from '@/components/meeting/LocalRecorder';
 import { WhiteboardPanel } from '@/components/meeting/WhiteboardPanel';
 import { PDFReaderPanel } from '@/components/meeting/PDFReaderPanel';
@@ -93,6 +94,13 @@ function ServicioEmojiPicker({ onPick, onClose }: { onPick: (e: string) => void;
 }
 interface QAItem { id: string; user: string; question: string; status: 'pending' | 'answered'; answer?: string; }
 
+export interface ServicioPoll {
+    id: string;
+    question: string;
+    options: { text: string; votes: number }[];
+    active: boolean;
+}
+
 /** LiveKit puede devolver varias entradas de cámara por participante (p. ej. capas / solo suscrito). Misma key en React = vídeo negro o celdas rotas. */
 function dedupeCameraTracksPerParticipant(trackRefs: any[]): any[] {
     const bySid = new Map<string, any>();
@@ -120,9 +128,14 @@ function dedupeCameraTracksPerParticipant(trackRefs: any[]): any[] {
 // Inner layout — must live inside <LiveKitRoom>
 // ─────────────────────────────────────────────────────────────────────────────
 function ServicioInner({
-    isCamOn, isMicOn, showPoll, pollVotes,
+    isCamOn, isMicOn,
+    polls,
+    votedPolls,
+    showCreatePoll, setShowCreatePoll,
+    newPoll, setNewPoll,
+    createPoll, closePoll, votePoll,
     elapsed, fmt, hostName, isOwnStream, endLive, leaveRoom,
-    setCam, setMic, setShowPoll,
+    setCam, setMic,
     session,
     chatRows, chatInput, setChatInput, sendChat, chatSending, chatEndRef,
     qaItems, qaInput, setQaInput, addQA, answerQA,
@@ -170,6 +183,23 @@ function ServicioInner({
         [rawCamTracks],
     );
     const screenTracks = useTracks([Track.Source.ScreenShare], { onlySubscribed: false });
+    /**
+     * Con onlySubscribed:false, LiveKit a veces deja entradas de pantalla sin MediaStream activo
+     * (p. ej. resto local). Eso hacía screenTracks.length > 0 solo en el host: tapaba pizarra/PDF
+     * mientras el espectador sí los veía (él sí tenía length === 0).
+     */
+    const liveScreenShareTracks = useMemo(() => {
+        const arr = Array.isArray(screenTracks) ? (screenTracks as any[]) : [];
+        return arr.filter((tr) => {
+            const pub = tr?.publication;
+            if (!pub?.track) return false;
+            if (pub.isMuted) return false;
+            const mt = pub.track.mediaStreamTrack;
+            if (mt && mt.readyState === 'ended') return false;
+            return true;
+        });
+    }, [screenTracks]);
+    const hasLiveScreenShare = liveScreenShareTracks.length > 0;
     const videoPanelRef = useRef<HTMLDivElement>(null);
     /**
      * Ref al MediaStream del micrófono local para que LocalRecorder
@@ -191,16 +221,44 @@ function ServicioInner({
     }, [localParticipant, isMicOn]);
 
     const [showServicioEmoji, setShowServicioEmoji] = useState(false);
-    const [drawerOpen, setDrawerOpen] = useState(false);
+    /** Móvil web: mismo criterio que escritorio — panel de chat/Q&A visible al entrar (lg+ sigue usando columna fija). */
+    const [drawerOpen, setDrawerOpen] = useState(true);
+    /** iOS/Android: compartir pantalla vía navegador suele fallar; alineado con masterclass móvil. */
+    const [coarsePointer, setCoarsePointer] = useState(false);
+    /** Con PDF/pizarra/pantalla a pantalla completa en móvil, el cajón lateral no existe: misma UI en hoja inferior. */
+    const [mobilePanelSheetOpen, setMobilePanelSheetOpen] = useState(false);
+    const servicioFacingRef = useRef<'user' | 'environment'>('user');
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const mq = window.matchMedia('(pointer: coarse)');
+        const sync = () => setCoarsePointer(mq.matches);
+        sync();
+        mq.addEventListener('change', sync);
+        return () => mq.removeEventListener('change', sync);
+    }, []);
+
+    /** Id de encuesta cuyo overlay en vídeo el usuario cerró con ✕ (se vuelve a mostrar si hay otra encuesta activa). */
+    const [dismissedOverlayPollId, setDismissedOverlayPollId] = useState<string | null>(null);
     const [pendingEnd, setPendingEnd] = useState(false);
     const pendingEndTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const activeServicioPoll = useMemo(
+        () => (Array.isArray(polls) ? polls : []).find((p: ServicioPoll) => p.active),
+        [polls],
+    );
+    const showPollOverlay = !!(activeServicioPoll && dismissedOverlayPollId !== activeServicioPoll.id);
 
     const effectiveWhiteboard = isOwnStream ? showWhiteboard : remoteHostState?.isWhiteboardOn;
     const effectivePDFReader = isOwnStream ? showPDFReader : remoteHostState?.isPDFReaderOn;
     const effectivePdfUrl = isOwnStream ? pdfUrl : remoteHostState?.pdfUrl;
     
     // Si hay pantalla compartida, pizarra, o PDF (el orden es jerárquico solo para display)
-    const hasPresentation = effectiveWhiteboard || effectivePDFReader || screenTracks.length > 0;
+    const hasPresentation = effectiveWhiteboard || effectivePDFReader || hasLiveScreenShare;
+
+    useEffect(() => {
+        if (!hasPresentation) setMobilePanelSheetOpen(false);
+    }, [hasPresentation]);
 
     // ── Fullscreen + Landscape lock (YouTube style) ────────────────────────
     const [isPortrait, setIsPortrait] = useState(false);
@@ -297,6 +355,26 @@ function ServicioInner({
 
     const isConnected = connectionState === ConnectionState.Connected;
 
+    const handleFlipServicioCamera = useCallback(async () => {
+        if (!localParticipant || !isCamOn || !isConnected) return;
+        servicioFacingRef.current = servicioFacingRef.current === 'user' ? 'environment' : 'user';
+        try {
+            const pub = localParticipant.getTrackPublication(Track.Source.Camera);
+            const prev = pub?.track;
+            if (prev) {
+                await localParticipant.unpublishTrack(prev);
+                prev.stop();
+            }
+            const vt = await createLocalVideoTrack({
+                facingMode: servicioFacingRef.current,
+                resolution: { width: 1280, height: 720, frameRate: 24 },
+            });
+            await localParticipant.publishTrack(vt, { source: Track.Source.Camera });
+        } catch (e) {
+            console.warn('[Servicio] Voltear cámara:', e);
+        }
+    }, [localParticipant, isCamOn, isConnected]);
+
     const count = allCamTracks.length;
     /** Local a la izquierda, remotos a la derecha — mismo orden que “mitad y mitad” en escritorio */
     const cameraTracksSorted = [...allCamTracks].sort((a: any, b: any) => {
@@ -325,9 +403,9 @@ function ServicioInner({
 
     const videoSectionChrome =
         hasPresentation && count >= 2
-            ? 'min-w-0 min-h-0 flex-shrink-0 h-full p-2 w-[min(100%,24rem)] sm:w-[min(100%,26rem)] xl:min-w-[22rem] xl:max-w-[28rem] xl:w-[26rem]'
+            ? 'min-w-0 min-h-0 flex-shrink-0 h-full p-2 w-[min(100%,24rem)] sm:w-[min(100%,26rem)] lg:min-w-[22rem] lg:max-w-[28rem] lg:w-[26rem]'
             : hasPresentation
-                ? 'w-48 xl:w-64 flex-shrink-0 h-full p-2'
+                ? 'w-48 lg:w-64 flex-shrink-0 h-full p-2'
                 : 'w-full h-full';
 
     const videoSection = (
@@ -402,45 +480,61 @@ function ServicioInner({
                 </div>
             )}
 
-            {/* Poll overlay */}
-            {showPoll && (
-                <div className="absolute bottom-2 left-2 z-10 rounded-xl p-3 w-40"
-                    style={{ background: 'rgba(10,22,40,0.92)', backdropFilter: 'blur(12px)', border: `1px solid ${TEAL}40` }}>
-                    <div className="flex items-center justify-between mb-1.5">
-                        <p className="text-white text-[10px] font-bold">Sondeo</p>
-                        <button onClick={() => setShowPoll(false)} className="text-gray-500 text-[10px] hover:text-white">✕</button>
-                    </div>
-                    <p className="text-gray-300 text-[10px] mb-2">¿Recibió orientación?</p>
-                    {[{ label: 'Sí', pct: pollVotes.si, color: TEAL }, { label: 'No', pct: pollVotes.no, color: '#4A5568' }].map((v: any) => (
-                        <div key={v.label} className="mb-1">
-                            <div className="flex justify-between text-[10px] mb-0.5">
-                                <span className="text-white">{v.label}</span>
-                                <span style={{ color: v.color === TEAL ? TEAL_LIGHT : '#9CA3AF' }}>{v.pct}%</span>
-                            </div>
-                            <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-                                <div className="h-full rounded-full" style={{ width: `${v.pct}%`, background: v.color }} />
-                            </div>
+            {/* Sondeo en vivo (misma API que masterclass) */}
+            {showPollOverlay && activeServicioPoll && (() => {
+                const totalVotes = activeServicioPoll.options.reduce((s: number, o: { votes: number }) => s + (o.votes || 0), 0);
+                return (
+                    <div
+                        className="absolute bottom-2 left-2 z-10 rounded-xl p-3 max-w-[min(16rem,calc(100%-1rem))]"
+                        style={{ background: 'rgba(10,22,40,0.92)', backdropFilter: 'blur(12px)', border: `1px solid ${TEAL}40` }}
+                    >
+                        <div className="flex items-center justify-between mb-1.5 gap-1">
+                            <p className="text-white text-[10px] font-bold">Sondeo</p>
+                            <button
+                                type="button"
+                                onClick={() => setDismissedOverlayPollId(activeServicioPoll.id)}
+                                className="text-gray-500 text-[10px] hover:text-white shrink-0"
+                            >
+                                ✕
+                            </button>
                         </div>
-                    ))}
-                </div>
-            )}
+                        <p className="text-gray-300 text-[10px] mb-2 leading-snug break-words">{activeServicioPoll.question}</p>
+                        {activeServicioPoll.options.map((o: { text: string; votes: number }, i: number) => {
+                            const pct = totalVotes > 0 ? Math.round(((o.votes || 0) / totalVotes) * 100) : 0;
+                            const barColor = i % 2 === 0 ? TEAL : '#4A5568';
+                            return (
+                                <div key={`${activeServicioPoll.id}-o-${i}`} className="mb-1">
+                                    <div className="flex justify-between text-[10px] mb-0.5 gap-1 min-w-0">
+                                        <span className="text-white truncate" title={o.text}>{o.text}</span>
+                                        <span className="shrink-0" style={{ color: i % 2 === 0 ? TEAL_LIGHT : '#9CA3AF' }}>{pct}%</span>
+                                    </div>
+                                    <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                                        <div className="h-full rounded-full transition-[width]" style={{ width: `${pct}%`, background: barColor }} />
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                );
+            })()}
         </div>
     );
 
     const presentationSection = hasPresentation ? (
-        <div className="flex-1 w-full min-w-0 min-h-0 h-full relative rounded-2xl overflow-hidden bg-white border border-gray-800 flex items-center justify-center">
-            {screenTracks.length > 0 && (
-                <VideoTrack trackRef={screenTracks[0]} className="w-full h-full object-contain bg-black" />
+        /* lg+: altura mínima explícita — solo hijos absolute colapsaban la caja en escritorio y no se veía PDF/pizarra */
+        <div className="flex-1 w-full min-w-0 min-h-0 h-full relative z-0 rounded-2xl overflow-hidden border border-gray-800 bg-white lg:min-h-[min(42vh,620px)]">
+            {hasLiveScreenShare && (
+                <VideoTrack trackRef={liveScreenShareTracks[0]} className="w-full h-full object-contain bg-black" />
             )}
-            {effectiveWhiteboard && screenTracks.length === 0 && (
+            {effectiveWhiteboard && !hasLiveScreenShare && (
                 <div className="w-full h-full absolute inset-0">
-                    <WhiteboardPanel sessionId={sessionId} isHost={isOwnStream} onClose={() => setShowWhiteboard(false)} />
+                    <WhiteboardPanel sessionId={activeSessionId} isHost={isOwnStream} onClose={() => setShowWhiteboard(false)} />
                 </div>
             )}
-            {effectivePDFReader && screenTracks.length === 0 && !effectiveWhiteboard && (
+            {effectivePDFReader && !hasLiveScreenShare && !effectiveWhiteboard && (
                 <div className="w-full h-full absolute inset-0 bg-[#323639]">
                     <PDFReaderPanel 
-                         sessionId={sessionId}
+                         sessionId={activeSessionId}
                          isHost={isOwnStream}
                          onClose={() => setShowPDFReader(false)}
                          externalPdfUrl={effectivePdfUrl}
@@ -458,8 +552,9 @@ function ServicioInner({
         </div>
     ) : null;
 
+    /* lg:flex-row alineado con el panel escritorio: antes xl:flex-row (1280px) dejaba flex-col en ventana “reducida” 1024–1279px; el vídeo con h-full robaba altura al flex-1 de PDF/pizarra */
     const mainStage = (
-        <div className="w-full h-full min-h-0 min-w-0 flex flex-col xl:flex-row gap-2">
+        <div className="flex h-full min-h-0 w-full min-w-0 flex-col gap-2 lg:flex-row lg:items-stretch">
             {presentationSection}
             {videoSection}
         </div>
@@ -490,11 +585,13 @@ function ServicioInner({
             }, isCamOn)}
             {ctrlBtn(isMicOn ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />, isMicOn ? 'Mic' : 'Silenciado', () => setMic((p: boolean) => !p), isMicOn)}
             
-            {isOwnStream && ctrlBtn(<MonitorUp className="w-5 h-5" />, localParticipant?.isScreenShareEnabled ? 'Detener' : 'Compartir', async () => {
+            {isOwnStream && !coarsePointer && ctrlBtn(<MonitorUp className="w-5 h-5" />, localParticipant?.isScreenShareEnabled ? 'Detener' : 'Compartir', async () => {
                 if (localParticipant) {
                     await localParticipant.setScreenShareEnabled(!localParticipant.isScreenShareEnabled, { audio: true });
                 }
             }, !!localParticipant?.isScreenShareEnabled)}
+
+            {isOwnStream && coarsePointer && isCamOn && isConnected && ctrlBtn(<RefreshCw className="w-5 h-5" />, 'Voltear', () => { void handleFlipServicioCamera(); }, false)}
 
             {isOwnStream && ctrlBtn(<Pencil className="w-5 h-5" />, showWhiteboard ? 'Cerrar' : 'Pizarra', () => {
                 setShowWhiteboard(!showWhiteboard);
@@ -506,7 +603,12 @@ function ServicioInner({
                 if (!showPDFReader) setShowWhiteboard(false);
             }, showPDFReader)}
 
-            {isOwnStream && ctrlBtn(<BarChart2 className="w-5 h-5" />, 'Sondeo', () => setShowPoll((p: boolean) => !p), showPoll)}
+            {isOwnStream && ctrlBtn(<BarChart2 className="w-5 h-5" />, 'Sondeo', () => {
+                setDismissedOverlayPollId(null);
+                setRightTab('encuestas');
+                setDrawerOpen(true);
+                if (hasPresentation) setMobilePanelSheetOpen(true);
+            }, rightTab === 'encuestas')}
             {isOwnStream && (
                 <LocalRecorder
                     sessionTitle={session?.title || 'Live Servicio'}
@@ -541,13 +643,16 @@ function ServicioInner({
     // ── Right panel content ────────────────────────────────────────────────────
     const tabs = (
         <div
-            className="flex border-b flex-shrink-0 overflow-x-auto"
+            className="scrollbar-none flex touch-pan-x flex-shrink-0 overflow-x-auto border-b"
             style={{ borderColor: 'rgba(255,255,255,0.08)' }}
+            role="tablist"
+            aria-label="Panel de sala (servicio)"
         >
             {([
                 { id: 'chat' as const, label: 'Chat', icon: MessageSquare },
                 { id: 'qa' as const, label: 'Q&A', icon: HelpCircle },
-                { id: 'participantes' as const, label: 'Gente', icon: Users },
+                { id: 'encuestas' as const, label: 'Sondeo', icon: BarChart2 },
+                { id: 'participantes' as const, label: 'Personas', icon: Users },
                 ...(isOwnStream ? [{ id: 'estudio' as const, label: 'Estudio', icon: SlidersHorizontal }] : []),
                 ...(isOwnStream ? [{ id: 'acceso' as const, label: 'Acceso', icon: Lock }] : []),
             ]).map(t => (
@@ -555,7 +660,7 @@ function ServicioInner({
                     key={t.id}
                     type="button"
                     onClick={() => setRightTab(t.id)}
-                    className="flex-shrink-0 flex items-center justify-center gap-0.5 px-2 py-2.5 text-[10px] font-bold transition-all min-w-[3.25rem]"
+                    className="flex min-h-[44px] min-w-[3.25rem] flex-shrink-0 items-center justify-center gap-0.5 px-2.5 py-2 text-[10px] font-bold transition-all"
                     style={{
                         color: rightTab === t.id ? TEAL_LIGHT : '#6B7280',
                         borderBottom: rightTab === t.id ? `2px solid ${TEAL_LIGHT}` : '2px solid transparent',
@@ -818,6 +923,132 @@ function ServicioInner({
                     )}
                 </div>
             )}
+            {rightTab === 'encuestas' && (
+                <div className="flex flex-col flex-1 min-h-0 p-3 gap-2 overflow-y-auto overscroll-contain">
+                    {isOwnStream && (
+                        <button
+                            type="button"
+                            onClick={() => setShowCreatePoll(true)}
+                            className="w-full flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-[11px] font-bold text-white touch-manipulation"
+                            style={{ background: TEAL }}
+                        >
+                            <Plus className="w-4 h-4" /> Crear sondeo en vivo
+                        </button>
+                    )}
+                    {showCreatePoll && isOwnStream && (
+                        <div className="rounded-xl p-3 space-y-2" style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)' }}>
+                            <input
+                                value={newPoll.question}
+                                onChange={(e) => setNewPoll({ ...newPoll, question: e.target.value })}
+                                placeholder="Pregunta"
+                                className="w-full rounded-lg px-2 py-1.5 text-xs text-white placeholder-gray-600 outline-none"
+                                style={{ background: 'rgba(0,0,0,0.35)', border: '1px solid rgba(255,255,255,0.1)' }}
+                            />
+                            {newPoll.options.map((o: string, i: number) => (
+                                <input
+                                    key={i}
+                                    value={o}
+                                    onChange={(e) => {
+                                        const opts = [...newPoll.options];
+                                        opts[i] = e.target.value;
+                                        setNewPoll({ ...newPoll, options: opts });
+                                    }}
+                                    placeholder={`Opción ${i + 1}`}
+                                    className="w-full rounded-lg px-2 py-1.5 text-xs text-white placeholder-gray-600 outline-none"
+                                    style={{ background: 'rgba(0,0,0,0.35)', border: '1px solid rgba(255,255,255,0.1)' }}
+                                />
+                            ))}
+                            <button
+                                type="button"
+                                onClick={() => setNewPoll({ ...newPoll, options: [...newPoll.options, ''] })}
+                                className="text-[10px] font-semibold"
+                                style={{ color: TEAL_LIGHT }}
+                            >
+                                + Agregar opción
+                            </button>
+                            <div className="flex gap-1.5">
+                                <button
+                                    type="button"
+                                    onClick={() => void createPoll()}
+                                    className="flex-1 rounded-lg py-1.5 text-[11px] font-bold text-white"
+                                    style={{ background: TEAL }}
+                                >
+                                    Lanzar
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowCreatePoll(false)}
+                                    className="rounded-lg px-3 py-1.5 text-[11px] text-gray-400"
+                                    style={{ background: 'rgba(255,255,255,0.06)' }}
+                                >
+                                    ✕
+                                </button>
+                            </div>
+                        </div>
+                    )}
+                    {(polls as ServicioPoll[]).map((p) => (
+                        <div
+                            key={p.id}
+                            className="rounded-xl p-3"
+                            style={{
+                                background: 'rgba(255,255,255,0.04)',
+                                border: `1px solid ${p.active ? `${TEAL}55` : 'rgba(255,255,255,0.08)'}`,
+                            }}
+                        >
+                            <div className="flex items-start justify-between gap-2 mb-2">
+                                <h5 className="text-xs font-bold text-white leading-tight">{p.question}</h5>
+                                {p.active && isOwnStream && (
+                                    <button
+                                        type="button"
+                                        onClick={() => void closePoll(p.id)}
+                                        className="text-[10px] font-bold shrink-0 text-red-400"
+                                    >
+                                        Cerrar
+                                    </button>
+                                )}
+                            </div>
+                            {p.options.map((o, i) => {
+                                const sum = p.options.reduce((s, x) => s + (x.votes || 0), 0);
+                                const barW = sum > 0 ? Math.max(4, (o.votes / sum) * 100) : 4;
+                                return (
+                                    <div key={`${p.id}-opt-${i}`} className="mb-1.5">
+                                        <div className="flex justify-between text-[10px] text-gray-400 gap-1">
+                                            <span className="truncate min-w-0">{o.text}</span>
+                                            <span className="shrink-0">{o.votes}</span>
+                                        </div>
+                                        <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                                            <div
+                                                className="h-full rounded-full transition-all"
+                                                style={{ width: `${barW}%`, background: TEAL }}
+                                            />
+                                        </div>
+                                        {!isOwnStream && p.active && !votedPolls.has(p.id) && (
+                                            <button
+                                                type="button"
+                                                onClick={() => void votePoll(p.id, i)}
+                                                className="mt-1 w-full rounded py-1 text-[10px] font-bold transition-colors touch-manipulation"
+                                                style={{ background: `${TEAL}28`, color: TEAL_LIGHT }}
+                                            >
+                                                Votar
+                                            </button>
+                                        )}
+                                    </div>
+                                );
+                            })}
+                            {!isOwnStream && votedPolls.has(p.id) && (
+                                <p className="text-[10px] mt-1" style={{ color: TEAL_LIGHT }}>✓ Ya votaste</p>
+                            )}
+                        </div>
+                    ))}
+                    {(polls as ServicioPoll[]).length === 0 && !showCreatePoll && (
+                        <p className="text-center text-gray-600 text-xs mt-6 px-2">
+                            {isOwnStream
+                                ? 'Crea un sondeo para ver resultados en vivo aquí y en el vídeo.'
+                                : 'Cuando el anfitrión lance un sondeo, podrás votar aquí.'}
+                        </p>
+                    )}
+                </div>
+            )}
             {rightTab === 'participantes' && (
                 <div className="flex-1 p-3 space-y-2 overflow-y-auto min-h-0">
                     {participants.length === 0 ? (
@@ -954,19 +1185,19 @@ function ServicioInner({
                     >
                         {/* === Presentation content — fills fixed container === */}
                         <div className="flex-1 relative min-h-0 overflow-hidden">
-                        {screenTracks.length > 0 && (
-                            <VideoTrack trackRef={screenTracks[0]} className="absolute inset-0 w-full h-full object-contain bg-black" />
+                        {hasLiveScreenShare && (
+                            <VideoTrack trackRef={liveScreenShareTracks[0]} className="absolute inset-0 w-full h-full object-contain bg-black" />
                         )}
-                        {effectiveWhiteboard && screenTracks.length === 0 && (
+                        {effectiveWhiteboard && !hasLiveScreenShare && (
                             /* Deja hueco inferior para barra de controles móvil + píxeles seguros — la pizarra se ve completa (hojas + herramientas) */
                             <div className="absolute inset-x-0 top-0 bottom-[calc(9.5rem+env(safe-area-inset-bottom,0px))]">
-                                <WhiteboardPanel sessionId={sessionId} isHost={isOwnStream} onClose={() => setShowWhiteboard(false)} />
+                                <WhiteboardPanel sessionId={activeSessionId} isHost={isOwnStream} onClose={() => setShowWhiteboard(false)} />
                             </div>
                         )}
-                        {effectivePDFReader && screenTracks.length === 0 && !effectiveWhiteboard && (
+                        {effectivePDFReader && !hasLiveScreenShare && !effectiveWhiteboard && (
                             <div className="absolute inset-x-0 top-0 bottom-[calc(9.5rem+env(safe-area-inset-bottom,0px))] bg-[#323639]">
                                 <PDFReaderPanel
-                                    sessionId={sessionId}
+                                    sessionId={activeSessionId}
                                     isHost={isOwnStream}
                                     onClose={() => setShowPDFReader(false)}
                                     externalPdfUrl={effectivePdfUrl}
@@ -996,21 +1227,37 @@ function ServicioInner({
                             style={{ opacity: showMobileControls ? 1 : 0 }}
                         >
                             {/* Top gradient + fullscreen button */}
-                            <div className="pointer-events-auto flex items-center justify-between px-3 pt-3 pb-8"
+                            <div className="pointer-events-auto flex items-center justify-between gap-2 px-3 pt-3 pb-8"
                                 style={{ background: 'linear-gradient(to bottom, rgba(0,0,0,0.7) 0%, transparent 100%)' }}>
-                                <span className="text-white text-xs font-bold opacity-80">
+                                <span className="min-w-0 text-xs font-bold text-white/80 truncate">
                                     {effectiveWhiteboard ? '✏️ Pizarra' : effectivePDFReader ? '📄 PDF' : '🖥 Pantalla'}
                                 </span>
-                                <button
-                                    onClick={(e) => { e.stopPropagation(); isFullscreen ? exitFullscreenLandscape() : enterFullscreenLandscape(); }}
-                                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-white text-xs font-bold active:scale-95 touch-manipulation"
-                                    style={{ background: 'rgba(0,137,123,0.92)', border: '1px solid rgba(255,255,255,0.3)' }}
-                                >
-                                    {isFullscreen
-                                        ? <><span style={{ fontSize: 14 }}>✕</span><span>Salir</span></>
-                                        : <><span style={{ fontSize: 14 }}>⛶</span><span>Pantalla completa</span></>
-                                    }
-                                </button>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                    <button
+                                        type="button"
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            setMobilePanelSheetOpen(true);
+                                            setDrawerOpen(true);
+                                        }}
+                                        className="flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[10px] font-bold text-white active:scale-95 touch-manipulation"
+                                        style={{ background: 'rgba(255,255,255,0.12)', border: '1px solid rgba(255,255,255,0.25)' }}
+                                    >
+                                        <Users className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                                        Sala
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={(e) => { e.stopPropagation(); isFullscreen ? exitFullscreenLandscape() : enterFullscreenLandscape(); }}
+                                        className="flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-white text-xs font-bold active:scale-95 touch-manipulation"
+                                        style={{ background: 'rgba(0,137,123,0.92)', border: '1px solid rgba(255,255,255,0.3)' }}
+                                    >
+                                        {isFullscreen
+                                            ? <><span style={{ fontSize: 14 }}>✕</span><span>Salir</span></>
+                                            : <><span style={{ fontSize: 14 }}>⛶</span><span>Pantalla completa</span></>
+                                        }
+                                    </button>
+                                </div>
                             </div>
 
                             {/* Bottom gradient + control bar */}
@@ -1044,8 +1291,8 @@ function ServicioInner({
                                 color: drawerOpen ? TEAL_LIGHT : '#6B7280'
                             }}>
                             {drawerOpen
-                                ? <><ChevronDown className="w-4 h-4" /><span className="text-[11px] font-bold">Ocultar</span></>
-                                : <><ChevronUp className="w-4 h-4" /><span className="text-[11px] font-bold">Panel lateral</span></>
+                                ? <><ChevronDown className="w-4 h-4" /><span className="text-[11px] font-bold">Ocultar panel</span></>
+                                : <><ChevronUp className="w-4 h-4" /><span className="text-[11px] font-bold">Chat y herramientas</span></>
                             }
                         </button>
 
@@ -1059,6 +1306,41 @@ function ServicioInner({
                     </>
                 )}
             </div>
+
+            {/* Móvil web: mismo panel de pestañas que escritorio encima de PDF/pizarra/pantalla (lg+ no usa hoja). */}
+            {mobilePanelSheetOpen && (
+                <div className="lg:hidden">
+                    <button
+                        type="button"
+                        aria-label="Cerrar panel de sala"
+                        className="fixed inset-0 z-[1100] bg-black/55"
+                        onClick={() => setMobilePanelSheetOpen(false)}
+                    />
+                    <div
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label="Panel de sala"
+                        className="fixed inset-x-0 bottom-0 z-[1110] flex max-h-[min(85dvh,640px)] flex-col rounded-t-2xl border border-white/10 shadow-2xl"
+                        style={{
+                            background: '#0A1628',
+                            paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))',
+                        }}
+                    >
+                        <div className="flex flex-shrink-0 items-center justify-between border-b border-white/10 px-3 py-2.5">
+                            <span className="text-xs font-bold text-white">Chat, Q&amp;A, sondeo… (igual que escritorio)</span>
+                            <button
+                                type="button"
+                                onClick={() => setMobilePanelSheetOpen(false)}
+                                className="rounded-lg p-2 text-gray-400 hover:bg-white/10 hover:text-white"
+                            >
+                                <X className="h-5 w-5" aria-hidden />
+                            </button>
+                        </div>
+                        {tabs}
+                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{panelBody}</div>
+                    </div>
+                </div>
+            )}
         </>
     );
 }
@@ -1090,10 +1372,9 @@ export default function ServicioLiveRoom({
 }) {
     const [mic, setMic] = useState(true);
     const [cam, setCam] = useState(true);
-    const [showPoll, setShowPoll] = useState(false);
     // elapsed: use external value from parent (authoritative timer) if available
     const elapsed = externalElapsedSecs ?? 0;
-    const [rightTab, setRightTab] = useState<'chat' | 'qa' | 'participantes' | 'estudio' | 'acceso'>('chat');
+    const [rightTab, setRightTab] = useState<'chat' | 'qa' | 'encuestas' | 'participantes' | 'estudio' | 'acceso'>('chat');
     const [chatInput, setChatInput] = useState('');
     const [qaInput, setQaInput] = useState('');
 
@@ -1214,7 +1495,10 @@ export default function ServicioLiveRoom({
     const [chatRows, setChatRows] = useState<ServicioChatRow[]>([]);
     const [chatSending, setChatSending] = useState(false);
     const [qaItems, setQaItems] = useState<QAItem[]>([]);
-    const pollVotes = { si: 0, no: 0 };
+    const [polls, setPolls] = useState<ServicioPoll[]>([]);
+    const [votedPolls, setVotedPolls] = useState<Set<string>>(() => new Set());
+    const [showCreatePoll, setShowCreatePoll] = useState(false);
+    const [newPoll, setNewPoll] = useState({ question: '', options: ['', ''] as string[] });
     const chatEndRef = useRef<HTMLDivElement>(null);
     const chatReloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const isLive = session?.status === 'live';
@@ -1588,6 +1872,168 @@ export default function ServicioLiveRoom({
         }
     };
 
+    const loadPollsFromDb = useCallback(async () => {
+        const activeSessionId = sessionId || session?.id;
+        if (!activeSessionId) return;
+        try {
+            const token = (await supabase.auth.getSession()).data.session?.access_token;
+            const headers: Record<string, string> = {};
+            if (token) headers.Authorization = `Bearer ${token}`;
+            const res = await fetch(`/api/live/polls?session_id=${encodeURIComponent(activeSessionId)}`, { headers });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                console.error('[Servicio polls] load', data);
+                return;
+            }
+            const pData = Array.isArray((data as { polls?: unknown }).polls)
+                ? (data as { polls: any[] }).polls
+                : [];
+            const votedIds: string[] = Array.isArray((data as { voted_poll_ids?: unknown }).voted_poll_ids)
+                ? (data as { voted_poll_ids: string[] }).voted_poll_ids
+                : [];
+            const mapped: ServicioPoll[] = [];
+            for (const p of pData) {
+                const optionsRaw = p.options;
+                const options: { text: string; votes: number }[] = [];
+                if (Array.isArray(optionsRaw)) {
+                    for (const o of optionsRaw) {
+                        if (typeof o === 'string') options.push({ text: o, votes: 0 });
+                        else if (o && typeof o === 'object') {
+                            options.push({
+                                text: String((o as { text?: string }).text || ''),
+                                votes: Number((o as { votes?: number }).votes) || 0,
+                            });
+                        }
+                    }
+                }
+                mapped.push({
+                    id: p.id,
+                    question: p.question,
+                    options,
+                    active: p.is_active !== false,
+                });
+            }
+            setPolls(mapped);
+            setVotedPolls(new Set(votedIds));
+        } catch (e) {
+            console.error('[Servicio polls] load', e);
+        }
+    }, [sessionId, session?.id]);
+
+    useEffect(() => {
+        const activeSessionId = sessionId || session?.id;
+        if (!activeSessionId) return;
+        void loadPollsFromDb();
+        const ch = supabaseLive
+            .channel(`servicio_poll_pg:${activeSessionId}`)
+            .on(
+                'postgres_changes',
+                { event: '*', schema: 'public', table: 'live_polls', filter: `session_id=eq.${activeSessionId}` },
+                () => { void loadPollsFromDb(); },
+            )
+            .on(
+                'postgres_changes',
+                { event: '*', schema: 'public', table: 'live_poll_votes' },
+                () => { void loadPollsFromDb(); },
+            )
+            .subscribe();
+        const iv = setInterval(() => { void loadPollsFromDb(); }, 5000);
+        return () => {
+            supabaseLive.removeChannel(ch);
+            clearInterval(iv);
+        };
+    }, [loadPollsFromDb, sessionId, session?.id]);
+
+    const createPoll = async () => {
+        if (!isOwnStream) return;
+        const activeSessionId = sessionId || session?.id;
+        if (!activeSessionId) return;
+        const opts = newPoll.options.map((o) => o.trim()).filter(Boolean);
+        if (!newPoll.question.trim() || opts.length < 2) return;
+        const token = (await supabase.auth.getSession()).data.session?.access_token;
+        if (!token) {
+            alert('Inicia sesión para lanzar un sondeo.');
+            return;
+        }
+        try {
+            const res = await fetch('/api/live/polls', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({
+                    session_id: activeSessionId,
+                    question: newPoll.question.trim(),
+                    options: opts,
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                alert((data as { error?: string }).error || 'No se pudo crear el sondeo');
+                return;
+            }
+            setNewPoll({ question: '', options: ['', ''] });
+            setShowCreatePoll(false);
+            await loadPollsFromDb();
+        } catch {
+            alert('Error de red');
+        }
+    };
+
+    const closePoll = async (pollId: string) => {
+        const activeSessionId = sessionId || session?.id;
+        if (!activeSessionId) return;
+        const token = (await supabase.auth.getSession()).data.session?.access_token;
+        if (!token) return;
+        try {
+            const res = await fetch('/api/live/polls', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({ session_id: activeSessionId, poll_id: pollId, action: 'close' }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                alert((data as { error?: string }).error || 'No se pudo cerrar');
+                return;
+            }
+            await loadPollsFromDb();
+        } catch {
+            alert('Error de red');
+        }
+    };
+
+    const votePoll = async (pollId: string, optionIndex: number) => {
+        if (votedPolls.has(pollId)) return;
+        const activeSessionId = sessionId || session?.id;
+        if (!activeSessionId) return;
+        const token = (await supabase.auth.getSession()).data.session?.access_token;
+        if (!token) {
+            alert('Inicia sesión para votar.');
+            return;
+        }
+        const poll = polls.find((p) => p.id === pollId);
+        if (!poll || !poll.active) return;
+        try {
+            const res = await fetch('/api/live/polls', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({
+                    session_id: activeSessionId,
+                    poll_id: pollId,
+                    action: 'vote',
+                    option_index: optionIndex,
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                alert((data as { error?: string }).error || 'No se pudo votar');
+                return;
+            }
+            setVotedPolls((prev) => new Set(prev).add(pollId));
+            await loadPollsFromDb();
+        } catch {
+            alert('Error de red');
+        }
+    };
+
     return (
         <div className="fixed inset-0 z-[10000] flex flex-col" style={{ background: '#0D1B2A', fontFamily: 'Inter, sans-serif' }}>
             {/* HORAS INMIENTES: banner de advertencia */}
@@ -1636,11 +2082,6 @@ export default function ServicioLiveRoom({
                         </>}
                     </div>
                 </div>
-                {isOwnStream && (
-                    <button className="p-1.5 rounded-lg hover:bg-white/10 text-gray-400">
-                        <Settings className="w-4 h-4" />
-                    </button>
-                )}
             </div>
 
             {/* SINGLE LiveKitRoom — layout handled by ServicioInner */}
@@ -1668,11 +2109,18 @@ export default function ServicioLiveRoom({
                 >
                     <ServicioInner
                         isCamOn={cam} isMicOn={mic} session={session}
-                        showPoll={showPoll} pollVotes={pollVotes}
+                        polls={polls}
+                        votedPolls={votedPolls}
+                        showCreatePoll={showCreatePoll}
+                        setShowCreatePoll={setShowCreatePoll}
+                        newPoll={newPoll}
+                        setNewPoll={setNewPoll}
+                        createPoll={createPoll}
+                        closePoll={closePoll}
+                        votePoll={votePoll}
                         elapsed={elapsed} fmt={fmt} hostName={hostName}
                         isOwnStream={isOwnStream} endLive={endLive} leaveRoom={() => (isOwnStream ? redirectToLivePreviewAfterEnd(session) : (window.location.href = currentUserId ? `/perfil/${encodeURIComponent(currentUserId)}` : '/live'))}
                         setCam={setCam} setMic={setMic}
-                        setShowPoll={setShowPoll}
                         chatRows={chatRows} chatInput={chatInput}
                         setChatInput={setChatInput} sendChat={sendChat} chatSending={chatSending}
                         chatEndRef={chatEndRef} qaItems={qaItems}

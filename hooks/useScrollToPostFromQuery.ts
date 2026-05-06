@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { useParams, useSearchParams } from 'next/navigation';
 
 const POST_UUID_RE =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -11,12 +11,16 @@ const POST_UUID_RE =
  */
 export function useScrollToPostFromQuery(enabled = true) {
     const searchParams = useSearchParams();
+    const params = useParams() as { postId?: string };
     const lastScrolledRef = useRef<string | null>(null);
 
     useEffect(() => {
         if (!enabled) return;
-        const raw = searchParams.get('post')?.trim() || '';
-        if (!raw || !POST_UUID_RE.test(raw)) return;
+        const fromQuery = searchParams.get('post')?.trim() || '';
+        const fromPath = typeof params?.postId === 'string' ? params.postId.trim() : '';
+        const raw =
+            POST_UUID_RE.test(fromQuery) ? fromQuery : POST_UUID_RE.test(fromPath) ? fromPath : '';
+        if (!raw) return;
 
         const commentQ = searchParams.get('comment')?.trim() || '';
         const hasCommentHighlight = Boolean(commentQ && POST_UUID_RE.test(commentQ));
@@ -55,5 +59,5 @@ export function useScrollToPostFromQuery(enabled = true) {
             cancelled = true;
             window.clearInterval(interval);
         };
-    }, [searchParams, enabled]);
+    }, [searchParams, params?.postId, enabled]);
 }

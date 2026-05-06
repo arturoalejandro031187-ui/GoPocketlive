@@ -94,7 +94,7 @@ export default function PanelTransmisionPage() {
 
             {/* Active Live Banner */}
             {activeLive ? (
-                <div className="bg-gradient-to-r from-red-600 to-pink-600 rounded-2xl p-6 mb-6 shadow-lg relative overflow-hidden">
+                <div className="adm-gradient-r rounded-2xl p-6 mb-6 shadow-lg relative overflow-hidden">
                     <div className="absolute top-0 right-0 w-32 h-32 bg-white/5 rounded-full -mr-10 -mt-10" />
                     <div className="absolute bottom-0 left-0 w-24 h-24 bg-white/5 rounded-full -ml-8 -mb-8" />
 
@@ -114,7 +114,7 @@ export default function PanelTransmisionPage() {
 
                     <div className="flex gap-3">
                         <Link href={`/live/${activeLive.id}`}
-                            className="flex items-center gap-2 bg-white text-red-600 font-bold px-5 py-3 rounded-xl text-sm hover:bg-gray-100 transition-colors shadow-lg">
+                            className="flex items-center gap-2 bg-white font-bold px-5 py-3 rounded-xl text-sm hover:bg-gray-100 transition-colors shadow-lg text-[color:var(--admin-p)]">
                             <MonitorPlay className="w-4 h-4" /> Ir al Control Room
                         </Link>
                         <button className="flex items-center gap-2 bg-white/20 text-white font-bold px-5 py-3 rounded-xl text-sm hover:bg-white/30 transition-colors">
@@ -219,23 +219,8 @@ export default function PanelTransmisionPage() {
                                     <button
                                         disabled={loading}
                                         onClick={async () => {
-                                            if (session.status === 'scheduled' || session.status === 'draft') {
-                                                try {
-                                                    const { data: sessionData } = await supabase.auth.getSession();
-                                                    const token = sessionData.session?.access_token;
-                                                    await fetch('/api/live', {
-                                                        method: 'PATCH',
-                                                        headers: {
-                                                            'Content-Type': 'application/json',
-                                                            ...(token ? { authorization: `Bearer ${token}` } : {})
-                                                        },
-                                                        body: JSON.stringify({ session_id: session.id, action: 'start' }),
-                                                    });
-                                                } catch (err) {
-                                                    console.error('Error starting session:', err);
-                                                }
-                                            }
-                                            window.location.href = `/live/${session.id}`;
+                                            // Flujo unificado: iniciar siempre en Live Basico.
+                                            window.location.href = '/live/go';
                                         }}
                                         className="flex items-center gap-2 bg-red-600 hover:bg-red-700 text-white font-bold px-4 py-2.5 rounded-xl text-xs transition-colors shadow-sm disabled:opacity-50">
                                         <Play className="w-3.5 h-3.5" /> Iniciar Live

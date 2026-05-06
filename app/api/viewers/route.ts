@@ -93,7 +93,8 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: 'Session not found' }, { status: 404 });
         }
 
-        if (session.status !== 'live') {
+        const isTrackableLive = session.status === 'live' || session.status === 'active';
+        if (!isTrackableLive) {
             return NextResponse.json({ ok: true, viewer_count: session.viewer_count || 0 });
         }
 
@@ -166,6 +167,35 @@ export async function POST(req: NextRequest) {
         await admin.from('live_sessions').update({ viewer_count: newCount }).eq('id', session_id);
         return NextResponse.json({ ok: true, viewer_count: newCount, egress_hls_url: session.egress_hls_url || null });
 
+    } catch (e: any) {
+        return NextResponse.json({ error: e.message }, { status: 500 });
+    }
+}
+
+/**
+ * GET /api/viewers?session_id=XXX
+ * Devuelve egress_hls_url y viewer_count para el componente FeedLiveHlsEmbed.
+ * No requiere auth ni action.
+ */
+export async function GET(req: NextRequest) {
+    try {
+        const sessionId = req.nextUrl.searchParams.get('session_id') || '';
+        if (!sessionId) {
+            return NextResponse.json({ error: 'session_id required' }, { status: 400 });
+        }
+        const admin = supabaseLiveDataAdmin();
+        const { data } = await admin
+            .from('live_sessions')
+            .select('viewer_count, egress_hls_url, status')
+            .eq('id', sessionId)
+            .maybeSingle();
+
+        return NextResponse.json({
+            ok: true,
+            viewer_count: data?.viewer_count ?? 0,
+            egress_hls_url: data?.egress_hls_url ?? null,
+            status: data?.status ?? null,
+        });
     } catch (e: any) {
         return NextResponse.json({ error: e.message }, { status: 500 });
     }

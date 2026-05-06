@@ -5,6 +5,10 @@ import { UnauthorizedError } from '@/lib/utils/errors';
 import { supabaseLiveDataAdmin } from '@/lib/supabase/multi-client';
 import { isR2Configured } from '@/lib/r2.service';
 import { userVideoR2Prefix } from '@/lib/storage/videoStorageCatalog';
+import {
+    shouldTranscodePostVideoKey,
+    triggerPostVideoTranscode,
+} from '@/lib/social/triggerPostVideoTranscodeServer';
 
 export const dynamic = 'force-dynamic';
 
@@ -146,6 +150,12 @@ export async function POST(req: NextRequest) {
                 return NextResponse.json({ error: 'Este archivo ya estaba registrado.' }, { status: 409 });
             }
             return NextResponse.json({ error: 'No se pudo completar el registro' }, { status: 400 });
+        }
+
+        /** Misma cola que posts sociales: MOV/HEVC/WebM del almacén de canal → H.264 en worker. */
+        const ctLower = contentType.toLowerCase();
+        if (ctLower.startsWith('video/') && shouldTranscodePostVideoKey(key)) {
+            await triggerPostVideoTranscode(publicUrl, key);
         }
 
         return NextResponse.json({

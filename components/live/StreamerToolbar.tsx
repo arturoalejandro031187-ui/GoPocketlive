@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase, supabaseLiveBrowser } from '@/lib/supabase/client';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
 import {
     Target, Gift, Zap, Star, Shield, Users, Camera, Mic,
     Crown, Rocket, TrendingUp, Trophy, Heart, Wallet, ShoppingBag, Palette, Sparkles, Check,
@@ -49,6 +50,16 @@ interface StreamerToolbarProps {
     /** Misma lógica que podcast/masterclass: fuente que ven los espectadores + dispositivos locales */
     activeCameraId?: string | null;
     onActiveCameraChange?: (id: string | null) => void;
+}
+
+async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 45000): Promise<Response> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(input, { ...init, signal: controller.signal });
+    } finally {
+        window.clearTimeout(timer);
+    }
 }
 
 export function StreamerToolbar({
@@ -196,7 +207,7 @@ export function StreamerToolbar({
         fetchBalance();
 
         const loadGifts = async () => {
-            const res = await fetch(`/api/live/gifts?session_id=${sessionId}`);
+            const res = await fetchWithTimeout(`/api/live/gifts?session_id=${sessionId}`);
             const data = await res.json();
             if (data.ok) {
                 setRecentGifts(data.gifts);
@@ -207,17 +218,18 @@ export function StreamerToolbar({
 
         const loadCatalog = async () => {
             try {
-                const res = await fetch('/api/live/gift-catalog');
+                const res = await fetchWithTimeout('/api/live/gift-catalog');
                 const data = await res.json();
                 if (data.ok) setGiftCatalog(data.gifts || []);
             } catch (e) {
                 console.error('[GiftCatalog] load failed:', e);
+                logClientUiIssue({ eventType: 'ui_streamer_gift_catalog_error' });
             }
         };
 
         const loadLeaderboard = async () => {
             try {
-                const res = await fetch(`/api/live/leaderboard?session_id=${sessionId}`);
+                const res = await fetchWithTimeout(`/api/live/leaderboard?session_id=${sessionId}`);
                 const data = await res.json();
                 if (data?.ok && data?.top?.length) {
                     setTopDonor({ user: data.top[0].user, total: data.top[0].total_coins });
@@ -234,7 +246,7 @@ export function StreamerToolbar({
                 const { data: { session: authSession } } = await supabase.auth.getSession();
                 const headers: any = {};
                 if (authSession?.access_token) headers['Authorization'] = `Bearer ${authSession.access_token}`;
-                const res = await fetch(`/api/live/follow?session_id=${sessionId}`, { headers });
+                const res = await fetchWithTimeout(`/api/live/follow?session_id=${sessionId}`, { headers });
                 const data = await res.json();
                 if (data?.ok) {
                     setIsFollowing(data.following || false);
@@ -248,7 +260,7 @@ export function StreamerToolbar({
             try {
                 const { data: { session: authSession } } = await supabase.auth.getSession();
                 const token = authSession?.access_token;
-                const res = await fetch('/api/live/skins', {
+                const res = await fetchWithTimeout('/api/live/skins', {
                     headers: token ? { 'Authorization': `Bearer ${token}` } : {}
                 });
                 const data = await res.json();
@@ -291,7 +303,7 @@ export function StreamerToolbar({
         try {
             const { data: { session: authSession } } = await supabase.auth.getSession();
             const token = authSession?.access_token;
-            const res = await fetch('/api/live/skins/activate', {
+            const res = await fetchWithTimeout('/api/live/skins/activate', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -315,7 +327,7 @@ export function StreamerToolbar({
         try {
             const { data: { session: authSession } } = await supabase.auth.getSession();
             const token = authSession?.access_token;
-            const res = await fetch('/api/live/skins/purchase', {
+            const res = await fetchWithTimeout('/api/live/skins/purchase', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -336,6 +348,7 @@ export function StreamerToolbar({
                 alert(`Error: ${data.error}`);
             }
         } catch (e: any) {
+            logClientUiIssue({ eventType: 'ui_streamer_skin_purchase_error' });
             alert('Error al procesar la compra');
             console.error('[SkinPurchase]', e);
         }
@@ -662,7 +675,7 @@ export function StreamerToolbar({
                                     onClick={async () => {
                                         const { data: { session: authSession } } = await supabase.auth.getSession();
                                         if (!authSession?.access_token) { alert('Inicia sesión para seguir'); return; }
-                                        const res = await fetch('/api/live/follow', {
+                                        const res = await fetchWithTimeout('/api/live/follow', {
                                             method: 'POST',
                                             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authSession.access_token}` },
                                             body: JSON.stringify({ session_id: sessionId })

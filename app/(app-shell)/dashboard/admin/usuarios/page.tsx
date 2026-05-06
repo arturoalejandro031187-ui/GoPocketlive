@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { supabase } from '@/lib/supabase/client';
-import { Users, Loader2, Search, ChevronRight } from 'lucide-react';
+import { Users, Loader2, Search, ChevronRight, ExternalLink } from 'lucide-react';
 
 type Row = {
     id: string;
@@ -95,7 +95,7 @@ export default function AdminUsuariosPage() {
         <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-6">
             <div>
                 <h1 className="text-2xl font-black text-gray-900 flex items-center gap-2">
-                    <Users className="w-8 h-8 text-violet-600" />
+                    <Users className="w-8 h-8 adm-icon" />
                     Usuarios de la plataforma
                 </h1>
                 <p className="text-sm text-gray-600 mt-1">
@@ -128,7 +128,7 @@ export default function AdminUsuariosPage() {
 
             {loading ? (
                 <div className="flex justify-center py-20">
-                    <Loader2 className="w-10 h-10 animate-spin text-violet-600" />
+                    <Loader2 className="w-10 h-10 animate-spin adm-icon" />
                 </div>
             ) : (
                 <>
@@ -140,12 +140,16 @@ export default function AdminUsuariosPage() {
                             const label = u.nickname?.trim() || u.full_name?.trim() || u.id.slice(0, 8);
                             return (
                                 <li key={u.id}>
-                                    <Link
-                                        href={`/dashboard/admin/usuarios/${encodeURIComponent(u.id)}`}
-                                        className="flex items-center justify-between gap-3 rounded-xl border border-gray-100 bg-white px-4 py-3 shadow-sm hover:border-violet-200 hover:bg-violet-50/40 transition-colors"
-                                    >
+                                    <div className="flex items-center justify-between gap-3 rounded-xl border border-gray-100 bg-white px-4 py-3 shadow-sm">
                                         <div className="min-w-0">
-                                            <p className="font-bold text-gray-900 truncate">{label}</p>
+                                            <Link
+                                                href={`/perfil/${encodeURIComponent(u.id)}`}
+                                                className="font-bold text-[var(--admin-p)] underline hover:text-[var(--admin-p-ink)] truncate flex items-center gap-1 w-fit" 
+                                                target="_blank" 
+                                                rel="noopener noreferrer"
+                                            >
+                                                {label} <ExternalLink className="w-3 h-3 opacity-50" />
+                                            </Link>
                                             {u.registration_email ? (
                                                 <p className="text-[11px] text-gray-700 truncate mt-0.5" title={u.registration_email}>
                                                     {u.registration_email}
@@ -160,8 +164,15 @@ export default function AdminUsuariosPage() {
                                                 <strong>{u.channel_followers_count}</strong>
                                             </p>
                                         </div>
-                                        <ChevronRight className="w-5 h-5 text-gray-400 shrink-0" />
-                                    </Link>
+                                        <Link
+                                            href={`/dashboard/admin/usuarios/${encodeURIComponent(u.id)}`}
+                                            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-gray-500 hover:bg-gray-50 hover:text-gray-700 shrink-0 border"
+                                            title="Ver detalle admin"
+                                        >
+                                            Admin
+                                            <ChevronRight className="w-4 h-4" />
+                                        </Link>
+                                    </div>
                                 </li>
                             );
                         })}

@@ -11,11 +11,14 @@
     "deploy:preview": "node scripts/deploy-vercel.mjs --preview",
     "migrate:live": "node scripts/migrate-live.mjs",
     "migrate:canal-cover": "node scripts/migrate-canal-cover.mjs",
-    "migrate:business-subscriptions-live": "node scripts/apply-migration-business-subscriptions-live.mjs"
+    "migrate:business-subscriptions-live": "node scripts/apply-migration-business-subscriptions-live.mjs",
+    "migrate:profiles-is-bot-live": "node scripts/apply-migration-profiles-is-bot-live.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1004.0",
     "@aws-sdk/s3-request-presigner": "^3.1030.0",
+    "@ffmpeg/ffmpeg": "^0.12.15",
+    "@ffmpeg/util": "^0.12.2",
     "@livekit/components-react": "^2.9.20",
     "@livekit/components-styles": "^1.2.0",
     "@supabase/ssr": "^0.6.1",

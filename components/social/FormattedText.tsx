@@ -2,6 +2,7 @@
 
 import React from 'react';
 import Link from 'next/link';
+import { toInternalNavigationPath } from '@/lib/web/internalLivePath';
 
 interface FormattedTextProps {
     text: string;
@@ -38,12 +39,24 @@ export function FormattedText({ text, className }: FormattedTextProps) {
 
                 // URL
                 if (part.startsWith('http')) {
+                    const internal = toInternalNavigationPath(part);
+                    if (internal) {
+                        return (
+                            <Link
+                                key={i}
+                                href={internal}
+                                className="text-blue-500 hover:underline break-all"
+                            >
+                                {part}
+                            </Link>
+                        );
+                    }
                     return (
-                        <a 
-                            key={i} 
-                            href={part} 
-                            target="_blank" 
-                            rel="noopener noreferrer" 
+                        <a
+                            key={i}
+                            href={part}
+                            target="_blank"
+                            rel="noopener noreferrer"
                             className="text-blue-500 hover:underline break-all"
                         >
                             {part}

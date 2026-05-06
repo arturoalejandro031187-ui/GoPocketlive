@@ -5,6 +5,7 @@ import { supabaseLiveBrowser } from '@/lib/supabase/client';
 import { Loader2, Send, MessageSquare, Smile } from 'lucide-react';
 import { toast } from 'sonner';
 import { EmojiPicker } from '@/components/EmojiPicker';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
 
 interface ChatMessage {
     id: string;
@@ -40,6 +41,16 @@ function timeShort(dateStr: string): string {
     return d.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' });
 }
 
+async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 45000): Promise<Response> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(input, { ...init, signal: controller.signal });
+    } finally {
+        window.clearTimeout(timer);
+    }
+}
+
 export function LiveChat({
     channelOwnerId,
     creatorChannelId,
@@ -61,11 +72,11 @@ export function LiveChat({
         if (!channelOwnerId) return;
         setLoading(true);
         try {
-            const res = await fetch(`/api/canal/${encodeURIComponent(chatApiRef)}/chat`);
+            const res = await fetchWithTimeout(`/api/canal/${encodeURIComponent(chatApiRef)}/chat`);
             const data = await res.json();
             if (res.ok) setMessages(data.messages || []);
         } catch {
-            // silencioso
+            logClientUiIssue({ eventType: 'ui_live_chat_load_error' });
         } finally {
             setLoading(false);
         }
@@ -99,7 +110,7 @@ export function LiveChat({
                         if (prev.some((m) => m.id === newMsg.id)) return prev;
                         // Fetch perfil del que envió
                         void (async () => {
-                            const pRes = await fetch(`/api/profile?userId=${newMsg.user_id}`);
+                            const pRes = await fetchWithTimeout(`/api/profile?userId=${newMsg.user_id}`);
                             const pData = await pRes.json().catch(() => ({}));
                             const profile = pData.profile || null;
                             setMessages((cur) =>
@@ -128,7 +139,7 @@ export function LiveChat({
         if (!text || !token || sending) return;
         setSending(true);
         try {
-            const res = await fetch(`/api/canal/${encodeURIComponent(chatApiRef)}/chat`, {
+            const res = await fetchWithTimeout(`/api/canal/${encodeURIComponent(chatApiRef)}/chat`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -148,6 +159,7 @@ export function LiveChat({
                 toast.error(data.error || 'Error al enviar');
             }
         } catch {
+            logClientUiIssue({ eventType: 'ui_live_chat_send_error' });
             toast.error('Error de conexión');
         } finally {
             setSending(false);

@@ -96,6 +96,11 @@ const config: Config = {
           '0%, 100%': { transform: 'translateY(0) scale(1)' },
           '50%': { transform: 'translateY(-2px) scale(1.04)' },
         },
+        /** Luces rifa (solo opacity → compositor, sin parpadeo por blur/scale en masa) */
+        'rifa-bulb': {
+          '0%, 100%': { opacity: '0.42' },
+          '50%': { opacity: '1' },
+        },
       },
       animation: {
         blink: 'blink 1.5s ease-in-out infinite',
@@ -106,6 +111,7 @@ const config: Config = {
         'scale-in': 'scale-in 0.3s ease-out',
         'shimmer': 'shimmer 2s infinite linear',
         'gift-float': 'gift-float 2.8s ease-in-out infinite',
+        'rifa-bulb': 'rifa-bulb 2.8s ease-in-out infinite',
       },
       boxShadow: {
         'soft': '0 4px 20px -2px rgba(0, 0, 0, 0.05)',

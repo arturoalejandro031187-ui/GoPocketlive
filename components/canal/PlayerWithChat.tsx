@@ -16,10 +16,11 @@ import {
     Smile,
     Eye,
     Play,
+    User,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { EmojiPicker } from '@/components/EmojiPicker';
-import { recordUserVideoPlay, recordUserVideoView } from '@/lib/storage/videoStatsClient';
+import { attachUserVideoStatsToMediaElement } from '@/lib/storage/videoStatsDom';
 
 function formatBytes(n: number): string {
     if (!Number.isFinite(n) || n <= 0) return '0 B';
@@ -132,15 +133,12 @@ export function PlayerWithChat({
     const [inputFocused, setInputFocused] = useState(false);
     const messagesEndRef = useRef<HTMLDivElement | null>(null);
     const videoRef = useRef<HTMLVideoElement>(null);
-    const viewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const viewSentRef = useRef(false);
     const [displayStats, setDisplayStats] = useState({
         v: selected.view_count ?? 0,
         p: selected.play_count ?? 0,
     });
 
     useEffect(() => {
-        viewSentRef.current = false;
         setDisplayStats({ v: selected.view_count ?? 0, p: selected.play_count ?? 0 });
     }, [selected.id, selected.view_count, selected.play_count]);
 
@@ -155,39 +153,7 @@ export function PlayerWithChat({
     useEffect(() => {
         const el = videoRef.current;
         if (!el) return;
-        const onPlay = () => {
-            void recordUserVideoPlay({ fileId: selected.id }).then((p) => {
-                if (p) applyVideoStats(p);
-            });
-        };
-        el.addEventListener('play', onPlay);
-        const obs = new IntersectionObserver(
-            (entries) => {
-                const entry = entries[0];
-                if (!entry?.isIntersecting || entry.intersectionRatio < 0.32) {
-                    if (viewTimerRef.current) {
-                        clearTimeout(viewTimerRef.current);
-                        viewTimerRef.current = null;
-                    }
-                    return;
-                }
-                if (viewTimerRef.current) clearTimeout(viewTimerRef.current);
-                viewTimerRef.current = setTimeout(() => {
-                    if (viewSentRef.current) return;
-                    viewSentRef.current = true;
-                    void recordUserVideoView({ fileId: selected.id }).then((p) => {
-                        if (p) applyVideoStats(p);
-                    });
-                }, 1000);
-            },
-            { threshold: [0, 0.25, 0.5, 1], rootMargin: '0px 0px -10% 0px' },
-        );
-        obs.observe(el);
-        return () => {
-            el.removeEventListener('play', onPlay);
-            obs.disconnect();
-            if (viewTimerRef.current) clearTimeout(viewTimerRef.current);
-        };
+        return attachUserVideoStatsToMediaElement(el, { fileId: selected.id }, applyVideoStats);
     }, [selected.id, applyVideoStats]);
 
     const loadComments = useCallback(async () => {
@@ -338,7 +304,24 @@ export function PlayerWithChat({
             <div className="grid w-full min-w-0 grid-cols-1 gap-8">
                 {/* 1. REPRODUCTOR */}
                 <div className="min-w-0">
-                    <div className="relative rounded-xl overflow-hidden bg-black shadow-lg">
+                    <div className="relative rounded-xl overflow-hidden bg-black shadow-lg group">
+                        {/* Watermark Logo */}
+                        <div className="absolute top-4 right-4 z-20 pointer-events-none opacity-40 group-hover:opacity-100 transition-opacity flex items-center gap-2 bg-black/50 px-3 py-1.5 rounded-full backdrop-blur-md border border-white/5">
+                            <div className="w-2.5 h-2.5 rounded-full bg-red-600 animate-pulse" />
+                            <span className="text-white font-black text-xs tracking-tight drop-shadow-md">
+                                GoPocket<span className="text-[#E91E63]">Live</span>
+                            </span>
+                        </div>
+
+                        {/* Botón Compartir sobre el video estilo YouTube */}
+                        <button
+                            onClick={shareSelected}
+                            className="absolute top-4 right-36 z-20 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-2 bg-black/50 hover:bg-black/70 px-3 py-1.5 rounded-full backdrop-blur-md border border-white/10 text-white cursor-pointer"
+                        >
+                            <Share2 className="w-4 h-4" />
+                            <span className="text-xs font-bold">Compartir</span>
+                        </button>
+
                         <div className="relative w-full aspect-video">
                             <video
                                 ref={videoRef}

@@ -57,7 +57,8 @@ if (!existsSync(pkg)) {
     process.exit(1);
 }
 
-const vercelArgs = isPreview ? ['vercel', '--yes'] : ['vercel', '--prod', '--yes'];
+// vercel@latest: tokens vcp_* y sesión actual fallan con la CLI 33.x de `npx vercel`.
+const vercelArgs = isPreview ? ['vercel@latest', '--yes'] : ['vercel@latest', '--prod', '--yes'];
 console.log('\n📦 Vercel deploy desde (canónico):', normalized);
 console.log('   (ejecutaste npm desde:', cwdWhereYouRanNpm + ')\n');
 

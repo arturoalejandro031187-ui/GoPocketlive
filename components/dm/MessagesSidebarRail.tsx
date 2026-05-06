@@ -86,17 +86,17 @@ export function MessagesSidebarRail() {
             <div className="rounded-xl bg-white border border-gray-100 shadow-sm overflow-hidden">
                 <Link
                     href="/mensajes"
-                    className="flex items-center justify-between px-2.5 py-2 border-b border-gray-50 bg-gradient-to-r from-pink-50/80 to-white"
+                    className="flex items-center justify-between px-2.5 py-2 border-b border-gray-50 bg-gradient-to-r from-[var(--admin-p-softer)] to-white"
                 >
-                    <span className="flex items-center gap-2 text-[10px] font-extrabold uppercase tracking-widest text-pink-700">
-                        <MessageCircle className="w-3.5 h-3.5" />
+                    <span className="flex items-center gap-2 text-[10px] font-extrabold uppercase tracking-widest adm-text">
+                        <MessageCircle className="w-3.5 h-3.5 adm-icon" />
                         Mensajes
                     </span>
-                    <ChevronRight className="w-4 h-4 text-pink-400" />
+                    <ChevronRight className="w-4 h-4 adm-icon opacity-70" />
                 </Link>
                 {loading ? (
                     <div className="flex justify-center py-6">
-                        <Loader2 className="w-5 h-5 animate-spin text-pink-500" />
+                        <Loader2 className="w-5 h-5 animate-spin adm-icon" />
                     </div>
                 ) : list.length === 0 ? (
                     <p className="text-[11px] text-gray-500 px-2 py-3 text-center">Sin conversaciones aún</p>
@@ -134,7 +134,7 @@ export function MessagesSidebarRail() {
                                                 {formatDmTime(c.last_message_at)}
                                             </span>
                                             {c.unread_count > 0 && (
-                                                <span className="min-w-[1rem] h-4 px-1 rounded-full bg-sky-500 text-white text-[9px] font-bold flex items-center justify-center">
+                                                <span className="min-w-[1rem] h-4 px-1 rounded-full bg-[var(--admin-p)] text-white text-[9px] font-bold flex items-center justify-center">
                                                     {c.unread_count > 9 ? '+' : c.unread_count}
                                                 </span>
                                             )}
@@ -147,7 +147,7 @@ export function MessagesSidebarRail() {
                 )}
                 <Link
                     href="/mensajes"
-                    className="block text-center text-[11px] font-semibold text-pink-600 hover:text-pink-700 py-2 border-t border-gray-50"
+                    className="block text-center text-[11px] font-semibold adm-text hover:opacity-90 py-2 border-t border-gray-50"
                 >
                     Ver todos
                 </Link>

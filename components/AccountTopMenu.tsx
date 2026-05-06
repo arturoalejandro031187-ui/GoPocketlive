@@ -9,6 +9,8 @@ import { getNotificationLink } from '@/lib/notifications/getNotificationLink';
 import { NavLiveButton } from '@/components/LiveBadge';
 import { formatMoney } from '@/lib/utils/format';
 import { useActiveProfile } from '@/hooks/useBusinessProfile';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
+import { NotificationCenter } from '@/components/NotificationCenter';
 
 type NavItem = {
   label: string;
@@ -33,6 +35,16 @@ function isAbortAuthError(e: unknown) {
   const name = String((e as any)?.name || '').toLowerCase();
   const msg = String((e as any)?.message || '').toLowerCase();
   return name.includes('abort') || msg.includes('abort');
+}
+
+async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 45000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 function NavRow({ item, onNavigate }: { item: NavItem; onNavigate: () => void }) {
@@ -126,7 +138,7 @@ export function AccountTopMenu() {
       // Cargar alertas resumidas (forzar sin caché con múltiples parámetros)
       const timestamp = Date.now();
       const random = Math.random();
-      const alertsRes = await fetch(`/api/alerts/summary?t=${timestamp}&_nocache=${random}&_force=${timestamp}`, {
+      const alertsRes = await fetchWithTimeout(`/api/alerts/summary?t=${timestamp}&_nocache=${random}&_force=${timestamp}`, {
         method: 'GET',
         headers: {
           authorization: `Bearer ${token}`,
@@ -172,7 +184,7 @@ export function AccountTopMenu() {
       }
 
       // Cargar notificaciones recientes (últimas 10) para mostrar en el dropdown
-      const notifRes = await fetch(`/api/notifications/list?limit=10&_t=${Date.now()}`, {
+      const notifRes = await fetchWithTimeout(`/api/notifications/list?limit=10&_t=${Date.now()}`, {
         method: 'GET',
         headers: { authorization: `Bearer ${token}` },
         cache: 'no-store',
@@ -202,6 +214,9 @@ export function AccountTopMenu() {
       }
     } catch (err) {
       // console.error('[AccountTopMenu] Error al cargar alertas:', err);
+      if (!isAbortAuthError(err)) {
+        logClientUiIssue({ eventType: 'ui_account_topmenu_refresh_error' });
+      }
       setAlerts([]);
       setTotalAlerts(0);
       setNotifications([]);
@@ -245,7 +260,7 @@ export function AccountTopMenu() {
           return;
         }
 
-        const res = await fetch(`/api/notifications/list?limit=2000&_t=${Date.now()}`, {
+        const res = await fetchWithTimeout(`/api/notifications/list?limit=2000&_t=${Date.now()}`, {
           method: 'GET',
           headers: { authorization: `Bearer ${token}` },
           cache: 'no-store',
@@ -298,7 +313,7 @@ export function AccountTopMenu() {
         // Eliminar todas las notificaciones relacionadas
         if (idsToDelete.length > 0) {
           try {
-            const deleteRes = await fetch('/api/notifications/delete', {
+            const deleteRes = await fetchWithTimeout('/api/notifications/delete', {
               method: 'POST',
               headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
               body: JSON.stringify({ ids: idsToDelete }),
@@ -331,6 +346,9 @@ export function AccountTopMenu() {
             }
           } catch (deleteErr) {
             console.error('[AccountTopMenu] Error al eliminar notificaciones:', deleteErr);
+            if (!isAbortAuthError(deleteErr)) {
+              logClientUiIssue({ eventType: 'ui_account_topmenu_delete_error' });
+            }
           }
         }
       }
@@ -339,6 +357,9 @@ export function AccountTopMenu() {
       window.location.href = link;
     } catch (err) {
       console.error('[AccountTopMenu] Error al manejar click en alerta:', err);
+      if (!isAbortAuthError(err)) {
+        logClientUiIssue({ eventType: 'ui_account_topmenu_alert_click_error' });
+      }
       window.location.href = link;
     }
   }, [clearBadgeOnNavigate, userId, refreshAlerts]);
@@ -712,7 +733,7 @@ export function AccountTopMenu() {
 
                               // Usar all: true para eliminar TODAS las notificaciones no leídas directamente
                               // Esto es más eficiente y evita problemas de sincronización
-                              const deleteRes = await fetch('/api/notifications/delete', {
+                              const deleteRes = await fetchWithTimeout('/api/notifications/delete', {
                                 method: 'POST',
                                 headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
                                 body: JSON.stringify({ all: true }),
@@ -764,6 +785,9 @@ export function AccountTopMenu() {
                               }
                             } catch (err) {
                               console.error('[AccountTopMenu] Error al eliminar todas:', err);
+                              if (!isAbortAuthError(err)) {
+                                logClientUiIssue({ eventType: 'ui_account_topmenu_delete_all_error' });
+                              }
                               const errorMsg = err instanceof Error ? err.message : 'Error desconocido';
                               alert(`❌ Error al eliminar notificaciones: ${errorMsg}\n\nEjecuta DIAGNOSTICAR_Y_ELIMINAR_NOTIFICACIONES_ATORADAS.sql en Supabase para eliminarlas manualmente.`);
                             }
@@ -805,7 +829,7 @@ export function AccountTopMenu() {
                                   const { data: sess } = await supabase.auth.getSession();
                                   const token = sess.session?.access_token;
                                   if (token) {
-                                    const deleteRes = await fetch('/api/notifications/delete', {
+                                    const deleteRes = await fetchWithTimeout('/api/notifications/delete', {
                                       method: 'POST',
                                       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
                                       body: JSON.stringify({ ids: [n.id] }),
@@ -831,6 +855,9 @@ export function AccountTopMenu() {
                                   }
                                 } catch (err) {
                                   console.error('[AccountTopMenu] Error al eliminar notificación:', err);
+                                  if (!isAbortAuthError(err)) {
+                                    logClientUiIssue({ eventType: 'ui_account_topmenu_delete_one_error' });
+                                  }
                                 }
 
                                 // Redirigir

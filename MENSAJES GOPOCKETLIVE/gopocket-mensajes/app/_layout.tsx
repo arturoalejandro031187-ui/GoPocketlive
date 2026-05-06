@@ -39,7 +39,8 @@ export default function RootLayout() {
     // ── Route protection ─────────────────────────────────────────────────────
     useEffect(() => {
         if (loading) return;
-        const inAuthGroup = segments[0] === '(auth)';
+        const inAuthGroup = segments[0] === '(auth)' || segments[0] === 'auth';
+        
         if (!session && !inAuthGroup) {
             router.replace('/(auth)/login');
         } else if (session && inAuthGroup) {
@@ -50,14 +51,18 @@ export default function RootLayout() {
     // ── Push notifications (native only) ────────────────────────────────────
     useEffect(() => {
         if (!user || Platform.OS === 'web') return;
-        registerForPushNotifications(user.id);
+
+        registerForPushNotifications(user.id).then(token => {
+            console.log('[push] Token registered:', token ?? 'FAILED - no token');
+        });
 
         notifListener.current = Notifications.addNotificationReceivedListener(() => {});
 
         responseListener.current = Notifications.addNotificationResponseReceivedListener((response) => {
             const conversationId = response.notification.request.content.data?.conversationId as string | undefined;
             if (conversationId) {
-                router.push(`/(app)/chat/${conversationId}`);
+                // Navigate to the chat when user taps the notification
+                router.push({ pathname: '/(app)/chat/[id]', params: { id: conversationId, peerName: 'Mensaje', peerAvatar: '' } } as any);
             }
         });
 
@@ -67,6 +72,7 @@ export default function RootLayout() {
         };
     }, [user]);
 
+    // ── Auth methods ─────────────────────────────────────────────────────────
     const signIn = async (email: string, password: string) => {
         const { error } = await supabase.auth.signInWithPassword({ email, password });
         return { error: error?.message ?? null };
@@ -74,7 +80,13 @@ export default function RootLayout() {
 
     const signOut = async () => {
         if (user && Platform.OS !== 'web') {
-            await supabase.from('push_tokens').delete().eq('user_id', user.id);
+            // Delete token from BOTH databases (token could be in either one)
+            await Promise.allSettled([
+                supabase.from('push_tokens').delete().eq('user_id', user.id),
+                import('@/lib/supabase').then(({ supabaseLive }) =>
+                    supabaseLive.from('push_tokens').delete().eq('user_id', user.id)
+                ),
+            ]);
         }
         await supabase.auth.signOut();
     };

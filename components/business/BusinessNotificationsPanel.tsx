@@ -6,11 +6,14 @@ import { supabase } from '@/lib/supabase/client';
 import { Bell, Check, Trash2, Clock, Megaphone, Heart, MessageSquare, UserPlus } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { es } from 'date-fns/locale';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
+import { notificationAvatarAbsoluteUrl } from '@/lib/notifications/notificationAvatarUrl';
 
 type BusinessNotification = {
     id: string;
     type: string;
-    payload: any;
+    payload?: Record<string, unknown> | null;
+    data?: Record<string, unknown> | null;
     is_read: boolean;
     created_at: string;
 };
@@ -19,6 +22,16 @@ export function BusinessNotificationsPanel() {
     const { activeBusinessProfile } = useActiveProfile();
     const [notifications, setNotifications] = useState<BusinessNotification[]>([]);
     const [loading, setLoading] = useState(true);
+    const [busy, setBusy] = useState(false);
+    const fetchWithTimeout = async (input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 45000): Promise<Response> => {
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            return await fetch(input, { ...init, signal: controller.signal });
+        } finally {
+            window.clearTimeout(timer);
+        }
+    };
 
     const fetchNotifications = async () => {
         if (!activeBusinessProfile) return;
@@ -27,15 +40,17 @@ export function BusinessNotificationsPanel() {
             const { data: { session } } = await supabase.auth.getSession();
             if (!session) return;
 
-            const res = await fetch(`/api/business-profiles/${activeBusinessProfile.id}/notifications`, {
+            const res = await fetchWithTimeout(`/api/business-profiles/${activeBusinessProfile.id}/notifications`, {
                 headers: { Authorization: `Bearer ${session.access_token}` },
             });
             const data = await res.json();
             if (data.rows) setNotifications(data.rows);
         } catch (error) {
             console.error('[Notifications] fetch error:', error);
+            logClientUiIssue({ eventType: 'ui_business_notifications_load_error' });
+        } finally {
+            setLoading(false);
         }
-        setLoading(false);
     };
 
     useEffect(() => {
@@ -43,24 +58,29 @@ export function BusinessNotificationsPanel() {
     }, [activeBusinessProfile?.id]);
 
     const markAllAsRead = async () => {
-        if (!activeBusinessProfile) return;
+        if (!activeBusinessProfile || busy) return;
+        setBusy(true);
         try {
             const { data: { session } } = await supabase.auth.getSession();
-            await fetch(`/api/business-profiles/${activeBusinessProfile.id}/notifications/mark-read`, {
+            await fetchWithTimeout(`/api/business-profiles/${activeBusinessProfile.id}/notifications/mark-read`, {
                 method: 'POST',
                 headers: { Authorization: `Bearer ${session?.access_token}` },
             });
             setNotifications(prev => prev.map(n => ({ ...n, is_read: true })));
         } catch (error) {
             console.error('[Notifications] mark read error:', error);
+            logClientUiIssue({ eventType: 'ui_business_notifications_mark_all_error' });
+        } finally {
+            setBusy(false);
         }
     };
 
     const deleteNotification = async (id: string) => {
-        if (!activeBusinessProfile) return;
+        if (!activeBusinessProfile || busy) return;
+        setBusy(true);
         try {
             const { data: { session } } = await supabase.auth.getSession();
-            await fetch(`/api/business-profiles/${activeBusinessProfile.id}/notifications/delete`, {
+            await fetchWithTimeout(`/api/business-profiles/${activeBusinessProfile.id}/notifications/delete`, {
                 method: 'POST',
                 headers: { 
                     'Content-Type': 'application/json',
@@ -71,6 +91,9 @@ export function BusinessNotificationsPanel() {
             setNotifications(prev => prev.filter(n => n.id !== id));
         } catch (error) {
             console.error('[Notifications] delete error:', error);
+            logClientUiIssue({ eventType: 'ui_business_notifications_delete_error' });
+        } finally {
+            setBusy(false);
         }
     };
 
@@ -109,6 +132,7 @@ export function BusinessNotificationsPanel() {
                 {notifications.some(n => !n.is_read) && (
                     <button 
                         onClick={markAllAsRead}
+                        disabled={busy}
                         className="flex items-center gap-2 px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-600 text-xs font-bold transition-all"
                     >
                         <Check className="w-4 h-4" /> Marcar como leído
@@ -131,38 +155,59 @@ export function BusinessNotificationsPanel() {
                     </div>
                 ) : (
                     <div className="divide-y divide-gray-50">
-                        {notifications.map((n) => (
-                            <div 
-                                key={n.id} 
-                                className={`p-6 flex items-start gap-4 transition-colors hover:bg-gray-50 group relative ${!n.is_read ? 'bg-pink-50/30' : ''}`}
-                            >
-                                <div className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${!n.is_read ? 'bg-white shadow-sm' : 'bg-gray-100'}`}>
-                                    {getIcon(n.type)}
-                                </div>
-                                <div className="flex-1 space-y-1">
-                                    <p className="text-sm text-gray-800 leading-relaxed font-medium">
-                                        <span className="font-bold text-gray-900">{n.payload?.user_name || 'Alguien'}</span> {n.payload?.message || 'interactuó con tu negocio'}
-                                    </p>
-                                    <div className="flex items-center gap-2 text-[10px] text-gray-400 uppercase font-black tracking-widest">
-                                        <Clock className="w-3 h-3" />
-                                        {formatDistanceToNow(new Date(n.created_at), { addSuffix: true, locale: es })}
-                                    </div>
-                                </div>
-                                <button 
-                                    onClick={() => deleteNotification(n.id)}
-                                    className="opacity-0 group-hover:opacity-100 p-2 hover:bg-red-50 hover:text-red-500 rounded-lg text-gray-300 transition-all absolute right-4 top-1/2 -translate-y-1/2"
-                                    title="Eliminar"
+                        {notifications.map((n) => {
+                            const payload = (n.data || n.payload || {}) as Record<string, unknown>;
+                            const actorNameRaw = String(payload.actor_name || payload.user_name || '').trim();
+                            const actorName = actorNameRaw || 'Alguien';
+                            const actorAvatarRaw = String(payload.actor_avatar || payload.user_avatar || '').trim();
+                            const actorAvatar = actorAvatarRaw ? notificationAvatarAbsoluteUrl(actorAvatarRaw) : '';
+                            const message = String(payload.message || payload.comment_snippet || payload.post_snippet || 'interactuó con tu negocio').trim();
+                            const initial = actorName.charAt(0).toUpperCase();
+
+                            return (
+                                <div
+                                    key={n.id}
+                                    className={`p-6 flex items-start gap-4 transition-colors hover:bg-gray-50 group relative ${!n.is_read ? 'bg-pink-50/30' : ''}`}
                                 >
-                                    <Trash2 className="w-4 h-4" />
-                                </button>
-                                {!n.is_read && (
-                                    <div className="absolute left-1 top-1/2 -translate-y-1/2 w-1 h-8 bg-pink-500 rounded-full" />
-                                )}
-                            </div>
-                        ))}
+                                    <div className="relative shrink-0">
+                                        {actorAvatar ? (
+                                            <img src={actorAvatar} alt="" className="h-12 w-12 rounded-2xl object-cover ring-1 ring-gray-100" loading="lazy" />
+                                        ) : (
+                                            <div className="h-12 w-12 rounded-2xl bg-pink-100 text-pink-600 font-bold flex items-center justify-center ring-1 ring-pink-200">
+                                                {initial}
+                                            </div>
+                                        )}
+                                        <div className="absolute -bottom-1 -right-1 rounded-full bg-white p-1 ring-1 ring-gray-100">
+                                            {getIcon(n.type)}
+                                        </div>
+                                    </div>
+                                    <div className="flex-1 space-y-1">
+                                        <p className="text-sm text-gray-800 leading-relaxed font-medium">
+                                            <span className="font-bold text-gray-900">{actorName}</span> {message}
+                                        </p>
+                                        <div className="flex items-center gap-2 text-[10px] text-gray-400 uppercase font-black tracking-widest">
+                                            <Clock className="w-3 h-3" />
+                                            {formatDistanceToNow(new Date(n.created_at), { addSuffix: true, locale: es })}
+                                        </div>
+                                    </div>
+                                    <button
+                                        onClick={() => deleteNotification(n.id)}
+                                        disabled={busy}
+                                        className="opacity-0 group-hover:opacity-100 p-2 hover:bg-red-50 hover:text-red-500 rounded-lg text-gray-300 transition-all absolute right-4 top-1/2 -translate-y-1/2"
+                                        title="Eliminar"
+                                    >
+                                        <Trash2 className="w-4 h-4" />
+                                    </button>
+                                    {!n.is_read && (
+                                        <div className="absolute left-1 top-1/2 -translate-y-1/2 w-1 h-8 bg-pink-500 rounded-full" />
+                                    )}
+                                </div>
+                            );
+                        })}
                     </div>
                 )}
             </div>
         </div>
     );
 }
+

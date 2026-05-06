@@ -3,6 +3,8 @@ import { supabaseAdminLive, supabaseAdminAuth } from '@/lib/supabase/multi-clien
 import { emitNotification } from '@/lib/notifications/emit';
 import { buildFollowEmail } from '@/lib/notifications/templates/base';
 import { ensureLiveProfileForStories } from '@/lib/profile/ensureUserProfiles';
+import { fireAndForgetRewardsSync } from '@/lib/rewards/sync';
+import { notificationAvatarAbsoluteUrl } from '@/lib/notifications/notificationAvatarUrl';
 
 export async function POST(req: NextRequest) {
     const authHeader = req.headers.get('authorization');
@@ -42,19 +44,25 @@ export async function POST(req: NextRequest) {
             .eq('id', user.id)
             .maybeSingle();
         const name = follower?.full_name || follower?.nickname || 'Alguien';
+        const actorAvatar = follower?.avatar_url ? notificationAvatarAbsoluteUrl(String(follower.avatar_url)) : undefined;
         await emitNotification({
             recipientId: target_id,
             kind: 'social_follow',
-            title: 'Nuevo seguidor',
-            body: `${name} comenzó a seguirte`,
+            title: `${name} comenzó a seguirte`,
+            body: `Toca para ver su perfil`,
             linkTo: `/perfil/${user.id}`,
-            data: { follower_id: user.id },
+            data: {
+                follower_id: user.id,
+                actor_name: name,
+                actor_avatar: actorAvatar,
+            },
             emailHtml: buildFollowEmail({
                 follower_name: name,
                 follower_avatar: follower?.avatar_url || undefined,
                 profile_url: `/perfil/${user.id}`,
             }),
         });
+        fireAndForgetRewardsSync(target_id);
         return NextResponse.json({ following: true });
     }
 }

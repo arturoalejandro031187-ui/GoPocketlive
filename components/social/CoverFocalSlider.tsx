@@ -13,8 +13,12 @@ type Props = {
     className?: string;
     /** Por defecto guarda en /api/social/profile-cover. false = solo vista previa (p. ej. portada de comunidad). */
     persistToServer?: boolean;
+    /** Vista previa inmediata: actualiza object-position en el padre mientras mueves barras o atajos. */
+    onPreview?: (x: number, y: number) => void;
     /** Cuando persistToServer es false, recibe los valores al mover / soltar. */
     onFocalChange?: (x: number, y: number) => void;
+    /** Si se define, el encuadre se persiste con PATCH /api/business-profiles/{id} (portada de empresa). */
+    businessProfileId?: string | null;
 };
 
 function clamp01(v: unknown) {
@@ -27,8 +31,9 @@ const DEBOUNCE_MS = 400;
 
 /**
  * Control de encuadre horizontal y vertical de la portada (object-fit: cover + object-position).
- * — Debounce mientras arrastras; guarda al soltar el dedo/ratón.
- * — Al desmontar, envía el último valor si aún no se había guardado.
+ * — Vista previa inmediata vía onPreview (sin depender de que el padre estabilice callbacks).
+ * — Si las props repiten el último (x,y) enviado por preview, no reescribir el estado local (eco del padre).
+ * — persistRef: el flush al desmontar no depende de la identidad de `persist` (onSaved cambiaba cada render).
  */
 export function CoverFocalSlider({
     valueX,
@@ -38,7 +43,9 @@ export function CoverFocalSlider({
     onClose,
     className = '',
     persistToServer = true,
+    onPreview,
     onFocalChange,
+    businessProfileId = null,
 }: Props) {
     const [localX, setLocalX] = useState(() => clamp01(valueX));
     const [localY, setLocalY] = useState(() => clamp01(valueY));
@@ -47,45 +54,76 @@ export function CoverFocalSlider({
     const xRef = useRef(clamp01(valueX));
     const yRef = useRef(clamp01(valueY));
     const tRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    /** Si las props reflejan exactamente el último preview emitido, no pisar estado local (evita carrera con props viejas). */
+    const lastPreviewEmittedRef = useRef<{ x: number; y: number } | null>(null);
+
+    const onSavedRef = useRef(onSaved);
+    onSavedRef.current = onSaved;
+    const onFocalChangeRef = useRef(onFocalChange);
+    onFocalChangeRef.current = onFocalChange;
+    const onPreviewRef = useRef(onPreview);
+    onPreviewRef.current = onPreview;
+
+    const persistRef = useRef(async (_x: number, _y: number) => {});
+
+    persistRef.current = async (x: number, y: number) => {
+        if (persistToServer === false) {
+            onFocalChangeRef.current?.(x, y);
+            return;
+        }
+        setSaving(true);
+        try {
+            const { data: sessionData } = await supabase.auth.getSession();
+            const currentToken = sessionData?.session?.access_token || token;
+
+            const bpId = typeof businessProfileId === 'string' ? businessProfileId.trim() : '';
+            const res = bpId
+                ? await fetch(`/api/business-profiles/${encodeURIComponent(bpId)}`, {
+                      method: 'PATCH',
+                      headers: { 'Content-Type': 'application/json', authorization: `Bearer ${currentToken}` },
+                      body: JSON.stringify({ cover_focal_x: x, cover_focal_y: y }),
+                  })
+                : await fetch('/api/social/profile-cover', {
+                      method: 'PATCH',
+                      headers: { 'Content-Type': 'application/json', authorization: `Bearer ${currentToken}` },
+                      body: JSON.stringify({ cover_focal_x: x, cover_focal_y: y }),
+                  });
+            if (res.status === 401) {
+                alert(
+                    'Tu sesión expiró (JWT). Cierra sesión y vuelve a entrar para guardar el encuadre de la portada.'
+                );
+                return;
+            }
+            if (res.ok) onSavedRef.current?.(x, y);
+        } finally {
+            setSaving(false);
+        }
+    };
 
     useEffect(() => {
         const x = clamp01(valueX);
         const y = clamp01(valueY);
+        const le = lastPreviewEmittedRef.current;
+        if (le != null) {
+            const echoed =
+                Math.abs(le.x - x) < 1e-5 &&
+                Math.abs(le.y - y) < 1e-5;
+            if (echoed) {
+                lastPreviewEmittedRef.current = null;
+                return;
+            }
+        }
+        lastPreviewEmittedRef.current = null;
         setLocalX(x);
         setLocalY(y);
         xRef.current = x;
         yRef.current = y;
     }, [valueX, valueY]);
 
-    const persist = useCallback(
-        async (x: number, y: number) => {
-            if (persistToServer === false) {
-                onFocalChange?.(x, y);
-                return;
-            }
-            setSaving(true);
-            try {
-                const { data: sessionData } = await supabase.auth.getSession();
-                const currentToken = sessionData?.session?.access_token || token;
-
-                const res = await fetch('/api/social/profile-cover', {
-                    method: 'PATCH',
-                    headers: { 'Content-Type': 'application/json', authorization: `Bearer ${currentToken}` },
-                    body: JSON.stringify({ cover_focal_x: x, cover_focal_y: y }),
-                });
-                if (res.status === 401) {
-                    alert(
-                        'Tu sesión expiró (JWT). Cierra sesión y vuelve a entrar para guardar el encuadre de la portada.'
-                    );
-                    return;
-                }
-                if (res.ok) onSaved?.(x, y);
-            } finally {
-                setSaving(false);
-            }
-        },
-        [token, onSaved, persistToServer, onFocalChange]
-    );
+    const emitPreview = useCallback((nextX: number, nextY: number) => {
+        lastPreviewEmittedRef.current = { x: nextX, y: nextY };
+        onPreviewRef.current?.(nextX, nextY);
+    }, []);
 
     const clearDebounce = useCallback(() => {
         if (tRef.current) {
@@ -94,23 +132,22 @@ export function CoverFocalSlider({
         }
     }, []);
 
-    /** Mientras arrastras: actualiza UI y programa guardado. */
     const scheduleSave = useCallback(
         (nextX: number, nextY: number) => {
             xRef.current = nextX;
             yRef.current = nextY;
             setLocalX(nextX);
             setLocalY(nextY);
+            emitPreview(nextX, nextY);
             clearDebounce();
             tRef.current = setTimeout(() => {
                 tRef.current = null;
-                void persist(nextX, nextY);
+                void persistRef.current(nextX, nextY);
             }, DEBOUNCE_MS);
         },
-        [clearDebounce, persist]
+        [clearDebounce, emitPreview]
     );
 
-    /** Guardado inmediato (presets o al soltar slider). */
     const saveNow = useCallback(
         (nextX: number, nextY: number) => {
             clearDebounce();
@@ -118,9 +155,10 @@ export function CoverFocalSlider({
             yRef.current = nextY;
             setLocalX(nextX);
             setLocalY(nextY);
-            void persist(nextX, nextY);
+            emitPreview(nextX, nextY);
+            void persistRef.current(nextX, nextY);
         },
-        [clearDebounce, persist]
+        [clearDebounce, emitPreview]
     );
 
     useEffect(() => {
@@ -128,29 +166,38 @@ export function CoverFocalSlider({
             if (tRef.current) {
                 clearTimeout(tRef.current);
                 tRef.current = null;
-                void persist(xRef.current, yRef.current);
+                void persistRef.current(xRef.current, yRef.current);
             }
         };
-    }, [persist]);
+    }, []);
 
     return (
-        <div className={`rounded-xl bg-black/45 backdrop-blur-md border border-white/15 px-3 py-2 shadow-lg ${className}`}>
-            <div className="flex items-center justify-between gap-2 mb-1">
-                <p className="text-[10px] font-bold text-white/95 uppercase tracking-wide">Encuadre de la portada</p>
+        <div
+            data-gp-cover-slider="v4-echo-sync"
+            className={`rounded-lg bg-black/45 backdrop-blur-md border border-white/15 px-2 py-1.5 shadow-lg ${className}`}
+        >
+            <div className="flex items-center justify-between gap-1.5 mb-0.5">
+                <p className="text-[8px] font-bold text-white/95 uppercase tracking-wide leading-tight">
+                    Encuadre portada
+                </p>
                 {saving ? (
-                    <span className="text-[9px] text-white/60 font-medium" aria-live="polite">
+                    <span className="text-[8px] text-white/60 font-medium" aria-live="polite">
                         Guardando…
                     </span>
                 ) : null}
             </div>
-            <p className="text-[9px] text-white/70 mb-2.5 leading-snug">
-                Puedes <strong className="text-white/90">arrastrar directamente sobre la foto</strong> de portada, o usar
-                las barras. <span className="block mt-0.5 opacity-80 italic">* Solo se moverá el eje donde la imagen exceda el marco.</span>
+            <p className="text-[8px] text-white/70 mb-1.5 leading-snug">
+                <strong className="text-white/90">Clic y arrastra</strong> sobre la foto o usa barras.{' '}
+                <span className="block mt-0.5 opacity-90">
+                    Si la imagen tiene casi la misma forma que la banda (muy panorámica 3:1), puede casi no moverse en
+                    horizontal o en vertical: no hay “margen” para recortar en ese eje. Fotos más altas o cuadradas suelen
+                    encuadrarse mejor.
+                </span>
             </p>
 
-            <p className="text-[9px] font-semibold text-white/50 uppercase tracking-wider mb-1">Horizontal</p>
-            <div className="flex items-center gap-2 mb-3">
-                <span className="text-[9px] text-white/80 w-11 shrink-0">Izq.</span>
+            <p className="text-[8px] font-semibold text-white/50 uppercase tracking-wider mb-0.5">Horizontal</p>
+            <div className="flex items-center gap-1.5 mb-2 min-h-[28px] py-0.5">
+                <span className="text-[8px] text-white/80 w-8 shrink-0">Izq.</span>
                 <input
                     type="range"
                     min={0}
@@ -158,17 +205,19 @@ export function CoverFocalSlider({
                     step={0.02}
                     value={localX}
                     aria-label="Encuadre horizontal de la portada"
+                    onInput={(e) => scheduleSave(Number((e.target as HTMLInputElement).value), yRef.current)}
                     onChange={(e) => scheduleSave(Number(e.target.value), yRef.current)}
                     onPointerUp={() => saveNow(xRef.current, yRef.current)}
                     onPointerCancel={() => saveNow(xRef.current, yRef.current)}
-                    className="flex-1 h-2 accent-pink-400 cursor-pointer touch-pan-y"
+                    onTouchEnd={() => saveNow(xRef.current, yRef.current)}
+                    className="gp-cover-focal-range min-w-0 flex-1 h-2 min-h-[28px] max-h-[28px] accent-pink-400 cursor-pointer touch-manipulation [-webkit-tap-highlight-color:transparent]"
                 />
-                <span className="text-[9px] text-white/80 w-11 shrink-0 text-right">Der.</span>
+                <span className="text-[8px] text-white/80 w-8 shrink-0 text-right">Der.</span>
             </div>
 
-            <p className="text-[9px] font-semibold text-white/50 uppercase tracking-wider mb-1">Vertical</p>
-            <div className="flex items-center gap-2 mb-3">
-                <span className="text-[9px] text-white/80 w-11 shrink-0">Arriba</span>
+            <p className="text-[8px] font-semibold text-white/50 uppercase tracking-wider mb-0.5">Vertical</p>
+            <div className="flex items-center gap-1.5 mb-2 min-h-[28px] py-0.5">
+                <span className="text-[8px] text-white/80 w-8 shrink-0">Arr.</span>
                 <input
                     type="range"
                     min={0}
@@ -176,16 +225,18 @@ export function CoverFocalSlider({
                     step={0.02}
                     value={localY}
                     aria-label="Encuadre vertical de la portada"
+                    onInput={(e) => scheduleSave(xRef.current, Number((e.target as HTMLInputElement).value))}
                     onChange={(e) => scheduleSave(xRef.current, Number(e.target.value))}
                     onPointerUp={() => saveNow(xRef.current, yRef.current)}
                     onPointerCancel={() => saveNow(xRef.current, yRef.current)}
-                    className="flex-1 h-2 accent-pink-400 cursor-pointer touch-pan-y"
+                    onTouchEnd={() => saveNow(xRef.current, yRef.current)}
+                    className="gp-cover-focal-range min-w-0 flex-1 h-2 min-h-[28px] max-h-[28px] accent-pink-400 cursor-pointer touch-manipulation [-webkit-tap-highlight-color:transparent]"
                 />
-                <span className="text-[9px] text-white/80 w-11 shrink-0 text-right">Abajo</span>
+                <span className="text-[8px] text-white/80 w-8 shrink-0 text-right">Aba.</span>
             </div>
 
-            <p className="text-[9px] font-semibold text-white/50 uppercase tracking-wider mb-1">Atajos</p>
-            <div className="grid grid-cols-3 gap-1.5 mb-1.5">
+            <p className="text-[8px] font-semibold text-white/50 uppercase tracking-wider mb-0.5">Atajos</p>
+            <div className="grid grid-cols-3 gap-1 mb-1">
                 {[
                     { x: 0.12, y: 0.5, label: 'Izq', id: 'h-izq' },
                     { x: 0.5, y: 0.5, label: 'Centro', id: 'h-cen' },
@@ -195,13 +246,13 @@ export function CoverFocalSlider({
                         key={id}
                         type="button"
                         onClick={() => saveNow(x, y)}
-                        className="text-[10px] font-semibold px-2 py-1.5 rounded-lg bg-white/15 text-white hover:bg-white/25 active:scale-[0.98] transition-colors"
+                        className="text-[8px] font-semibold min-h-[28px] px-1.5 py-1 rounded-md bg-white/15 text-white hover:bg-white/25 active:scale-[0.98] transition-colors touch-manipulation [-webkit-tap-highlight-color:transparent]"
                     >
                         {label}
                     </button>
                 ))}
             </div>
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-3 gap-1">
                 {[
                     { x: 0.5, y: 0.12, label: 'Arriba', id: 'v-arr' },
                     { x: 0.5, y: 0.5, label: 'Centro', id: 'v-cen' },
@@ -211,23 +262,23 @@ export function CoverFocalSlider({
                         key={id}
                         type="button"
                         onClick={() => saveNow(x, y)}
-                        className="text-[10px] font-semibold px-2 py-1.5 rounded-lg bg-white/15 text-white hover:bg-white/25 active:scale-[0.98] transition-colors"
+                        className="text-[8px] font-semibold min-h-[28px] px-1.5 py-1 rounded-md bg-white/15 text-white hover:bg-white/25 active:scale-[0.98] transition-colors touch-manipulation [-webkit-tap-highlight-color:transparent]"
                     >
                         {label}
                     </button>
                 ))}
             </div>
 
-            <div className="mt-4">
+            <div className="mt-2">
                 <button
                     type="button"
                     onClick={() => {
                         saveNow(xRef.current, yRef.current);
                         onClose?.();
                     }}
-                    className="w-full bg-[#E91E63] hover:bg-pink-700 active:scale-[0.98] text-white text-xs font-bold py-2 rounded-xl transition-all shadow-md"
+                    className="w-full min-h-[34px] bg-[#E91E63] hover:bg-pink-700 active:scale-[0.98] text-white text-[10px] font-bold py-1.5 rounded-lg transition-all shadow-md touch-manipulation [-webkit-tap-highlight-color:transparent]"
                 >
-                    Aceptar Encuadre
+                    Aceptar encuadre
                 </button>
             </div>
         </div>

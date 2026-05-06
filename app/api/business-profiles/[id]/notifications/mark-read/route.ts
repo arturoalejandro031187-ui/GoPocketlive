@@ -3,9 +3,9 @@ import { supabaseAdminLive, supabaseAdminAuth } from '@/lib/supabase/multi-clien
 
 export async function POST(
     req: NextRequest,
-    { params }: { params: { id: string } }
+    { params }: { params: Promise<{ id: string }> }
 ) {
-    const businessId = params.id;
+    const { id: businessId } = await params;
     const body = await req.json();
     const { ids } = body;
 

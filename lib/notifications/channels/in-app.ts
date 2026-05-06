@@ -62,6 +62,8 @@ export async function insertInAppNotification(params: InAppNotificationParams): 
             message: params.body,
             link: params.linkTo || null,
             read: false,
+            /** Sin esto, en BD “mixtas” el fallback legado perdía actor_name / actor_avatar (GoMart, etc.). */
+            data: dataPayload,
         };
         ({ error } = await db.from('notifications').insert(legacy));
         if (!error) return true;
@@ -71,6 +73,11 @@ export async function insertInAppNotification(params: InAppNotificationParams): 
         ({ error } = await db.from('notifications').insert(legacyNoLink));
         if (!error) return true;
 
+        const legacyNoData = { ...legacyNoLink };
+        delete (legacyNoData as Record<string, unknown>).data;
+        ({ error } = await db.from('notifications').insert(legacyNoData));
+        if (!error) return true;
+
         const bodyIsRead = {
             user_id: params.recipientId,
             type: params.kind,
@@ -78,8 +85,14 @@ export async function insertInAppNotification(params: InAppNotificationParams): 
             body: params.body,
             link_to: params.linkTo || null,
             is_read: false,
+            data: dataPayload,
         };
         ({ error } = await db.from('notifications').insert(bodyIsRead));
+        if (!error) return true;
+
+        const bodyIsReadNoData = { ...bodyIsRead };
+        delete (bodyIsReadNoData as Record<string, unknown>).data;
+        ({ error } = await db.from('notifications').insert(bodyIsReadNoData));
         if (!error) return true;
 
         console.error('[notifications/in-app] All insert variants failed:', error);

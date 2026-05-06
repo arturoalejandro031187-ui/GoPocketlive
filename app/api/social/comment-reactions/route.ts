@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdminLive, supabaseAdminAuth } from '@/lib/supabase/multi-client';
 import { emitNotification } from '@/lib/notifications/emit';
 import { buildPostNotificationDeepLink } from '@/lib/notifications/postDeepLinkServer';
+import { notificationAvatarAbsoluteUrl } from '@/lib/notifications/notificationAvatarUrl';
 import { ensureLiveProfileForStories } from '@/lib/profile/ensureUserProfiles';
 
 export async function POST(req: NextRequest) {
@@ -100,19 +101,24 @@ export async function POST(req: NextRequest) {
     const authorId = (commentRow as { user_id?: string }).user_id;
     const postId = (commentRow as { post_id?: string }).post_id;
     if (authorId && authorId !== user.id) {
-        const { data: actor } = await db
-            .from('profiles')
-            .select('nickname, full_name')
-            .eq('id', user.id)
-            .maybeSingle();
-        let name = actor?.full_name || actor?.nickname || 'Alguien';
+        let name = 'Alguien';
+        let actorAvatar: string | null = null;
         if (business_profile_id) {
             const { data: bp } = await db
                 .from('business_profiles')
-                .select('name')
+                .select('name, avatar_url')
                 .eq('id', business_profile_id)
                 .maybeSingle();
-            if (bp?.name) name = bp.name;
+            name = String(bp?.name || '').trim() || name;
+            actorAvatar = bp?.avatar_url ? notificationAvatarAbsoluteUrl(String(bp.avatar_url)) : null;
+        } else {
+            const { data: actor } = await db
+                .from('profiles')
+                .select('nickname, full_name, avatar_url')
+                .eq('id', user.id)
+                .maybeSingle();
+            name = String(actor?.full_name || actor?.nickname || '').trim() || name;
+            actorAvatar = actor?.avatar_url ? notificationAvatarAbsoluteUrl(String(actor.avatar_url)) : null;
         }
         const postLink =
             postId && /^[0-9a-f-]{36}$/i.test(postId)
@@ -121,8 +127,8 @@ export async function POST(req: NextRequest) {
         await emitNotification({
             recipientId: authorId,
             kind: 'social_comment_like',
-            title: 'Nuevo corazón en tu comentario',
-            body: `${name} reaccionó a tu comentario`,
+            title: `${name} reaccionó a tu comentario`,
+            body: `Toca para ver la publicación`,
             linkTo: postLink,
             data: {
                 comment_id,
@@ -130,6 +136,8 @@ export async function POST(req: NextRequest) {
                 from_user_id: user.id,
                 emoji,
                 business_profile_id: business_profile_id || null,
+                actor_name: name,
+                actor_avatar: actorAvatar || undefined,
             },
         });
     }

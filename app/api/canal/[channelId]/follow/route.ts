@@ -3,6 +3,8 @@ import { requireAuth, tryRequireAuth } from '@/lib/auth/middleware';
 import { UnauthorizedError } from '@/lib/utils/errors';
 import { supabaseAdminLive } from '@/lib/supabase/multi-client';
 import { resolvePublicChannel } from '@/lib/creatorChannels/resolvePublicChannel';
+import { emitNotification } from '@/lib/notifications/emit';
+import { notificationAvatarAbsoluteUrl } from '@/lib/notifications/notificationAvatarUrl';
 
 export const dynamic = 'force-dynamic';
 
@@ -91,6 +93,30 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ channelId:
                 return NextResponse.json({ error: 'Seguidores por canal no disponible aún' }, { status: 503 });
             }
             return NextResponse.json({ error: error.message }, { status: 500 });
+        }
+
+        if (viewerId !== channel.owner_id) {
+            const { data: follower } = await admin
+                .from('profiles')
+                .select('nickname, full_name, avatar_url')
+                .eq('id', viewerId)
+                .maybeSingle();
+            const actorName = String(follower?.full_name || follower?.nickname || '').trim() || 'Alguien';
+            await emitNotification({
+                recipientId: channel.owner_id,
+                kind: 'social_follow',
+                title: `${actorName} siguió tu canal`,
+                body: 'Toca para ver tu canal',
+                linkTo: `/canal/${encodeURIComponent(channel.id)}`,
+                data: {
+                    follower_id: viewerId,
+                    channel_id: channel.id,
+                    actor_name: actorName,
+                    actor_avatar: follower?.avatar_url
+                        ? notificationAvatarAbsoluteUrl(String(follower.avatar_url))
+                        : undefined,
+                },
+            });
         }
 
         return NextResponse.json({ ok: true });

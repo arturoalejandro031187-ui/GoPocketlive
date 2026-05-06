@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "885474962346",
+    "project_id": "gopocket-mensajes",
+    "storage_bucket": "gopocket-mensajes.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:885474962346:android:b176389e0bc926101259d3",
+        "android_client_info": {
+          "package_name": "com.gopocket.mensajes"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAGFzqDH1MKaflyVtkk0diIpSf-gyjghng"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

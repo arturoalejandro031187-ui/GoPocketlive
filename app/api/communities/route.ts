@@ -15,10 +15,28 @@ async function getUser(req: NextRequest) {
     return user;
 }
 
-/** GET ?suggested=1 — públicas recientes. GET ?mine=1 — comunidades del usuario (auth). */
+/** GET ?suggested=1 — públicas recientes. GET ?mine=1 — comunidades del usuario (auth). GET ?created=1 — comunidades creadas por el usuario (auth). GET ?browse=1 — todas las públicas (orden por nombre, límite). */
 export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const db = supabaseAdminLive();
+
+    if (searchParams.get('browse') === '1') {
+        const limit = Math.min(500, Math.max(1, parseInt(searchParams.get('limit') || '300', 10) || 300));
+        const { data, error } = await db
+            .from('communities')
+            .select('id, name, description, cover_url, privacy, created_at')
+            .eq('privacy', 'public')
+            .order('name', { ascending: true })
+            .limit(limit);
+        if (error) {
+            const m = (error.message || '').toLowerCase();
+            if (m.includes('does not exist') || m.includes('relation')) {
+                return NextResponse.json({ communities: [] });
+            }
+            return NextResponse.json({ error: error.message }, { status: 500 });
+        }
+        return NextResponse.json({ communities: data || [] });
+    }
 
     if (searchParams.get('suggested') === '1') {
         const limit = Math.min(24, Math.max(1, parseInt(searchParams.get('limit') || '12', 10) || 12));
@@ -66,7 +84,27 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({ communities: list });
     }
 
-    return NextResponse.json({ error: 'Usa ?suggested=1 o ?mine=1' }, { status: 400 });
+    if (searchParams.get('created') === '1') {
+        const user = await getUser(req);
+        if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+        const limit = Math.min(100, Math.max(1, parseInt(searchParams.get('limit') || '50', 10) || 50));
+        const { data, error } = await db
+            .from('communities')
+            .select('id, name, description, cover_url, privacy, created_at')
+            .eq('creator_id', user.id)
+            .order('created_at', { ascending: false })
+            .limit(limit);
+        if (error) {
+            const m = (error.message || '').toLowerCase();
+            if (m.includes('does not exist') || m.includes('relation')) {
+                return NextResponse.json({ communities: [] });
+            }
+            return NextResponse.json({ error: error.message }, { status: 500 });
+        }
+        return NextResponse.json({ communities: data || [] });
+    }
+
+    return NextResponse.json({ error: 'Usa ?suggested=1, ?mine=1, ?created=1 o ?browse=1' }, { status: 400 });
 }
 
 export async function POST(req: NextRequest) {

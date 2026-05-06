@@ -26,7 +26,7 @@ function hostnameAllowedForInternalPreview(host: string): boolean {
     return false;
 }
 
-/** Rutas donde `?post=` enlaza a una publicación del feed. */
+/** Rutas donde `?post=` o `/perfil/.../p/{id}` enlazan a una publicación. */
 function pathAllowsPostDeepLink(pathname: string): boolean {
     const p = (pathname || '/').replace(/\/+$/, '') || '/';
     if (p === '/') return true;
@@ -36,10 +36,29 @@ function pathAllowsPostDeepLink(pathname: string): boolean {
     return false;
 }
 
+function extractPostIdFromGopocketUrl(u: URL): { type: 'post' | 'video'; id: string } | null {
+    const fromQuery = u.searchParams.get('post')?.trim() || '';
+    if (fromQuery && POST_UUID_RE.test(fromQuery)) return { type: 'post', id: fromQuery };
+    
+    const mPost = u.pathname.match(/^\/perfil\/[^/]+\/p\/([^/]+)\/?$/i);
+    if (mPost) {
+        const pid = decodeURIComponent(mPost[1]).trim();
+        if (POST_UUID_RE.test(pid)) return { type: 'post', id: pid };
+    }
+
+    const mVideo = u.pathname.match(/^\/v\/([^/]+)\/?$/i);
+    if (mVideo) {
+        const vid = decodeURIComponent(mVideo[1]).trim();
+        if (POST_UUID_RE.test(vid)) return { type: 'video', id: vid };
+    }
+    
+    return null;
+}
+
 type StoredLp = { title?: string | null; description?: string | null; image?: string | null };
 
 /**
- * Vista previa para enlaces propios (p. ej. /perfil/nick?post=uuid) sin fetchear HTML:
+ * Vista previa para enlaces propios (p. ej. /perfil/nick?post=uuid o /perfil/nick/p/uuid) sin fetchear HTML:
  * el sitio suele devolver shell/login a bots y no hay OG fiable.
  */
 export async function tryBuildGopocketInternalPostLinkPreview(rawUrl: string): Promise<LinkPreviewRecord | null> {
@@ -56,15 +75,45 @@ export async function tryBuildGopocketInternalPostLinkPreview(rawUrl: string): P
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
     if (!hostnameAllowedForInternalPreview(u.hostname)) return null;
 
-    const postId = u.searchParams.get('post')?.trim() || '';
-    if (!postId || !POST_UUID_RE.test(postId)) return null;
-    if (!pathAllowsPostDeepLink(u.pathname)) return null;
+    const extracted = extractPostIdFromGopocketUrl(u);
+    if (!extracted) return null;
+    if (extracted.type === 'post' && !pathAllowsPostDeepLink(u.pathname)) return null;
 
     const db = supabaseAdminLive();
+    
+    if (extracted.type === 'video') {
+        const { data: video, error } = await db
+            .from('user_media_files')
+            .select('id, title, description, thumbnail_url, is_video, user_id, profiles!user_id(full_name, nickname)')
+            .eq('id', extracted.id)
+            .maybeSingle();
+
+        if (error || !video) return null;
+
+        const prof = video.profiles as any;
+        const authorLabel = prof?.full_name || (prof?.nickname ? `@${prof.nickname.replace(/^@+/, '')}` : 'GoPocket Live');
+        
+        const titleBase = video.title?.trim() || (video.is_video ? `Vídeo de ${authorLabel}` : `Audio de ${authorLabel}`);
+        const title = `GoPocket Live · ${snippet(titleBase, 56)}`;
+        
+        const descCore = video.description?.trim() || (video.is_video ? 'Vídeo en GoPocket Live.' : 'Audio en GoPocket Live.');
+        const description = snippet(`${descCore} Canal de ${authorLabel}.`, 160);
+        
+        return {
+            url: first,
+            canonical_url: u.href,
+            title,
+            description,
+            image: video.thumbnail_url || null,
+            site_name: 'GoPocket Live',
+            fetched_at: new Date().toISOString(),
+        };
+    }
+
     const { data: post, error } = await db
         .from('social_posts')
         .select('id, body, images, link_preview, user_id, business_profile_id')
-        .eq('id', postId)
+        .eq('id', extracted.id)
         .maybeSingle();
 
     if (error || !post) return null;

@@ -5,6 +5,8 @@ import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { supabase } from '@/lib/supabase/client';
 import { getNotificationLink } from '@/lib/notifications/getNotificationLink';
+import { notificationAvatarAbsoluteUrl } from '@/lib/notifications/notificationAvatarUrl';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
 
 export type NotificationRow = {
   id: string;
@@ -30,7 +32,7 @@ function formatTime(input: string | null | undefined) {
   if (diffMins < 1) return 'Ahora';
   if (diffMins < 60) return `Hace ${diffMins} min`;
   if (diffHours < 24) return `Hace ${diffHours} h`;
-  if (diffDays < 7) return `Hace ${diffDays} días`;
+  if (diffDays < 7) return diffDays === 1 ? 'Hace 1 día' : `Hace ${diffDays} días`;
   return d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' });
 }
 
@@ -45,15 +47,18 @@ function kind(row: NotificationRow) {
 }
 
 function icon(k: string) {
+  if (['admin_new_registration'].includes(k)) return '🆕';
   if (['new_sale', 'sale_paid'].includes(k)) return '💰';
   if (['payment_approved', 'order_completed'].includes(k)) return '✅';
   if (k === 'payment_rejected') return '⚠️';
   if (['order_shipped', 'order_message', 'order_status'].includes(k)) return '📦';
-  if (['listing_question', 'listing_answer'].includes(k)) return '💬';
+  if (['listing_question', 'listing_answer', 'gomart_listing_question', 'gomart_listing_answer'].includes(k))
+    return '💬';
   if (['support_message', 'support_reply', 'support_new_message'].includes(k)) return '🆘';
   if (['auction_won', 'auction_ended', 'outbid', 'bid_received', 'bid_placed'].includes(k)) return '🔨';
   if (['social_follow'].includes(k)) return '👤';
   if (['social_post_like', 'social_comment_like'].includes(k)) return '❤️';
+  if (['community_join_request'].includes(k)) return '🏘️';
   if (['social_post_comment', 'social_thread_activity'].includes(k)) return '💬';
   if (['dm_new_message'].includes(k)) return '✉️';
   if (['gift_received', 'gifts_ready_withdraw'].includes(k)) return '🎁';
@@ -64,11 +69,15 @@ function icon(k: string) {
 }
 
 function styleByType(k: string) {
+  if (['admin_new_registration'].includes(k)) return 'bg-indigo-50 border-indigo-200 hover:bg-indigo-100 text-indigo-900';
   if (['new_sale', 'sale_paid'].includes(k)) return 'bg-green-50 border-green-200 hover:bg-green-100 text-green-900';
   if (['payment_approved', 'order_completed'].includes(k)) return 'bg-blue-50 border-blue-200 hover:bg-blue-100 text-blue-900';
   if (k === 'payment_rejected') return 'bg-red-50 border-red-200 hover:bg-red-100 text-red-900';
   if (['order_shipped', 'order_message', 'order_status'].includes(k)) return 'bg-purple-50 border-purple-200 hover:bg-purple-100 text-purple-900';
-  if (['listing_question', 'listing_answer'].includes(k)) return 'bg-pink-50 border-pink-200 hover:bg-pink-100 text-pink-900';
+  if (['community_join_request'].includes(k))
+    return 'bg-violet-50 border-violet-200 hover:bg-violet-100 text-violet-900';
+  if (['listing_question', 'listing_answer', 'gomart_listing_question', 'gomart_listing_answer'].includes(k))
+    return 'bg-pink-50 border-pink-200 hover:bg-pink-100 text-pink-900';
   if (['auction_won', 'auction_ended', 'outbid', 'bid_received', 'bid_placed'].includes(k)) return 'bg-amber-50 border-amber-200 hover:bg-amber-100 text-amber-900';
   return 'bg-gray-50 border-gray-200 hover:bg-gray-100 text-gray-900';
 }
@@ -105,6 +114,19 @@ export function NotificationCenter({
   /** Panel en document.body (fixed): evita overflow:hidden del sidebar / stacking contexts. */
   const [panelPos, setPanelPos] = useState<{ top: number; left: number; width: number } | null>(null);
 
+  const fetchWithTimeout = useCallback(
+    async (input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 30000): Promise<Response> => {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(input, { ...init, signal: controller.signal });
+      } finally {
+        window.clearTimeout(timer);
+      }
+    },
+    [],
+  );
+
   const measurePanelPosition = useCallback(() => {
     const trigger = wrapperRef.current;
     if (!trigger || typeof window === 'undefined') return;
@@ -140,7 +162,7 @@ export function NotificationCenter({
           ? `/api/business-profiles/${businessProfileId}/notifications?limit=30&_t=${Date.now()}`
           : `/api/notifications/list?limit=30&_t=${Date.now()}`;
 
-      const res = await fetch(endpoint, {
+      const res = await fetchWithTimeout(endpoint, {
         headers: { authorization: `Bearer ${token}` },
         cache: 'no-store',
       });
@@ -162,7 +184,7 @@ export function NotificationCenter({
     } finally {
       setLoading(false);
     }
-  }, [businessProfileId]);
+  }, [businessProfileId, fetchWithTimeout]);
 
   useEffect(() => {
     if (userIdProp) {
@@ -285,7 +307,7 @@ export function NotificationCenter({
       ? `/api/business-profiles/${businessProfileId}/notifications/mark-read`
       : '/api/notifications/mark-read';
 
-    const res = await fetch(endpoint, {
+    const res = await fetchWithTimeout(endpoint, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: JSON.stringify({ ids }),
@@ -299,7 +321,7 @@ export function NotificationCenter({
     setUnreadCount((c) => Math.max(0, c - ids.length));
     window.dispatchEvent(new CustomEvent('notifications-updated', { detail: { markedRead: true, ids, source: 'notification-center' } }));
     return true;
-  }, [businessProfileId]);
+  }, [businessProfileId, fetchWithTimeout]);
 
   // New function to DELETE notifications
   const deleteNotification = useCallback(async (id: string) => {
@@ -307,12 +329,13 @@ export function NotificationCenter({
     const token = sess.session?.access_token;
     if (!token) return;
 
-    // Optimistic update
-    setRows((prev) => prev.filter((r) => r.id !== id));
-    setUnreadCount((c) => {
-      // If it was unread, decrease count
-      const wasUnread = rows.find(r => r.id === id)?.is_read === false;
-      return wasUnread ? Math.max(0, c - 1) : c;
+    // Optimistic update (sin depender de cierres obsoletos)
+    setRows((prev) => {
+      const target = prev.find((r) => r.id === id);
+      if (target?.is_read === false) {
+        setUnreadCount((c) => Math.max(0, c - 1));
+      }
+      return prev.filter((r) => r.id !== id);
     });
 
     try {
@@ -320,19 +343,17 @@ export function NotificationCenter({
         ? `/api/business-profiles/${businessProfileId}/notifications/delete`
         : '/api/notifications/delete';
 
-      const res = await fetch(endpoint, {
+      const res = await fetchWithTimeout(endpoint, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
         body: JSON.stringify({ ids: [id] }),
       });
       if (!res.ok) throw new Error('Failed to delete');
     } catch (e) {
-      // console.error('Error deleting notification:', e);
-      // Revert if needed, but for now we just log
-      // Ideally we would reload from server
+      logClientUiIssue({ eventType: 'ui_notification_delete_error', details: businessProfileId ? 'business' : 'user' });
       if (userId) void load(userId);
     }
-  }, [userId, load, rows]);
+  }, [userId, load, fetchWithTimeout, businessProfileId]);
 
   const markAllRead = useCallback(async (): Promise<boolean> => {
     const { data: sess } = await supabase.auth.getSession();
@@ -346,18 +367,22 @@ export function NotificationCenter({
     setUnreadCount(0);
     window.dispatchEvent(new CustomEvent('notifications-updated', { detail: { markedRead: true, all: true, source: 'notification-center' } }));
     try {
-      const res = await fetch('/api/notifications/delete', {
+      const endpoint = businessProfileId
+        ? `/api/business-profiles/${businessProfileId}/notifications/delete`
+        : '/api/notifications/delete';
+      const res = await fetchWithTimeout(endpoint, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
         body: JSON.stringify({ ids: allIds }),
       });
       if (!res.ok) throw new Error('delete failed');
     } catch {
+      logClientUiIssue({ eventType: 'ui_notification_delete_all_error', details: businessProfileId ? 'business' : 'user' });
       // If delete fails, reload from server
       if (userId) void load(userId);
     }
     return true;
-  }, [userId, load, rows]);
+  }, [userId, load, rows, fetchWithTimeout, businessProfileId]);
 
   if (hide) return null;
 
@@ -369,14 +394,14 @@ export function NotificationCenter({
         aria-haspopup="true"
         aria-label="Notificaciones"
         onClick={() => setOpen(!open)}
-        className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-gray-500 shadow-sm ring-1 ring-black/5 transition-colors hover:bg-gray-50 hover:text-brand-pink ${triggerClassName}`.trim()}
+        className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-gray-500 shadow-sm ring-1 ring-black/5 transition-colors hover:bg-gray-50 hover:text-[var(--admin-p)] ${triggerClassName}`.trim()}
       >
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
           <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
         </svg>
         {unreadCount > 0 && (
-          <span className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-red-500 text-[10px] font-bold text-white ring-2 ring-white">
+          <span className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-[var(--admin-p)] text-[10px] font-bold text-white ring-2 ring-white">
             {unreadCount > 9 ? '9+' : unreadCount}
           </span>
         )}
@@ -413,7 +438,7 @@ export function NotificationCenter({
               <button
                 type="button"
                 onClick={() => void markAllRead()}
-                className="text-xs font-medium text-brand-pink hover:text-pink-700"
+                className="text-xs font-medium adm-text hover:opacity-90"
               >
                 Marcar leídas
               </button>
@@ -423,7 +448,7 @@ export function NotificationCenter({
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain">
             {loading && rows.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-8 text-gray-400">
-                <div className="h-5 w-5 animate-spin rounded-full border-2 border-gray-300 border-t-brand-pink" />
+                <div className="h-5 w-5 animate-spin rounded-full border-2 border-gray-300 border-t-[var(--admin-p)]" />
               </div>
             ) : rows.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-8 text-center">
@@ -437,62 +462,79 @@ export function NotificationCenter({
                   const ic = icon(k);
                   const link = getNotificationLink(row) || '#';
                   const hasLink = link && link !== '#';
-                  const actorAvatar = (row.data as Record<string, unknown> | null)?.actor_avatar as string | undefined;
-                  const actorName = (row.data as Record<string, unknown> | null)?.actor_name as string | undefined;
-                  const actorInitial = ((actorName || '')[0] || 'U').toUpperCase();
+                  const data = (row.data as Record<string, unknown> | null) || {};
+                  const rawAvatar = typeof data.actor_avatar === 'string' ? data.actor_avatar : '';
+                  const actorAvatar = rawAvatar ? notificationAvatarAbsoluteUrl(rawAvatar) : '';
+                  let actorName = typeof data.actor_name === 'string' ? data.actor_name.trim() : '';
+                  const titleFull = (row.title || '').trim();
+                  if (!actorName && titleFull) {
+                    const m = titleFull.match(/^(.+?)\s+(reaccionó|comentó|respondió|comenzó)\b/);
+                    if (m) actorName = m[1].trim();
+                  }
+                  const actorInitial = ((actorName || titleFull || 'U')[0] || 'U').toUpperCase();
+                  const titleRest =
+                    actorName && titleFull.startsWith(actorName)
+                      ? titleFull.slice(actorName.length).trim()
+                      : actorName
+                        ? titleFull
+                        : '';
 
                   return (
                     <div
                       key={row.id}
-                      className={`group relative flex gap-3 px-4 py-3 transition-colors cursor-pointer ${row.is_read ? 'bg-white hover:bg-gray-50' : 'bg-pink-50/40 hover:bg-pink-50/70'}`}
+                      className={`group relative flex gap-3 px-4 py-3 transition-colors ${row.is_read ? 'bg-white hover:bg-gray-50' : 'bg-pink-50/40 hover:bg-pink-50/70'}`}
                     >
-                      {/* Avatar with kind badge overlay */}
-                      <div className="relative shrink-0 mt-0.5">
-                        {actorAvatar ? (
-                          <img
-                            src={actorAvatar}
-                            alt=""
-                            className="h-11 w-11 rounded-full object-cover ring-2 ring-gray-100"
-                            loading="lazy"
-                          />
-                        ) : (
-                          <div className="flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br from-pink-100 to-pink-200 text-base font-bold text-pink-600 ring-2 ring-pink-100">
-                            {actorInitial}
-                          </div>
-                        )}
-                        <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-white text-xs shadow-sm ring-1 ring-gray-100">
-                          {ic}
-                        </span>
-                        {!row.is_read && (
-                          <span className="absolute -left-0.5 -top-0.5 h-3 w-3 rounded-full bg-pink-500 ring-2 ring-white" />
-                        )}
-                      </div>
+                      <Link
+                        href={hasLink ? link : '#'}
+                        onClick={(e) => {
+                          if (!hasLink) e.preventDefault();
+                          if (!row.is_read) markRead([row.id]);
+                          setOpen(false);
+                        }}
+                        className="flex min-w-0 flex-1 gap-3 text-left"
+                      >
+                        <div className="relative shrink-0 mt-0.5">
+                          {actorAvatar ? (
+                            <img
+                              src={actorAvatar}
+                              alt=""
+                              className="h-11 w-11 rounded-full object-cover ring-2 ring-gray-100"
+                              loading="lazy"
+                            />
+                          ) : (
+                            <div className="flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br from-pink-100 to-pink-200 text-base font-bold text-pink-600 ring-2 ring-pink-100">
+                              {actorInitial}
+                            </div>
+                          )}
+                          <span className="pointer-events-none absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-white text-xs shadow-sm ring-1 ring-gray-100">
+                            {ic}
+                          </span>
+                          {!row.is_read && (
+                            <span className="pointer-events-none absolute -left-0.5 -top-0.5 h-3 w-3 rounded-full bg-pink-500 ring-2 ring-white" />
+                          )}
+                        </div>
 
-                      <div className="flex-1 overflow-hidden">
-                        <Link
-                          href={link}
-                          onClick={() => {
-                            if (!row.is_read) markRead([row.id]);
-                            setOpen(false);
-                          }}
-                          className="block"
-                        >
+                        <div className="min-w-0 flex-1 overflow-hidden">
                           <p className={`text-[13px] leading-snug ${row.is_read ? 'text-gray-600' : 'text-gray-800'}`}>
                             {actorName ? (
                               <>
                                 <strong className={`font-bold ${row.is_read ? 'text-gray-700' : 'text-gray-900'}`}>
                                   {actorName}
                                 </strong>
-                                {' '}
-                                <span>{(row.title || '').replace(actorName, '').trim() || 'te envió una notificación'}</span>
+                                {titleRest ? (
+                                  <>
+                                    {' '}
+                                    <span>{titleRest}</span>
+                                  </>
+                                ) : null}
                               </>
                             ) : (
                               <strong className={`font-bold ${row.is_read ? 'text-gray-700' : 'text-gray-900'}`}>
-                                {row.title || 'Nueva notificación'}
+                                {titleFull || 'Nueva notificación'}
                               </strong>
                             )}
                           </p>
-                          {row.body && (
+                          {row.body && !/^Toca para ver\b/i.test(String(row.body)) && (
                             <p className="mt-0.5 text-xs text-gray-500 line-clamp-2 italic">
                               &ldquo;{row.body}&rdquo;
                             </p>
@@ -503,21 +545,21 @@ export function NotificationCenter({
                             </span>
                             {hasLink && (
                               <span className="text-[11px] font-semibold text-pink-500 group-hover:underline">
-                                Ver →
+                                Abrir publicación →
                               </span>
                             )}
                           </div>
-                        </Link>
-                      </div>
+                        </div>
+                      </Link>
 
-                      {/* Delete Button (visible on hover) */}
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
+                          e.preventDefault();
                           deleteNotification(row.id);
                         }}
-                        className="absolute right-2 top-2 hidden group-hover:flex h-6 w-6 items-center justify-center rounded-full bg-white text-gray-400 shadow-sm ring-1 ring-gray-200 hover:text-red-600 hover:ring-red-200"
+                        className="absolute right-2 top-2 z-10 hidden group-hover:flex h-6 w-6 items-center justify-center rounded-full bg-white text-gray-400 shadow-sm ring-1 ring-gray-200 hover:text-red-600 hover:ring-red-200"
                         title="Eliminar notificación"
                       >
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">

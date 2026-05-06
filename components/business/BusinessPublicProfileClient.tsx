@@ -1,13 +1,12 @@
 'use client';
 
-import { useState, useEffect, useRef, useMemo, useCallback, Suspense } from 'react';
+import { useState, useEffect, useMemo, useCallback, Suspense } from 'react';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
 import { supabase } from '@/lib/supabase/client';
 import { supabaseLive } from '@/lib/supabase/multi-client';
 import {
     Loader2,
-    Camera,
     Users,
     Radio,
     Building2,
@@ -28,6 +27,8 @@ import { MarketingTab } from '@/components/business/MarketingTab';
 import { useBusinessProfile } from '@/hooks/useBusinessProfile';
 import { actingBusinessQueryParam } from '@/lib/social/socialReactionViewer';
 import { useScrollToPostFromQuery } from '@/hooks/useScrollToPostFromQuery';
+import { ProfileSocialCoverBanner, clampCoverFocal } from '@/components/social/ProfileSocialCoverBanner';
+import { LiveSidebarAd } from '@/components/live/LiveSidebarAd';
 
 function NegocioDeepLinkPostScroll() {
     useScrollToPostFromQuery();
@@ -46,6 +47,8 @@ export type BusinessPublicProfileRow = {
     bio: string | null;
     avatar_url: string | null;
     cover_url: string | null;
+    cover_focal_x?: number | null;
+    cover_focal_y?: number | null;
     category: string | null;
     gopocket_seller_id: string | null;
     avatar_ring_color?: string | null;
@@ -80,10 +83,12 @@ export function BusinessPublicProfileClient({ profile }: Props) {
     const [token, setToken] = useState<string | null>(null);
     const [coverUrl, setCoverUrl] = useState<string | null>(profile.cover_url);
     const [coverUploading, setCoverUploading] = useState(false);
+    const [showFocalSlider, setShowFocalSlider] = useState(false);
+    const [coverFocalX, setCoverFocalX] = useState(() => clampCoverFocal(profile.cover_focal_x));
+    const [coverFocalY, setCoverFocalY] = useState(() => clampCoverFocal(profile.cover_focal_y));
     const [posts, setPosts] = useState<any[]>([]);
     const [postsLoading, setPostsLoading] = useState(true);
     const [lives, setLives] = useState<any[]>([]);
-    const coverInputRef = useRef<HTMLInputElement>(null);
     // Follow & Stats
     const [followersCount, setFollowersCount] = useState(0);
     const [isFollowing, setIsFollowing] = useState(false);
@@ -101,9 +106,20 @@ export function BusinessPublicProfileClient({ profile }: Props) {
     const handleSlug = String(profile.handle || '').replace(/^@+/, '');
     const negocioHref = `/negocio/${encodeURIComponent(handleSlug)}`;
 
+    const adShuffleKey = useMemo(
+        () => `${posts.slice(0, 48).map((p: { id: string }) => p.id).join(',')}:${posts.length}`,
+        [posts],
+    );
+
     useEffect(() => {
         setCoverUrl(profile.cover_url);
     }, [profile.cover_url, profile.id]);
+
+    useEffect(() => {
+        if (showFocalSlider) return;
+        setCoverFocalX(clampCoverFocal(profile.cover_focal_x));
+        setCoverFocalY(clampCoverFocal(profile.cover_focal_y));
+    }, [profile.id, profile.cover_focal_x, profile.cover_focal_y, showFocalSlider]);
 
     useEffect(() => {
         setMySub(profile.my_business_subscription ?? null);
@@ -177,27 +193,27 @@ export function BusinessPublicProfileClient({ profile }: Props) {
         [token, profile.id]
     );
 
-    // ── Fetch follow count & status ──────────────────────────────────────
+    // ── Fetch follow count & status (seguidores solo de este negocio) ────
     useEffect(() => {
-        if (!profile.owner_id) return;
+        if (!profile.id) return;
         const fetchFollowData = async () => {
             try {
-                const params = new URLSearchParams({ target_id: profile.owner_id });
-                const { data: sess } = await supabase.auth.getSession();
-                if (sess.session?.user?.id) params.set('viewer_id', sess.session.user.id);
                 const headers: HeadersInit = { cache: 'no-store' };
+                const { data: sess } = await supabase.auth.getSession();
                 const tok = sess.session?.access_token;
                 if (tok) (headers as Record<string, string>).authorization = `Bearer ${tok}`;
-                const res = await fetch(`/api/social/follows?${params}`, { headers });
+                const res = await fetch(`/api/business-profiles/${encodeURIComponent(profile.id)}/follow`, {
+                    headers,
+                });
                 if (res.ok) {
                     const data = await res.json();
-                    setFollowersCount(data.followers ?? 0);
-                    setIsFollowing(data.am_i_following ?? false);
+                    setFollowersCount(data.follower_count ?? 0);
+                    setIsFollowing(data.following ?? false);
                 }
             } catch {}
         };
         fetchFollowData();
-    }, [profile.owner_id, token]);
+    }, [profile.id, token]);
 
     // ── Fetch interactions count (total reactions on business posts) ──────
     useEffect(() => {
@@ -222,23 +238,24 @@ export function BusinessPublicProfileClient({ profile }: Props) {
 
     // ── Toggle Follow ────────────────────────────────────────────────────
     const handleToggleFollow = useCallback(async () => {
-        if (!token || !profile.owner_id || followLoading) return;
+        if (!token || !profile.id || followLoading) return;
         setFollowLoading(true);
         try {
-            const res = await fetch('/api/social/follows', {
+            const res = await fetch(`/api/business-profiles/${encodeURIComponent(profile.id)}/follow`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
-                body: JSON.stringify({ target_id: profile.owner_id }),
+                body: JSON.stringify({}),
             });
             if (res.ok) {
                 const data = await res.json();
                 setIsFollowing(data.following);
-                setFollowersCount(prev => data.following ? prev + 1 : Math.max(0, prev - 1));
+                setFollowersCount((prev) => (data.following ? prev + 1 : Math.max(0, prev - 1)));
             }
-        } catch {} finally {
+        } catch {
+        } finally {
             setFollowLoading(false);
         }
-    }, [token, profile.owner_id, followLoading]);
+    }, [token, profile.id, followLoading]);
 
     useEffect(() => {
         let cancelled = false;
@@ -258,8 +275,7 @@ export function BusinessPublicProfileClient({ profile }: Props) {
         };
     }, []);
 
-    useEffect(() => {
-        let cancelled = false;
+    const reloadBusinessPosts = useCallback(() => {
         setPostsLoading(true);
         const headers: HeadersInit = { cache: 'no-store' };
         if (token) (headers as Record<string, string>).authorization = `Bearer ${token}`;
@@ -267,20 +283,16 @@ export function BusinessPublicProfileClient({ profile }: Props) {
         fetch(`/api/social/posts?businessProfileId=${encodeURIComponent(profile.id)}&page=0${aq}`, { headers })
             .then((r) => r.json())
             .then((data) => {
-                if (cancelled) return;
                 if (Array.isArray(data.posts)) setPosts(data.posts);
                 else setPosts([]);
             })
-            .catch(() => {
-                if (!cancelled) setPosts([]);
-            })
-            .finally(() => {
-                if (!cancelled) setPostsLoading(false);
-            });
-        return () => {
-            cancelled = true;
-        };
+            .catch(() => setPosts([]))
+            .finally(() => setPostsLoading(false));
     }, [profile.id, token, activeBusinessProfile?.id]);
+
+    useEffect(() => {
+        void reloadBusinessPosts();
+    }, [reloadBusinessPosts]);
 
     useEffect(() => {
         if (!profile.owner_id) {
@@ -365,7 +377,7 @@ export function BusinessPublicProfileClient({ profile }: Props) {
             const patch = await fetch(`/api/business-profiles/${profile.id}`, {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
-                body: JSON.stringify({ cover_url: url }),
+                body: JSON.stringify({ cover_url: url, cover_focal_x: 0.5, cover_focal_y: 0.5 }),
             });
             const pj = await patch.json();
             if (!patch.ok) {
@@ -373,6 +385,9 @@ export function BusinessPublicProfileClient({ profile }: Props) {
                 return;
             }
             setCoverUrl(url);
+            setCoverFocalX(0.5);
+            setCoverFocalY(0.5);
+            setShowFocalSlider(false);
         } catch (e: unknown) {
             alert(e instanceof Error ? e.message : 'Error al subir portada');
         } finally {
@@ -387,48 +402,43 @@ export function BusinessPublicProfileClient({ profile }: Props) {
             <Suspense fallback={null}>
                 <NegocioDeepLinkPostScroll />
             </Suspense>
-            <div className="relative w-full aspect-[3/1] max-h-[400px] bg-gradient-to-br from-red-600 via-pink-600 to-orange-500 overflow-hidden">
-                {coverUrl ? (
-                    <img src={coverUrl} alt="Portada" className="w-full h-full object-cover" />
-                ) : (
-                    <div className="w-full h-full flex flex-col items-center justify-center gap-2 select-none">
-                        <Camera className="w-9 h-9 text-white/50" />
-                        <p className="text-white/70 text-xs">1500 × 500 px · JPG, PNG o WebP</p>
-                    </div>
-                )}
-
-                {isOwner && (
-                    <div className="absolute bottom-3 right-4 flex flex-col items-end gap-1">
-                        <input
-                            ref={coverInputRef}
-                            type="file"
-                            accept="image/*"
-                            className="hidden"
-                            onChange={(e) => {
-                                const f = e.target.files?.[0];
-                                if (f) void handleCoverUpload(f);
-                                e.currentTarget.value = '';
-                            }}
-                        />
-                        <button
-                            type="button"
-                            onClick={() => coverInputRef.current?.click()}
-                            disabled={coverUploading || !token}
-                            className="flex items-center gap-1.5 bg-black/50 hover:bg-black/70 backdrop-blur text-white text-xs font-semibold px-3 py-2 rounded-xl border border-white/20 transition-all shadow"
-                        >
-                            {coverUploading ? (
-                                <>
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> Subiendo...
-                                </>
-                            ) : (
-                                <>
-                                    <Camera className="w-3.5 h-3.5" /> {coverUrl ? 'Cambiar portada' : 'Subir portada'}
-                                </>
-                            )}
-                        </button>
-                    </div>
-                )}
-            </div>
+            <ProfileSocialCoverBanner
+                coverUrl={coverUrl}
+                coverFocalX={coverFocalX}
+                coverFocalY={coverFocalY}
+                showControls={Boolean(isOwner && token)}
+                token={token}
+                coverUploading={coverUploading}
+                showFocalSlider={showFocalSlider}
+                onShowFocalSlider={setShowFocalSlider}
+                onFocalLive={(x, y) => {
+                    setCoverFocalX(x);
+                    setCoverFocalY(y);
+                }}
+                onFocalCommit={async (x, y) => {
+                    if (!token || !profile.id) return;
+                    const res = await fetch(`/api/business-profiles/${encodeURIComponent(profile.id)}`, {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
+                        body: JSON.stringify({ cover_focal_x: x, cover_focal_y: y }),
+                    });
+                    if (res.status === 401) {
+                        alert(
+                            'Tu sesión expiró (JWT). Cierra sesión y vuelve a entrar para guardar el encuadre de la portada.'
+                        );
+                        return;
+                    }
+                    if (!res.ok) return;
+                    setCoverFocalX(x);
+                    setCoverFocalY(y);
+                }}
+                onFocalSliderSaved={(x, y) => {
+                    setCoverFocalX(x);
+                    setCoverFocalY(y);
+                }}
+                onCoverFileSelected={handleCoverUpload}
+                businessProfileId={isOwner ? profile.id : null}
+            />
 
             <div className="max-w-7xl mx-auto w-full min-w-0 px-3 py-4 grid grid-cols-1 md:grid-cols-[minmax(0,0.82fr)_minmax(0,2.36fr)] lg:grid-cols-[minmax(0,0.78fr)_minmax(0,2.44fr)_minmax(0,0.78fr)] gap-3 lg:gap-4 items-start">
                 <aside className="hidden lg:flex flex-col gap-3 sticky top-4 min-w-0">
@@ -441,7 +451,7 @@ export function BusinessPublicProfileClient({ profile }: Props) {
                             {wallAvatar ? (
                                 <img src={wallAvatar} alt="" className="h-full w-full object-cover" />
                             ) : (
-                                <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-red-400 to-pink-600 text-lg font-bold text-white">
+                                <div className="flex h-full w-full items-center justify-center adm-gradient-br text-lg font-bold text-white">
                                     {shellInitials(viewedName)}
                                 </div>
                             )}
@@ -544,6 +554,14 @@ export function BusinessPublicProfileClient({ profile }: Props) {
                             }
                         />
                     </div>
+
+                    <LiveSidebarAd
+                        fetchContext="shell"
+                        columnSlots={2}
+                        rotationOffset={0}
+                        shuffleKey={adShuffleKey}
+                        className="w-full shrink-0"
+                    />
                 </aside>
 
                 <main className="flex flex-col gap-3 min-w-0">
@@ -718,11 +736,10 @@ export function BusinessPublicProfileClient({ profile }: Props) {
                                         currentUserName={viewedName}
                                         viewedWallAvatarUrl={profile.avatar_url ?? null}
                                         viewerAvatarRingColor={businessRingKey}
-                                        showCreatorBadgeNextToAuthor={Boolean(
-                                            post.business_profile_id && String(post.business_profile_id) === profile.id
-                                        )}
+                                        showCreatorBadgeNextToAuthor={false}
                                         liveSessionActive={Boolean(post.live_session_id && liveRow)}
                                         liveViewerCount={typeof liveRow?.viewer_count === 'number' ? liveRow.viewer_count : 0}
+                                        onPinnedChange={reloadBusinessPosts}
                                     />
                                 );
                             })}
@@ -821,17 +838,13 @@ export function BusinessPublicProfileClient({ profile }: Props) {
                         </div>
                     )}
 
-                    <div className="bg-gradient-to-br from-red-600 to-pink-600 rounded-2xl p-5 text-white shadow-lg">
-                        <Radio className="w-6 h-6 mb-2 opacity-80" />
-                        <h3 className="font-bold text-sm mb-1">¿Listo para transmitir?</h3>
-                        <p className="text-[11px] opacity-80 mb-3 leading-tight">Inicia tu live y conecta con tu audiencia en tiempo real.</p>
-                        <Link
-                            href="/dashboard/panel"
-                            className="block text-center bg-white/20 hover:bg-white/30 font-bold text-xs py-2 rounded-xl transition-colors border border-white/20"
-                        >
-                            Ir al Panel de Transmisión
-                        </Link>
-                    </div>
+                    <LiveSidebarAd
+                        fetchContext="shell"
+                        columnSlots={2}
+                        rotationOffset={1}
+                        shuffleKey={adShuffleKey}
+                        className="w-full shrink-0"
+                    />
                 </aside>
             </div>
         </div>

@@ -8,6 +8,7 @@ import { endLiveSessionServer } from '@/lib/live/end-session-server';
 import { deleteR2Folder, isR2Configured } from '@/lib/r2.service';
 import { ensureLiveFeedPostForSession } from '@/lib/social/ensureLiveFeedPost';
 import { accessFieldsForSession } from '@/lib/live/session-access';
+import { notifyFollowersOnLiveStart } from '@/lib/live/notifyFollowersOnLiveStart';
 
 // GET: List all live sessions with pagination (from STANDALONE DB)
 export async function GET(req: NextRequest) {
@@ -253,6 +254,16 @@ export async function PATCH(req: NextRequest) {
                     business_profile_id:
                         typeof row.business_profile_id === 'string' ? row.business_profile_id : null,
                 }).catch((e) => console.warn('[PATCH start] ensureLiveFeedPostForSession:', e));
+            }
+
+            try {
+                await notifyFollowersOnLiveStart({
+                    sessionId: session_id,
+                    hostId: session.host_id,
+                    title: session.title,
+                });
+            } catch (e) {
+                console.warn('[PATCH start] notifyFollowersOnLiveStart:', e);
             }
 
             return NextResponse.json({ ok: true, status: 'live' });

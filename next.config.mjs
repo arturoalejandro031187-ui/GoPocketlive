@@ -53,6 +53,18 @@ const nextConfig = {
     ];
   },
 
+  /** YouTube embed (error 153) exige Referer coherente; evita `no-referrer` / `same-origin` globales. */
+  async headers() {
+    return [
+      {
+        source: '/:path*',
+        headers: [
+          { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+        ],
+      },
+    ];
+  },
+
   images: {
     remotePatterns: [
       {
@@ -95,6 +107,14 @@ const nextConfig = {
   experimental: {
     webpackBuildWorker: true,
     serverActions: { bodySizeLimit: '50mb' },
+    /** Tree-shake de iconos: solo se empaquetan los glifos usados (menos JS en el shell). */
+    optimizePackageImports: ['lucide-react'],
+  },
+
+  /** Menos trabajo en el hilo principal en producción (conserva console.error / warn). */
+  compiler: {
+    removeConsole:
+      process.env.NODE_ENV === 'production' ? { exclude: ['error', 'warn'] } : false,
   },
 };
 

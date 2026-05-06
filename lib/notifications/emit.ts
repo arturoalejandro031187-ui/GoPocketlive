@@ -12,7 +12,9 @@
 import { NotificationKind, NOTIFICATION_KINDS } from './kinds';
 import { insertInAppNotification } from './channels/in-app';
 import { sendNotificationEmail } from './channels/email';
+import { sendWebPushToUser } from './channels/web-push';
 import { supabaseAdminLive } from '@/lib/supabase/multi-client';
+import { supabaseAuthAdmin } from '@/lib/supabase/auth-admin';
 
 const PIPELINE_ENABLED = process.env.NOTIFICATIONS_PIPELINE_ENABLED !== 'false';
 
@@ -69,7 +71,17 @@ export async function emitNotification(params: EmitParams): Promise<void> {
         console.error('[emitNotification] in-app failed:', err);
     }
 
-    // Si pipeline está deshabilitado, solo in-app
+    try {
+        await sendWebPushToUser(recipientId, {
+            title: params.title,
+            body: params.body,
+            url: params.linkTo || null,
+        });
+    } catch (err) {
+        console.warn('[emitNotification] web push:', err);
+    }
+
+    // Si pipeline está deshabilitado, solo in-app (+ push arriba)
     if (!PIPELINE_ENABLED) return;
 
     // 2. Email (solo si el kind lo incluye por defecto)
@@ -112,19 +124,91 @@ export async function emitNotificationBatch(
     }
 }
 
+/**
+ * Campana del perfil de empresa (`business_notifications`) + email al dueño.
+ * No escribe en `notifications` del usuario (la campana en modo negocio solo lee `business_notifications`).
+ */
+export async function emitBusinessProfileNotification(params: {
+    businessProfileId: string;
+    ownerUserId: string;
+    kind: NotificationKind;
+    title: string;
+    body: string;
+    linkTo?: string;
+    data?: Record<string, any>;
+    emailHtml?: string;
+    emailSubject?: string;
+}): Promise<void> {
+    const kindConfig = NOTIFICATION_KINDS[params.kind];
+    if (!kindConfig) {
+        console.warn(`[emitBusinessProfileNotification] Unknown kind: ${params.kind}`);
+        return;
+    }
+
+    try {
+        const db = supabaseAdminLive();
+        const dataPayload = {
+            ...(params.data || {}),
+            kind: params.kind,
+            title: params.title,
+            body: params.body,
+            ...(params.linkTo ? { link_to: params.linkTo } : {}),
+        };
+        const { error } = await db.from('business_notifications').insert({
+            business_profile_id: params.businessProfileId,
+            type: params.kind,
+            data: dataPayload,
+            is_read: false,
+        });
+        if (error) console.error('[emitBusinessProfileNotification] insert:', error.message);
+    } catch (err) {
+        console.error('[emitBusinessProfileNotification] insert failed:', err);
+    }
+
+    try {
+        await sendWebPushToUser(params.ownerUserId, {
+            title: params.title,
+            body: params.body,
+            url: params.linkTo || null,
+        });
+    } catch (err) {
+        console.warn('[emitBusinessProfileNotification] web push:', err);
+    }
+
+    if (!PIPELINE_ENABLED) return;
+
+    const channels = kindConfig.defaultChannels;
+    if (!channels.includes('email') || !params.emailHtml) return;
+
+    try {
+        const email = await getUserEmail(params.ownerUserId);
+        if (email) {
+            await sendNotificationEmail({
+                to: email,
+                kind: params.kind,
+                subject: params.emailSubject,
+                html: params.emailHtml,
+                data: params.data,
+            });
+        }
+    } catch (err) {
+        console.error('[emitBusinessProfileNotification] email failed:', err);
+    }
+}
+
 // ── Helpers ────────────────────────────────────────────────────────
 
 async function getUserEmail(userId: string): Promise<string | null> {
     try {
         const db = supabaseAdminLive();
-        const { data, error } = await db
-            .from('profiles')
-            .select('email')
-            .eq('id', userId)
-            .single();
+        const { data } = await db.from('profiles').select('email').eq('id', userId).maybeSingle();
+        const fromProfile = data?.email && String(data.email).includes('@') ? String(data.email).trim() : null;
+        if (fromProfile) return fromProfile;
 
-        if (error || !data?.email) return null;
-        return data.email;
+        const authAdmin = supabaseAuthAdmin();
+        const { data: authData } = await authAdmin.auth.admin.getUserById(userId);
+        const fromAuth = authData?.user?.email?.trim();
+        return fromAuth && fromAuth.includes('@') ? fromAuth : null;
     } catch {
         return null;
     }

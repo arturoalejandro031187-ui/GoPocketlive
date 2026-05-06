@@ -9,4 +9,12 @@ export const EMOJI_PACK_CATALOG: Record<string, { name: string; price_coins: num
     'kawaii-yellow-v1': { name: 'Kawaii Faces', price_coins: 499 },
     'chetitos-pack-v1': { name: 'Pack Chetitos', price_coins: 499 },
     'husky-kawaii-v1': { name: 'Husky Kawaii', price_coins: 350 },
+    'tortuga-kawaii-v1': { name: 'Tortuga Kawaii', price_coins: 350 },
+    'tortuga-kawaii-v2': { name: 'Tortuga Kawaii 2', price_coins: 350 },
+    'dragon-kawaii-v1': { name: 'Dragon Kawaii', price_coins: 350 },
+    'peach-kawaii-v1': { name: 'Peach Kawaii', price_coins: 350 },
+    'gatos-anime-v1': { name: 'Gatos Anime', price_coins: 350 },
+    'mapache-kawaii-v1': { name: 'Mapache Kawaii', price_coins: 350 },
+    'delfin-kawaii-v1': { name: 'Delfin Kawaii', price_coins: 350 },
+    'estrella-kawaii-v1': { name: 'Estrella Kawaii', price_coins: 350 },
 };

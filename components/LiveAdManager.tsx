@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { X, ExternalLink, ChevronLeft, ChevronRight } from 'lucide-react';
+import { AdCreativeMedia } from '@/components/social/AdCreativeMedia';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // LiveAdManager — Ad Display System for GoPocket Live
@@ -137,8 +138,11 @@ export function LiveAdManager({ sessionId }: { sessionId: string }) {
                     {/* Ad Image */}
                     <div className="flex-shrink-0 w-16 h-16 rounded-xl overflow-hidden bg-gray-700 cursor-pointer"
                         onClick={() => handleClick(currentAd)}>
-                        <img src={currentAd.content_url} alt={currentAd.title}
-                            className="w-full h-full object-cover hover:scale-105 transition-transform" />
+                        <AdCreativeMedia
+                            url={currentAd.content_url}
+                            alt={currentAd.title}
+                            className="h-full w-full object-cover hover:scale-105 transition-transform"
+                        />
                     </div>
 
                     {/* Content */}

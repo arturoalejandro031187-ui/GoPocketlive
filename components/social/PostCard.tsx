@@ -44,6 +44,7 @@ import {
     Lock,
     Star,
     Download,
+    Pin,
 } from 'lucide-react';
 import PostGiftPanel from './PostGiftPanel';
 import { PostGiftRanking, type PostGiftRankingEntry } from './PostGiftRanking';
@@ -60,16 +61,21 @@ import { isFacebookVideoEmbedUrl } from '@/lib/utils/facebookVideo';
 import { FacebookVideoEmbed } from '@/components/social/FacebookVideoEmbed';
 import { getSessionComposerAvatarUrl } from '@/lib/social/sessionComposerAvatar';
 import { normalizeAvatarRingColor } from '@/lib/social/profileRingColor';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
 import { ProfileAvatarRingFrame } from '@/components/social/ProfileAvatarRingFrame';
 import { useActiveProfile } from '@/hooks/useBusinessProfile';
+import { useActingCreatorChannel } from '@/hooks/useActingCreatorChannel';
 import { actingBusinessQueryParam } from '@/lib/social/socialReactionViewer';
 import { FeedLiveHlsEmbed, livekitSessionThumbUrl } from '@/components/social/FeedLiveHlsEmbed';
 import {
+    getPostVideoPosterUrl,
     isPostVideoFile,
+    isPostVideoPosterUrl,
     isPostVideoUrl,
     POST_MEDIA_FILE_ACCEPT,
     validatePostAttachmentFile,
 } from '@/lib/social/postAttachmentMedia';
+import { preparePostVideoFileInBrowser } from '@/lib/social/preparePostVideoFileInBrowser';
 import { downloadMediaUrl, filenameFromUrl } from '@/lib/social/downloadUserMedia';
 import { FeedAutoplayVideo } from '@/components/social/FeedAutoplayVideo';
 import { normalizePublicVideoUrl } from '@/lib/storage/normalizeVideoPublicUrl';
@@ -78,19 +84,42 @@ import { LinkPreviewCard } from '@/components/social/LinkPreviewCard';
 import type { LinkPreviewRecord } from '@/lib/link-preview/types';
 import { FormattedText } from '@/components/social/FormattedText';
 import { PostFeedMediaUnavailable } from '@/components/social/PostFeedMediaUnavailable';
+import {
+    buildPublicChannelVideoShareUrl,
+    buildPublicPostShareUrl,
+} from '@/lib/social/buildPublicPostShareUrl';
 
 function PostWallMediaUrl({
     url,
     alt,
     className,
+    posterUrl,
     metrics,
     onStatsUpdate,
+    pinnedHero = false,
+    videoMaxHeightClass = null,
+    onCommentClick,
+    onReportClick,
+    onBlockClick,
+    onDownloadClick,
+    onShareClick,
 }: {
     url: string;
     alt: string;
     className: string;
+    /** Miniatura del vídeo (sidecar en `images`); evita pantalla negra antes del primer frame. */
+    posterUrl?: string | null;
+    /** Vídeo de publicación fijada: más alto para 9:16. */
+    pinnedHero?: boolean;
+    /** Si se define, sustituye el tope de altura del `<video>` (p. ej. `max-h-40` en modal de compartir). */
+    videoMaxHeightClass?: string | null;
     metrics?: { view_count: number; play_count: number } | null;
     onStatsUpdate?: (counts: { view_count: number; play_count: number }) => void;
+    onCommentClick?: () => void;
+    onReportClick?: () => void;
+    onBlockClick?: () => void;
+    onDownloadClick?: () => void;
+    onShareClick?: () => void;
 }) {
     const [imageFailed, setImageFailed] = useState(false);
     const [videoFailed, setVideoFailed] = useState(false);
@@ -105,9 +134,22 @@ function PostWallMediaUrl({
                 <FeedAutoplayVideo
                     url={url}
                     alt={alt}
-                    className={className}
+                    posterUrl={posterUrl}
+                    contentFit="contain"
+                    containMaxHeightClass={
+                        videoMaxHeightClass?.trim()
+                            ? videoMaxHeightClass.trim()
+                            : pinnedHero
+                              ? 'max-h-[min(85vh,720px)]'
+                              : 'max-h-[min(92vh,560px)]'
+                    }
                     onStatsUpdate={onStatsUpdate}
                     onLoadError={() => setVideoFailed(true)}
+                    onCommentClick={onCommentClick}
+                    onReportClick={onReportClick}
+                    onBlockClick={onBlockClick}
+                    onDownloadClick={onDownloadClick}
+                    onShareClick={onShareClick}
                 />
                 {!videoFailed && metrics != null ? (
                     <p className="text-[10px] text-gray-400 mt-1 px-0.5">
@@ -138,6 +180,13 @@ function isStickerPackImageUrl(url: string | null | undefined): boolean {
     }
 }
 
+function stripVideoPosterSidecar(urls: string[]): string[] {
+    if (urls.length < 2) return urls;
+    const first = urls[0] || '';
+    if (!isPostVideoUrl(first)) return urls;
+    return urls.filter((u, i) => !(i > 0 && isPostVideoPosterUrl(u)));
+}
+
 interface Post {
     id: string;
     body: string | null;
@@ -159,6 +208,9 @@ interface Post {
         avatar_ring_color?: string | null;
     } | null;
     communities?: { id: string; name: string; privacy?: string } | null;
+    community_id?: string | null;
+    is_pinned_to_profile?: boolean;
+    pinned_to_profile_at?: string | null;
     is_share?: boolean;
     share_count?: number;
     shared_post_id?: string | null;
@@ -214,6 +266,8 @@ interface Props {
     currentUserId: string | null;
     token: string | null;
     onDelete?: (id: string) => void;
+    /** Tras fijar o quitar fijado: el padre puede volver a cargar el muro para reordenar. */
+    onPinnedChange?: () => void;
     currentUserAvatar?: string | null;
     currentUserName?: string;
     /**
@@ -286,6 +340,22 @@ function timeAgo(date: string) {
 function sameUserId(a: string | null | undefined, b: string | null | undefined) {
     if (a == null || b == null) return false;
     return String(a).toLowerCase() === String(b).toLowerCase();
+}
+
+function userIdFromJwt(token: string | null | undefined): string | null {
+    if (!token || typeof token !== 'string') return null;
+    const parts = token.split('.');
+    if (parts.length < 2 || !parts[1]) return null;
+    try {
+        const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+        const padded = b64.padEnd(Math.ceil(b64.length / 4) * 4, '=');
+        const json = JSON.parse(atob(padded)) as { sub?: unknown; user_id?: unknown };
+        const candidate = typeof json.sub === 'string' ? json.sub : typeof json.user_id === 'string' ? json.user_id : '';
+        const trimmed = candidate.trim();
+        return trimmed.length > 0 ? trimmed : null;
+    } catch {
+        return null;
+    }
 }
 
 /** Comentario automático al enviar regalo / donación GoCoins: no mostrar imagen adjunta. */
@@ -372,9 +442,9 @@ function PostCardDeepLinkBridge({
                 window.clearInterval(iv);
                 scrolledRef.current = key;
                 el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                el.classList.add('ring-2', 'ring-pink-500', 'ring-offset-1', 'rounded-xl');
+                el.classList.add('ring-2', 'ring-[color:var(--admin-p)]', 'ring-offset-1', 'rounded-xl');
                 window.setTimeout(() => {
-                    el.classList.remove('ring-2', 'ring-pink-500', 'ring-offset-1', 'rounded-xl');
+                    el.classList.remove('ring-2', 'ring-[color:var(--admin-p)]', 'ring-offset-1', 'rounded-xl');
                 }, 2800);
             } else if (tries > 80) {
                 window.clearInterval(iv);
@@ -400,23 +470,40 @@ export default function PostCard({
     liveSessionActive = false,
     liveViewerCount = 0,
     viewerCommunityRole = null,
+    onPinnedChange,
 }: Props) {
+    const rootRef = useRef<HTMLElement | null>(null);
+    const sentViewRef = useRef(false);
     const { activeBusinessProfile, businessProfiles } = useActiveProfile();
+    const actingChannel = useActingCreatorChannel();
     const activeBusinessId = activeBusinessProfile?.id;
+    /** Comentarios: empresa obliga `business_profile_id`; si no, canal activo; si no, perfil personal. */
+    const commentChannelId =
+        !activeBusinessId && actingChannel?.id && typeof actingChannel.id === 'string'
+            ? actingChannel.id
+            : null;
 
     const [localPost, setLocalPost] = useState(initialPost);
+    const effectiveCurrentUserId = useMemo(
+        () => currentUserId || userIdFromJwt(token),
+        [currentUserId, token]
+    );
     useEffect(() => {
         setLocalPost((prev) => ({
             ...prev,
             live_session_is_live: initialPost.live_session_is_live,
             live_session_thumbnail_url: initialPost.live_session_thumbnail_url,
             live_session_viewer_count: initialPost.live_session_viewer_count,
+            is_pinned_to_profile: initialPost.is_pinned_to_profile,
+            pinned_to_profile_at: initialPost.pinned_to_profile_at,
         }));
     }, [
         initialPost.id,
         initialPost.live_session_is_live,
         initialPost.live_session_thumbnail_url,
         initialPost.live_session_viewer_count,
+        initialPost.is_pinned_to_profile,
+        initialPost.pinned_to_profile_at,
     ]);
 
     const [liked, setLiked] = useState(localPost.liked_by_me);
@@ -444,6 +531,8 @@ export default function PostCard({
     const commentFileRef = useRef<HTMLInputElement>(null);
     const commentInputRef = useRef<HTMLInputElement>(null);
     const commentEmojiPopoverRef = useRef<HTMLDivElement>(null);
+    const shareQuoteInputRef = useRef<HTMLTextAreaElement>(null);
+    const shareEmojiPopoverRef = useRef<HTMLDivElement>(null);
     
     const {
         showMenu: showMentionMenu,
@@ -464,10 +553,17 @@ export default function PostCard({
     ];
 
     const [imgIdx, setImgIdx] = useState(0);
-    const validImages = (localPost.images || []).filter((url): url is string => typeof url === 'string' && url.trim().length > 0);
-    const sharedValidImages = (localPost.shared_post?.images || []).filter(
+    const rawPostImages = (localPost.images || []).filter(
         (url): url is string => typeof url === 'string' && url.trim().length > 0,
     );
+    const validImages = stripVideoPosterSidecar(rawPostImages);
+    const pinnedMediaHero = Boolean(
+        localPost.is_pinned_to_profile && validImages.length > 0 && !localPost.is_share,
+    );
+    const rawSharedImages = (localPost.shared_post?.images || []).filter(
+        (url): url is string => typeof url === 'string' && url.trim().length > 0,
+    );
+    const sharedValidImages = stripVideoPosterSidecar(rawSharedImages);
     const [sharedImgIdx, setSharedImgIdx] = useState(0);
     const swipeStartXRef = useRef<number | null>(null);
     const sharedSwipeStartXRef = useRef<number | null>(null);
@@ -522,6 +618,7 @@ export default function PostCard({
             : validImages[0] ?? null;
 
     const [menuOpen, setMenuOpen] = useState(false);
+    const [pinBusy, setPinBusy] = useState(false);
     const [expandBody, setExpandBody] = useState(false);
     const MAX_COLLAPSED_CHARS = 300;
     const [showShare, setShowShare] = useState(false);
@@ -532,6 +629,7 @@ export default function PostCard({
     const [shareCommunitiesLoading, setShareCommunitiesLoading] = useState(false);
     const [selectedShareCommunityId, setSelectedShareCommunityId] = useState('');
     const [shareQuoteText, setShareQuoteText] = useState('');
+    const [shareShowEmojis, setShareShowEmojis] = useState(false);
     const [isSharingPost, setIsSharingPost] = useState(false);
     const [showGiftPanel, setShowGiftPanel] = useState(false);
     const [showReportModal, setShowReportModal] = useState(false);
@@ -554,6 +652,50 @@ export default function PostCard({
         }>
     >([]);
     const [giftRanking, setGiftRanking] = useState<PostGiftRankingEntry[]>([]);
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const node = rootRef.current;
+        if (!node) return;
+        const obs = new IntersectionObserver(
+            (entries) => {
+                const e = entries[0];
+                if (!e || sentViewRef.current) return;
+                if (!(e.isIntersecting && e.intersectionRatio >= 0.6)) return;
+                sentViewRef.current = true;
+                const sidKey = 'gp_analytics_sid';
+                let sid = '';
+                try {
+                    sid = sessionStorage.getItem(sidKey) || '';
+                    if (!sid) {
+                        sid = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+                        sessionStorage.setItem(sidKey, sid);
+                    }
+                } catch {
+                    sid = '';
+                }
+                const payload = {
+                    post_id: localPost.id,
+                    page_path: window.location.pathname,
+                    page_url: window.location.href,
+                    referrer_url: document.referrer || null,
+                    session_id: sid || null,
+                };
+                void fetch('/api/analytics/post-view', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...(token ? { authorization: `Bearer ${token}` } : {}),
+                    },
+                    body: JSON.stringify(payload),
+                    keepalive: true,
+                }).catch(() => {});
+            },
+            { threshold: [0.2, 0.6, 0.85] }
+        );
+        obs.observe(node);
+        return () => obs.disconnect();
+    }, [localPost.id, token]);
 
     const loadPostGifts = useCallback(async () => {
         try {
@@ -579,7 +721,7 @@ export default function PostCard({
         if (!isShareModalOpen || !token) return;
         let cancelled = false;
         setShareCommunitiesLoading(true);
-        void fetch('/api/communities?mine=1', {
+        void fetchWithTimeout('/api/communities?mine=1', {
             headers: { authorization: `Bearer ${token}` },
         })
             .then((r) => r.json())
@@ -599,6 +741,10 @@ export default function PostCard({
         };
     }, [isShareModalOpen, token]);
 
+    useEffect(() => {
+        if (!isShareModalOpen) setShareShowEmojis(false);
+    }, [isShareModalOpen]);
+
     const [commentMenu, setCommentMenu] = useState<{ id: string; top: number; left: number } | null>(null);
     const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
     const [editCommentDraft, setEditCommentDraft] = useState('');
@@ -610,7 +756,7 @@ export default function PostCard({
      * Así evitamos mostrar la foto del dueño del post/muro si el padre pasó mal la URL.
      */
     useEffect(() => {
-        if (!token || !currentUserId) {
+        if (!token || !effectiveCurrentUserId) {
             setSelfCommentAvatarUrl(null);
             return;
         }
@@ -621,47 +767,121 @@ export default function PostCard({
         return () => {
             cancelled = true;
         };
-    }, [token, currentUserId]);
+    }, [token, effectiveCurrentUserId]);
 
     // Edit states
     const [isEditing, setIsEditing] = useState(false);
     const [editBody, setEditBody] = useState('');
     const [editImages, setEditImages] = useState<{ id: string; url?: string; file?: File; preview?: string }[]>([]);
+    const [editVideoNotice, setEditVideoNotice] = useState<string | null>(null);
+    const [editMediaBusy, setEditMediaBusy] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
     const editFileRef = useRef<HTMLInputElement>(null);
+    const editPreviewUrlsRef = useRef<Set<string>>(new Set());
 
     const displayName = localPost.profiles?.nickname || localPost.profiles?.full_name || 'Usuario';
     const initial = displayName[0]?.toUpperCase() || 'U';
     const canModeratePost = useMemo(() => {
-        if (!currentUserId) return false;
-        if (sameUserId(currentUserId, localPost.user_id)) return true;
+        if (!effectiveCurrentUserId) return false;
+        if (sameUserId(effectiveCurrentUserId, localPost.user_id)) return true;
         if (viewerCommunityRole === 'admin' || viewerCommunityRole === 'moderator') return true;
         const bid = localPost.business_profile_id;
         if (!bid) return false;
         const bLower = String(bid).toLowerCase();
         return businessProfiles.some((p) => String(p.id).toLowerCase() === bLower);
-    }, [currentUserId, localPost.user_id, localPost.business_profile_id, businessProfiles, viewerCommunityRole]);
+    }, [effectiveCurrentUserId, localPost.user_id, localPost.business_profile_id, businessProfiles, viewerCommunityRole]);
+    const hasCommunityWall =
+        (localPost.community_id != null && String(localPost.community_id).trim() !== '') ||
+        (localPost.communities?.id != null && String(localPost.communities.id).trim() !== '');
+    const canToggleProfilePin = canModeratePost && !hasCommunityWall;
     const trimmedParent = (currentUserAvatar && String(currentUserAvatar).trim()) || '';
     const trimmedWall = (viewedWallAvatarUrl && String(viewedWallAvatarUrl).trim()) || '';
     const parentAvatarLeakedWall =
         Boolean(trimmedWall && trimmedParent && trimmedParent === trimmedWall);
     const safeParentAvatar = parentAvatarLeakedWall ? '' : trimmedParent;
-    const commentComposerAvatar = selfCommentAvatarUrl || safeParentAvatar || null;
+    const commentComposerAvatar = useMemo(() => {
+        if (activeBusinessProfile?.avatar_url) return String(activeBusinessProfile.avatar_url).trim() || null;
+        if (actingChannel?.avatar_url) return String(actingChannel.avatar_url).trim() || null;
+        return selfCommentAvatarUrl || safeParentAvatar || null;
+    }, [
+        activeBusinessProfile?.avatar_url,
+        actingChannel?.avatar_url,
+        selfCommentAvatarUrl,
+        safeParentAvatar,
+    ]);
+    const composerCommentRingColor = normalizeAvatarRingColor(
+        activeBusinessProfile?.avatar_ring_color ?? (actingChannel ? 'pink' : viewerAvatarRingColor),
+    );
+    const composerCommentProfileHref = activeBusinessProfile
+        ? `/negocio/${encodeURIComponent(String(activeBusinessProfile.handle || '').replace(/^@+/, ''))}`
+        : actingChannel?.owner_id
+          ? `/canal/${encodeURIComponent(actingChannel.owner_id)}`
+          : effectiveCurrentUserId
+            ? `/perfil/${encodeURIComponent(effectiveCurrentUserId)}`
+            : '#';
+    const composerCommentLabel = activeBusinessProfile
+        ? `Comentando como ${activeBusinessProfile.name}`
+        : actingChannel
+          ? `Comentando como canal · ${actingChannel.display_name?.trim() || 'Mi canal'}`
+          : 'Comentando con tu perfil personal';
     const rawNickname = localPost.profiles?.nickname?.replace(/^@+/, '');
     /** Perfil personal: UUID en la URL (misma ruta que «Perfil público» en el menú) para navegación directa. */
     const isBizAuthor = Boolean((localPost.profiles as { is_business?: boolean } | null)?.is_business);
     const profilePathId = isBizAuthor ? (rawNickname || '') : (localPost.user_id || rawNickname || '');
+    const publicPostShareUrl = useMemo(
+        () => buildPublicPostShareUrl(profilePathId, localPost.id),
+        [profilePathId, localPost.id],
+    );
     const authorProfileHref = isBizAuthor
         ? `/negocio/${encodeURIComponent(rawNickname || '')}`
         : `/perfil/${encodeURIComponent(profilePathId)}`;
     const authorRingColorKey = normalizeAvatarRingColor(localPost.profiles?.avatar_ring_color);
     const sharedAuthorRingColorKey = normalizeAvatarRingColor(localPost.shared_post?.profiles?.avatar_ring_color);
 
+    /** Evita UI congelada: ningún fetch de edición/subida debe quedar pendiente indefinidamente. */
+    const fetchWithTimeout = useCallback(
+        async (input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 45000): Promise<Response> => {
+            const controller = new AbortController();
+            const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+            try {
+                return await fetch(input, { ...init, signal: controller.signal });
+            } finally {
+                window.clearTimeout(timer);
+            }
+        },
+        [],
+    );
+
+    /** Libera URLs temporales para no acumular memoria en móvil al editar varias veces. */
+    const revokeEditPreviewUrls = useCallback((list: Array<{ preview?: string }>) => {
+        for (const item of list) {
+            if (item.preview) URL.revokeObjectURL(item.preview);
+        }
+    }, []);
+
+    useEffect(() => {
+        const next = new Set<string>();
+        for (const item of editImages) {
+            if (item.preview) next.add(item.preview);
+        }
+        for (const prevUrl of editPreviewUrlsRef.current) {
+            if (!next.has(prevUrl)) URL.revokeObjectURL(prevUrl);
+        }
+        editPreviewUrlsRef.current = next;
+    }, [editImages]);
+
+    useEffect(() => {
+        return () => {
+            for (const url of editPreviewUrlsRef.current) URL.revokeObjectURL(url);
+            editPreviewUrlsRef.current.clear();
+        };
+    }, []);
+
     const togglePostLike = async () => {
         if (!token || likePending) return;
         setLikePending(true);
         try {
-            const res = await fetch('/api/social/reactions', {
+            const res = await fetchWithTimeout('/api/social/reactions', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
                 body: JSON.stringify({
@@ -685,6 +905,9 @@ export default function PostCard({
                 setLiked(true);
                 if (!data.already_liked) setLikeCount((c) => c + 1);
             }
+        } catch {
+            logClientUiIssue({ eventType: 'ui_post_like_error', details: `post:${localPost.id}` });
+            alert('Error de red al reaccionar.');
         } finally {
             setLikePending(false);
         }
@@ -731,7 +954,7 @@ export default function PostCard({
     }, [commentMenu, commentsOrderedFlat]);
 
     const commentMenuIsOwn = Boolean(
-        commentMenuRow && currentUserId && sameUserId(currentUserId, commentMenuRow.user_id) && !commentMenuRow.business_profile_id
+        commentMenuRow && effectiveCurrentUserId && sameUserId(effectiveCurrentUserId, commentMenuRow.user_id),
     );
     const commentMenuCanDelete = commentMenuIsOwn || canModeratePost;
 
@@ -739,7 +962,7 @@ export default function PostCard({
         if (!token || !canReactToCommentId(commentId) || commentLikePending[commentId]) return;
         setCommentLikePending((p) => ({ ...p, [commentId]: true }));
         try {
-            const res = await fetch('/api/social/comment-reactions', {
+            const res = await fetchWithTimeout('/api/social/comment-reactions', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
                 body: JSON.stringify({
@@ -784,11 +1007,18 @@ export default function PostCard({
         setLoadingComments(true);
         try {
             const q = actingBusinessQueryParam(activeBusinessId ?? null);
-            const res = await fetch(`/api/social/comments?post_id=${encodeURIComponent(localPost.id)}${q}`, {
+            const res = await fetchWithTimeout(`/api/social/comments?post_id=${encodeURIComponent(localPost.id)}${q}`, {
                 headers: token ? { authorization: `Bearer ${token}` } : undefined,
             });
-            const data = await res.json();
+            const data = await res.json().catch(() => ({} as { comments?: unknown[]; error?: string }));
+            if (!res.ok) {
+                alert((data as { error?: string }).error || 'No se pudieron cargar los comentarios.');
+                return;
+            }
             setComments(data.comments || []);
+        } catch {
+            logClientUiIssue({ eventType: 'ui_load_comments_error', details: `post:${localPost.id}` });
+            alert('Error de red al cargar comentarios.');
         } finally {
             setLoadingComments(false);
         }
@@ -825,12 +1055,19 @@ export default function PostCard({
             } else if (commentImage?.kind === 'file') {
                 const formData = new FormData();
                 formData.append('files', commentImage.file);
-                const uploadRes = await fetch('/api/social/upload', {
+                const uploadRes = await fetchWithTimeout('/api/social/upload', {
                     method: 'POST',
                     headers: { authorization: `Bearer ${token}` },
                     body: formData,
                 });
                 const uploadJson = await uploadRes.json().catch(() => ({}));
+                if (!uploadRes.ok) {
+                    alert(
+                        (uploadJson as { error?: string }).error ||
+                            'No se pudo subir la imagen del comentario.'
+                    );
+                    return;
+                }
                 if (uploadJson.urls && uploadJson.urls.length > 0) {
                     imageUrl = uploadJson.urls[0];
                 } else {
@@ -842,14 +1079,15 @@ export default function PostCard({
                 }
             }
 
-            const res = await fetch('/api/social/comments', {
+            const res = await fetchWithTimeout('/api/social/comments', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
                 body: JSON.stringify({
                     post_id: localPost.id,
                     body: newComment.trim(),
                     image_url: imageUrl,
-                    business_profile_id: activeBusinessId,
+                    business_profile_id: activeBusinessId ?? null,
+                    ...(commentChannelId ? { channel_id: commentChannelId } : {}),
                     ...(replyingTo?.id ? { parent_comment_id: replyingTo.id } : {}),
                 }),
             });
@@ -866,6 +1104,9 @@ export default function PostCard({
             } else {
                 alert((data as { error?: string }).error || 'Error publicando comentario');
             }
+        } catch {
+            logClientUiIssue({ eventType: 'ui_submit_comment_error', details: `post:${localPost.id}` });
+            alert('Error de red al publicar comentario.');
         } finally {
             setCommentUploading(false);
         }
@@ -875,7 +1116,7 @@ export default function PostCard({
         if (!token) return;
         setCommentMenu(null);
         if (!confirm('¿Eliminar este comentario?')) return;
-        const res = await fetch(`/api/social/comments?id=${encodeURIComponent(commentId)}`, {
+        const res = await fetchWithTimeout(`/api/social/comments?id=${encodeURIComponent(commentId)}`, {
             method: 'DELETE',
             headers: { authorization: `Bearer ${token}` },
         });
@@ -911,7 +1152,7 @@ export default function PostCard({
         }
         setSavingCommentId(commentId);
         try {
-            const res = await fetch('/api/social/comments', {
+            const res = await fetchWithTimeout('/api/social/comments', {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
                 body: JSON.stringify({ id: commentId, body: editCommentDraft }),
@@ -961,7 +1202,6 @@ export default function PostCard({
                 input.setSelectionRange(newPos, newPos);
             }, 10);
         }
-        setShowEmojis(false);
     };
 
 
@@ -991,6 +1231,84 @@ export default function PostCard({
         setTimeout(() => commentInputRef.current?.focus(), 50);
     };
 
+    const toggleProfilePin = async () => {
+        if (!token || !canToggleProfilePin || pinBusy) return;
+        const next = !localPost.is_pinned_to_profile;
+        setPinBusy(true);
+        try {
+            const res = await fetch(`/api/social/posts/${localPost.id}`, {
+                method: 'PATCH',
+                headers: { authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    is_pinned_to_profile: next,
+                    expected_updated_at: localPost.updated_at || localPost.created_at,
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                alert((data as { error?: string }).error || 'No se pudo actualizar el fijado');
+                return;
+            }
+            setLocalPost((p) => ({
+                ...p,
+                is_pinned_to_profile: next,
+                pinned_to_profile_at: next ? (data as { updated_at?: string }).updated_at ?? new Date().toISOString() : null,
+                updated_at: (data as { updated_at?: string }).updated_at ?? p.updated_at,
+            }));
+            setMenuOpen(false);
+            onPinnedChange?.();
+        } catch {
+            alert('Error de red al fijar la publicación');
+        } finally {
+            setPinBusy(false);
+        }
+    };
+
+    const uploadPostVideoDirectToR2ForEdit = async (file: File): Promise<string> => {
+        if (!token) throw new Error('Sesión no válida para subir video.');
+        const initRes = await fetchWithTimeout('/api/social/upload/direct/init', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+                filename: file.name,
+                mimeType: file.type,
+                size: file.size,
+            }),
+        });
+        const initData = await initRes.json().catch(() => ({} as any));
+        if (!initRes.ok || !initData?.uploadUrl || !initData?.key) {
+            throw new Error(initData?.error || `No se pudo iniciar subida de ${file.name}`);
+        }
+
+        const putRes = await fetchWithTimeout(String(initData.uploadUrl), {
+            method: 'PUT',
+            headers: {
+                'Content-Type': (initData.contentType as string) || file.type || 'application/octet-stream',
+            },
+            body: file,
+        }, 90000);
+        if (!putRes.ok) {
+            throw new Error(`R2 rechazó ${file.name} (${putRes.status})`);
+        }
+
+        const doneRes = await fetchWithTimeout('/api/social/upload/direct/complete', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ key: initData.key }),
+        });
+        const doneData = await doneRes.json().catch(() => ({} as any));
+        if (!doneRes.ok || !doneData?.url) {
+            throw new Error(doneData?.error || `No se pudo confirmar subida de ${file.name}`);
+        }
+        return String(doneData.url);
+    };
+
     const handleDelete = async () => {
         if (!token || !canModeratePost) return;
         if (!confirm('¿Eliminar esta publicación?')) return;
@@ -1017,11 +1335,13 @@ export default function PostCard({
         setMenuOpen(false);
         setEditBody(localPost.body || '');
         setEditImages((localPost.images || []).map(url => ({ id: Math.random().toString(), url })));
+        setEditVideoNotice(null);
         setIsEditing(true);
     };
 
     const saveEdit = async () => {
         if (!token) return;
+        if (isSaving) return;
         const text = editBody.trim();
         if (!text && editImages.length === 0) return alert('El post no puede estar vacío');
         if (editImages.length > 15) return alert('Máximo 15 archivos permitidos');
@@ -1034,20 +1354,24 @@ export default function PostCard({
                 if (img.url) {
                     finalImageUrls.push(img.url);
                 } else if (img.file) {
-                    const formData = new FormData();
-                    formData.append('files', img.file);
-                    formData.append('purpose', 'post');
-                    const uploadRes = await fetch('/api/social/upload', {
-                        method: 'POST',
-                        headers: { authorization: `Bearer ${token}` },
-                        body: formData
-                    });
-                    const d = await uploadRes.json();
-                    if (d.urls?.length > 0) finalImageUrls.push(d.urls[0]);
+                    if (isPostVideoFile(img.file)) {
+                        finalImageUrls.push(await uploadPostVideoDirectToR2ForEdit(img.file));
+                    } else {
+                        const formData = new FormData();
+                        formData.append('files', img.file);
+                        formData.append('purpose', 'post');
+                        const uploadRes = await fetchWithTimeout('/api/social/upload', {
+                            method: 'POST',
+                            headers: { authorization: `Bearer ${token}` },
+                            body: formData
+                        });
+                        const d = await uploadRes.json().catch(() => ({} as any));
+                        if (d.urls?.length > 0) finalImageUrls.push(d.urls[0]);
+                    }
                 }
             }
 
-            const res = await fetch(`/api/social/posts/${localPost.id}`, {
+            const res = await fetchWithTimeout(`/api/social/posts/${localPost.id}`, {
                 method: 'PATCH',
                 headers: { authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -1061,10 +1385,16 @@ export default function PostCard({
             if (!res.ok) {
                 alert(data.error || 'Error al guardar');
             } else {
+                revokeEditPreviewUrls(editImages);
                 setLocalPost(prev => ({ ...prev, body: text, images: finalImageUrls, updated_at: data.updated_at }));
+                setEditImages([]);
+                setEditBody('');
                 setIsEditing(false);
+                // En perfil, recargar mantiene el orden "fijados arriba" incluso tras editar.
+                onPinnedChange?.();
             }
         } catch (e) {
+            logClientUiIssue({ eventType: 'ui_save_post_edit_error', details: `post:${localPost.id}` });
             alert('Fallo de red al editar');
         } finally {
             setIsSaving(false);
@@ -1072,36 +1402,78 @@ export default function PostCard({
     };
 
     const handleEditFile = (files: FileList | null) => {
-        if (!files) return;
-        let firstReject: string | null = null;
-        let rejectCount = 0;
-        const added: { id: string; file: File; preview: string }[] = [];
-        for (const f of Array.from(files)) {
-            const err = validatePostAttachmentFile(f);
-            if (err) {
-                rejectCount += 1;
-                if (!firstReject) firstReject = err;
-                continue;
+        void handleEditFileAsync(files);
+    };
+
+    const handleEditFileAsync = async (files: FileList | null) => {
+        if (!files || files.length === 0) return;
+        setEditMediaBusy(true);
+        const editSnapshot = editImages;
+        try {
+            let firstReject: string | null = null;
+            let rejectCount = 0;
+            const added: { id: string; file: File; preview: string }[] = [];
+            const existingVideoCount = editSnapshot.filter(
+                (i) =>
+                    (Boolean(i.file) && isPostVideoFile(i.file!)) ||
+                    (Boolean(i.url?.trim()) && isPostVideoUrl(String(i.url))),
+            ).length;
+            let batchVideoCount = 0;
+
+            for (const f of Array.from(files)) {
+                const err = validatePostAttachmentFile(f);
+                if (err) {
+                    rejectCount += 1;
+                    if (!firstReject) firstReject = err;
+                    continue;
+                }
+                if (isPostVideoFile(f)) {
+                    if (existingVideoCount + batchVideoCount >= 1) {
+                        rejectCount += 1;
+                        if (!firstReject) firstReject = 'Solo se permite un máximo de 1 vídeo por publicación.';
+                        continue;
+                    }
+                    const prepared = await preparePostVideoFileInBrowser(f, setEditVideoNotice);
+                    if (!prepared.ok) {
+                        rejectCount += 1;
+                        if (!firstReject) firstReject = prepared.error;
+                        continue;
+                    }
+                    batchVideoCount += 1;
+                    added.push({
+                        id: Math.random().toString(),
+                        file: prepared.file,
+                        preview: URL.createObjectURL(prepared.file),
+                    });
+                    continue;
+                }
+                added.push({ id: Math.random().toString(), file: f, preview: URL.createObjectURL(f) });
             }
-            added.push({ id: Math.random().toString(), file: f, preview: URL.createObjectURL(f) });
+            if (firstReject) {
+                alert(rejectCount > 1 ? `${firstReject} (${rejectCount} archivos rechazados).` : firstReject);
+            }
+            if (added.length === 0) return;
+            if (editSnapshot.length + added.length > 15) {
+                for (const row of added) {
+                    if (row.preview.startsWith('blob:')) URL.revokeObjectURL(row.preview);
+                }
+                return alert('Máximo 15 archivos permitidos');
+            }
+            setEditImages((prev) => [...prev, ...added]);
+        } finally {
+            setEditMediaBusy(false);
+            if (editFileRef.current) editFileRef.current.value = '';
         }
-        if (firstReject) {
-            alert(rejectCount > 1 ? `${firstReject} (${rejectCount} archivos rechazados).` : firstReject);
-        }
-        if (added.length === 0) return;
-        if (editImages.length + added.length > 15) return alert('Máximo 15 archivos permitidos');
-        setEditImages(prev => [...prev, ...added]);
     };
 
     const copyLink = () => {
-        navigator.clipboard.writeText(`${window.location.origin}/perfil/${encodeURIComponent(profilePathId)}?post=${localPost.id}`);
+        navigator.clipboard.writeText(publicPostShareUrl);
         setShowShare(false);
         alert('Enlace del post copiado al portapapeles');
     };
 
     const shareWhatsApp = () => {
-        const url = `${window.location.origin}/perfil/${encodeURIComponent(profilePathId)}?post=${localPost.id}`;
-        window.open(`https://wa.me/?text=${encodeURIComponent('Mira esta publicación: ' + url)}`);
+        window.open(`https://wa.me/?text=${encodeURIComponent('Mira esta publicación: ' + publicPostShareUrl)}`);
         setShowShare(false);
     };
 
@@ -1115,7 +1487,43 @@ export default function PostCard({
         setSelectedShareCommunityId('');
         setIsShareModalOpen(true);
         setShareQuoteText('');
+        setShareShowEmojis(false);
     };
+
+    const handleShareEmojiPick = (emoji: string) => {
+        const ta = shareQuoteInputRef.current;
+        setShareQuoteText((prev) => {
+            if (!ta) return prev + emoji;
+            const start = ta.selectionStart ?? 0;
+            const end = ta.selectionEnd ?? 0;
+            const next = prev.substring(0, start) + emoji + prev.substring(end);
+            const newPos = start + emoji.length;
+            queueMicrotask(() => {
+                ta.focus();
+                ta.setSelectionRange(newPos, newPos);
+            });
+            return next;
+        });
+    };
+
+    useEffect(() => {
+        if (!shareShowEmojis) return;
+        const onPointerDown = (ev: PointerEvent) => {
+            const root = shareEmojiPopoverRef.current;
+            if (root && !root.contains(ev.target as Node)) {
+                setShareShowEmojis(false);
+            }
+        };
+        const onKeyDown = (ev: KeyboardEvent) => {
+            if (ev.key === 'Escape') setShareShowEmojis(false);
+        };
+        document.addEventListener('pointerdown', onPointerDown, true);
+        document.addEventListener('keydown', onKeyDown, true);
+        return () => {
+            document.removeEventListener('pointerdown', onPointerDown, true);
+            document.removeEventListener('keydown', onKeyDown, true);
+        };
+    }, [shareShowEmojis]);
 
     const submitShareModal = async () => {
         if (!token) return;
@@ -1133,7 +1541,7 @@ export default function PostCard({
         setIsSharingPost(true);
         try {
             if (shareModalMode === 'community') {
-                const res = await fetch('/api/social/posts', {
+                const res = await fetchWithTimeout('/api/social/posts', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
                     body: JSON.stringify({
@@ -1152,7 +1560,7 @@ export default function PostCard({
                     alert(data.error || 'Error al compartir en la comunidad.');
                 }
             } else {
-                const res = await fetch('/api/social/posts', {
+                const res = await fetchWithTimeout('/api/social/posts', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
                     body: JSON.stringify({
@@ -1171,6 +1579,7 @@ export default function PostCard({
                 }
             }
         } catch {
+            logClientUiIssue({ eventType: 'ui_share_post_error', details: `post:${localPost.id}` });
             alert('Ocurrió un error al intentar compartir.');
         } finally {
             setIsSharingPost(false);
@@ -1181,7 +1590,7 @@ export default function PostCard({
          try {
              await navigator.share({
                  title: `Publicación de ${displayName}`,
-                 url: `${window.location.origin}/perfil/${encodeURIComponent(profilePathId)}?post=${localPost.id}`
+                 url: publicPostShareUrl,
              });
          } catch(e) {}
          setShowShare(false);
@@ -1216,9 +1625,17 @@ export default function PostCard({
                 return (
                     <div
                         key={`vid-${i}`}
-                        className="mt-3 relative w-full aspect-video max-h-[min(70vh,520px)] rounded-xl overflow-hidden bg-black shadow-sm flex-shrink-0"
+                        className="mt-3 relative w-full max-h-[min(92vh,600px)] overflow-hidden rounded-xl bg-black shadow-sm flex-shrink-0"
                     >
-                        <FeedAutoplayVideo url={url} alt="vídeo" className="absolute inset-0 h-full w-full object-cover" />
+                        <FeedAutoplayVideo
+                            url={url}
+                            alt="vídeo"
+                            contentFit="contain"
+                            containMaxHeightClass="max-h-[min(92vh,600px)]"
+                            onCommentClick={() => setShowComments(true)}
+                            onReportClick={handleReport}
+                            onBlockClick={() => alert('Función de bloqueo en desarrollo')}
+                        />
                     </div>
                 );
             }
@@ -1238,6 +1655,7 @@ export default function PostCard({
 
     return (
         <article
+            ref={rootRef}
             id={`gp-post-${localPost.id}`}
             className="relative z-0 overflow-visible bg-white rounded-2xl shadow-sm border border-gray-100 hover:shadow-md transition-shadow"
         >
@@ -1265,7 +1683,7 @@ export default function PostCard({
                 </Link>
                 <div className="flex-1 min-w-0">
                     <p className="font-semibold text-sm text-gray-900 flex items-center gap-1.5 flex-wrap min-w-0">
-                        <Link href={authorProfileHref} className="hover:text-[#E91E63] transition-colors shrink-0">
+                        <Link href={authorProfileHref} className="hover:text-[color:var(--admin-p-text)] transition-colors shrink-0">
                             {displayName}
                         </Link>
                         {showCreatorBadgeNextToAuthor ? <ContentCreatorBadgeIcon size="md" /> : null}
@@ -1306,10 +1724,24 @@ export default function PostCard({
                                 <button onClick={startEditing} className="w-full flex items-center gap-2 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50">
                                     <Edit2 className="w-3.5 h-3.5" /> Editar
                                 </button>
-                                <button onClick={handleDelete} className="w-full flex items-center gap-2 px-3 py-2 text-sm text-red-600 hover:bg-red-50 border-t border-gray-100">
+                                {canToggleProfilePin ? (
+                                    <button
+                                        type="button"
+                                        onClick={() => void toggleProfilePin()}
+                                        disabled={pinBusy}
+                                        className="w-full flex items-center gap-2 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 border-t border-gray-100 disabled:opacity-50"
+                                    >
+                                        <Pin className="w-3.5 h-3.5" />{' '}
+                                        {localPost.is_pinned_to_profile ? 'Quitar fijado del perfil' : 'Fijar arriba en el perfil'}
+                                    </button>
+                                ) : null}
+                                <button
+                                    onClick={handleDelete}
+                                    className="adm-danger-item w-full flex items-center gap-2 px-3 py-2 text-sm border-t border-gray-100"
+                                >
                                     <Trash2 className="w-3.5 h-3.5" /> Eliminar
                                 </button>
-                                {token && currentUserId && (
+                                {token && effectiveCurrentUserId && (
                                     <>
                                         {localPost.community_id && (
                                             <button
@@ -1338,7 +1770,7 @@ export default function PostCard({
                             </div>
                         )}
                     </div>
-                ) : token && currentUserId ? (
+                ) : token && effectiveCurrentUserId ? (
                     <div className="relative">
                         <button onClick={() => setMenuOpen(p => !p)} className="p-1.5 hover:bg-gray-100 rounded-full text-gray-400">
                             <MoreHorizontal className="w-4 h-4" />
@@ -1372,6 +1804,15 @@ export default function PostCard({
                     </div>
                 ) : null}
             </div>
+
+            {localPost.is_pinned_to_profile ? (
+                <div className="px-4 pb-2">
+                    <div className="flex items-center gap-2 rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-[11px] text-gray-500">
+                        <Pin className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                        <span>fijado</span>
+                    </div>
+                </div>
+            ) : null}
 
             {/* Modal de Compartir */}
             {isShareModalOpen && (
@@ -1432,17 +1873,17 @@ export default function PostCard({
                                     ) : shareCommunities.length === 0 ? (
                                         <p className="text-sm text-gray-600 leading-snug">
                                             No perteneces a ningún grupo aún.{' '}
-                                            <Link href="/dashboard/comunidades/crear" className="text-pink-600 font-semibold hover:underline">
+                                            <Link href="/dashboard/comunidades/crear" className="adm-text font-semibold hover:underline">
                                                 Crear comunidad
                                             </Link>
                                             {' · '}
-                                            <Link href="/comunidades/crear" className="text-pink-600 font-semibold hover:underline">
+                                            <Link href="/comunidades/crear" className="adm-text font-semibold hover:underline">
                                                 Ver comunidades
                                             </Link>
                                         </p>
                                     ) : (
                                         <select
-                                            className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm font-medium text-gray-900 outline-none focus:ring-2 focus:ring-pink-100"
+                                            className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm font-medium text-gray-900 outline-none focus:ring-2 focus:ring-[color:var(--admin-p-border)]"
                                             value={selectedShareCommunityId}
                                             onChange={(e) => setSelectedShareCommunityId(e.target.value)}
                                             disabled={isSharingPost}
@@ -1458,14 +1899,43 @@ export default function PostCard({
                                 </div>
                             )}
 
-                            {/* Área de texto del usuario (Opcional) */}
-                            <textarea
-                                placeholder="Escribe algo sobre esto... (opcional)"
-                                className="w-full resize-none text-base outline-none text-gray-800 placeholder:text-gray-400 min-h-[80px]"
-                                value={shareQuoteText}
-                                onChange={(e) => setShareQuoteText(e.target.value)}
-                                disabled={isSharingPost}
-                            />
+                            {/* Área de texto del usuario (Opcional) + emojis */}
+                            <div className="rounded-xl border border-gray-200 bg-white focus-within:border-pink-200 focus-within:ring-2 focus-within:ring-pink-100/80 transition-shadow">
+                                <textarea
+                                    ref={shareQuoteInputRef}
+                                    placeholder="Escribe algo sobre esto... (opcional)"
+                                    className="w-full resize-none text-base outline-none text-gray-800 placeholder:text-gray-400 min-h-[80px] px-3 pt-3 pb-2 bg-transparent rounded-t-xl"
+                                    value={shareQuoteText}
+                                    onChange={(e) => setShareQuoteText(e.target.value)}
+                                    disabled={isSharingPost}
+                                />
+                                <div className="flex items-center justify-end gap-1 border-t border-gray-100 px-2 py-1.5 rounded-b-xl bg-gray-50/80">
+                                    <div ref={shareEmojiPopoverRef} className="relative flex items-center justify-center">
+                                        <button
+                                            type="button"
+                                            disabled={isSharingPost}
+                                            onClick={(e) => {
+                                                e.preventDefault();
+                                                e.stopPropagation();
+                                                setShareShowEmojis((v) => !v);
+                                            }}
+                                            className="p-2 text-gray-400 hover:text-amber-500 hover:bg-amber-50 rounded-full transition-colors disabled:opacity-40"
+                                            title="Emojis"
+                                            aria-expanded={shareShowEmojis}
+                                        >
+                                            <Smile className="w-[18px] h-[18px]" />
+                                        </button>
+                                        {shareShowEmojis && (
+                                            <div className="absolute bottom-full right-0 mb-2 z-[120] animate-in zoom-in-95 duration-100">
+                                                <PremiumEmojiPicker
+                                                    onSelectEmoji={handleShareEmojiPick}
+                                                    onSelectSticker={() => setShareShowEmojis(false)}
+                                                />
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+                            </div>
 
                             {/* Preview Cita (Original Post) */}
                             <div className="border border-gray-200 rounded-xl overflow-hidden bg-white shadow-sm flex flex-col">
@@ -1473,9 +1943,19 @@ export default function PostCard({
                                     <ProfileAvatarRingFrame
                                         variant="small"
                                         colorKey={normalizeAvatarRingColor(localPost.profiles?.avatar_ring_color)}
-                                        className="h-6 w-6 text-gray-700 text-[10px] font-bold uppercase shadow-inner"
+                                        className="h-6 w-6 text-gray-700 text-[10px] font-bold uppercase shadow-inner overflow-hidden"
                                     >
-                                        {initial}
+                                        {localPost.profiles?.avatar_url ? (
+                                            <img
+                                                src={localPost.profiles.avatar_url}
+                                                alt=""
+                                                loading="lazy"
+                                                decoding="async"
+                                                className="h-full w-full object-cover"
+                                            />
+                                        ) : (
+                                            initial
+                                        )}
                                     </ProfileAvatarRingFrame>
                                     <span className="text-sm font-bold text-gray-700 inline-flex items-center gap-1.5 flex-wrap">
                                         <span>{displayName}</span>
@@ -1491,6 +1971,8 @@ export default function PostCard({
                                             url={validImages[0]}
                                             alt="vista previa"
                                             className="w-full h-full object-cover"
+                                            videoMaxHeightClass="max-h-40 max-w-full"
+                                            posterUrl={getPostVideoPosterUrl(rawPostImages, validImages[0])}
                                             metrics={videoMetricsForUrl(localPost, validImages[0])}
                                             onStatsUpdate={(c) =>
                                                 setLocalPost((p) => ({
@@ -1502,6 +1984,9 @@ export default function PostCard({
                                                     ),
                                                 }))
                                             }
+                                            onCommentClick={() => setShowComments(true)}
+                                            onReportClick={handleReport}
+                                            onBlockClick={() => alert('Función de bloqueo en desarrollo')}
                                         />
                                         {validImages.length > 1 && (
                                             <div className="absolute right-2 bottom-2 bg-black/60 backdrop-blur text-white text-xs font-bold px-2 py-1 rounded-lg">
@@ -1522,7 +2007,7 @@ export default function PostCard({
                                     (shareModalMode === 'community' &&
                                         (!selectedShareCommunityId || shareCommunities.length === 0))
                                 }
-                                className="w-full sm:w-auto bg-[#E91E63] hover:bg-[#D81B60] active:scale-95 disabled:bg-red-300 disabled:scale-100 text-white font-bold px-8 py-2.5 rounded-xl transition-all shadow-md flex items-center justify-center gap-2"
+                                className="w-full sm:w-auto gom-accent-bg active:scale-95 disabled:opacity-40 disabled:scale-100 text-white font-bold px-8 py-2.5 rounded-xl transition-all shadow-md flex items-center justify-center gap-2"
                             >
                                 {isSharingPost ? (
                                     <><div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> Publicando...</>
@@ -1547,6 +2032,13 @@ export default function PostCard({
                         placeholder="Edita tu publicación..."
                         className="w-full bg-gray-50 border-gray-200 border rounded-xl p-3 text-sm min-h-[100px] outline-none focus:ring-2 focus:ring-red-100 focus:border-red-400 transition-all resize-none"
                     />
+
+                    {editVideoNotice ? (
+                        <div className="flex items-start gap-2 rounded-xl border border-amber-100 bg-amber-50 px-3 py-2.5 text-xs leading-snug text-amber-950">
+                            <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin" aria-hidden />
+                            <span>{editVideoNotice}</span>
+                        </div>
+                    ) : null}
                     
                     {editImages.length > 0 && (
                         <div className="grid grid-cols-2 gap-2">
@@ -1581,14 +2073,34 @@ export default function PostCard({
                     
                     <div className="flex items-center gap-3">
                         <input ref={editFileRef} type="file" accept={POST_MEDIA_FILE_ACCEPT} multiple className="hidden" onChange={e => handleEditFile(e.target.files)} />
-                        <button onClick={() => editFileRef.current?.click()} disabled={editImages.length >= 15} className="flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200 disabled:opacity-50">
-                            <ImageIcon className="w-4 h-4" /> Foto / vídeo
+                        <button
+                            type="button"
+                            onClick={() => editFileRef.current?.click()}
+                            disabled={editImages.length >= 15 || editMediaBusy}
+                            className="flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200 disabled:opacity-50"
+                        >
+                            <ImageIcon className="w-4 h-4" /> {editMediaBusy ? 'Procesando…' : 'Foto / vídeo'}
                         </button>
                         <div className="flex-1" />
-                        <button onClick={() => setIsEditing(false)} className="px-4 py-1.5 text-sm font-medium text-gray-500 hover:bg-gray-100 rounded-lg transition-colors">
+                        <button
+                            type="button"
+                            onClick={() => {
+                                revokeEditPreviewUrls(editImages);
+                                setEditImages([]);
+                                setEditBody('');
+                                setEditVideoNotice(null);
+                                setIsEditing(false);
+                            }}
+                            className="px-4 py-1.5 text-sm font-medium text-gray-500 hover:bg-gray-100 rounded-lg transition-colors"
+                        >
                             Cancelar
                         </button>
-                        <button onClick={saveEdit} disabled={isSaving} className="px-4 py-1.5 bg-red-500 hover:bg-red-600 text-white text-sm font-medium rounded-lg flex items-center gap-2 disabled:opacity-70 transition-colors shadow-sm">
+                        <button
+                            type="button"
+                            onClick={() => void saveEdit()}
+                            disabled={isSaving || editMediaBusy}
+                            className="px-4 py-1.5 bg-red-500 hover:bg-red-600 text-white text-sm font-medium rounded-lg flex items-center gap-2 disabled:opacity-70 transition-colors shadow-sm"
+                        >
                             {isSaving && <Loader2 className="w-4 h-4 animate-spin" />}
                             {isSaving ? 'Guardando...' : 'Guardar Cambios'}
                         </button>
@@ -1610,7 +2122,7 @@ export default function PostCard({
                                         {'… '}
                                         <button
                                             onClick={() => setExpandBody(true)}
-                                            className="text-[#E91E63] font-semibold hover:underline focus:outline-none"
+                                            className="adm-text font-semibold hover:underline focus:outline-none"
                                         >
                                             Seguir Leyendo
                                         </button>
@@ -1659,7 +2171,7 @@ export default function PostCard({
                                            <div className="flex flex-col flex-1 min-w-0">
                                               {(localPost.shared_post.profiles as any)?.is_business ? (
                                                   <>
-                                                      <span className="text-xs font-bold text-gray-800 hover:text-pink-600 transition-colors truncate">
+                                                      <span className="text-xs font-bold text-gray-800 hover:text-[color:var(--admin-p-text)] transition-colors truncate">
                                                           {publicProfileHeadlineName(localPost.shared_post.profiles)}
                                                       </span>
                                                       {localPost.shared_post.profiles?.nickname?.replace(/^@+/, '').trim() ? (
@@ -1670,7 +2182,7 @@ export default function PostCard({
                                                       <span className="text-[9px] text-gray-400 font-medium">Empresa</span>
                                                   </>
                                               ) : (
-                                                  <span className="text-xs font-bold text-gray-800 hover:text-pink-600 transition-colors truncate">
+                                                  <span className="text-xs font-bold text-gray-800 hover:text-[color:var(--admin-p-text)] transition-colors truncate">
                                                       {localPost.shared_post.profiles?.nickname?.replace(/^@+/, '@') ||
                                                           localPost.shared_post.profiles?.full_name}
                                                   </span>
@@ -1699,7 +2211,7 @@ export default function PostCard({
                                            title={
                                                isPostVideoUrl(sharedValidImages[sharedImgIdx])
                                                    ? 'Vídeo: usa el botón descargar'
-                                                   : 'Clic en la imagen para descargar'
+                                                   : 'Clic: descargar · Icono rosa: compartir en GoPocket Live'
                                            }
                                            onClick={(e) => {
                                                if ((e.target as HTMLElement).closest('button')) return;
@@ -1731,6 +2243,10 @@ export default function PostCard({
                                                        ? 'w-full h-[160px] object-contain py-2'
                                                        : 'w-full max-h-[350px] object-cover'
                                                }
+                                               posterUrl={getPostVideoPosterUrl(
+                                                   rawSharedImages,
+                                                   sharedValidImages[sharedImgIdx],
+                                               )}
                                                metrics={videoMetricsForUrl(localPost, sharedValidImages[sharedImgIdx])}
                                                onStatsUpdate={(c) =>
                                                    setLocalPost((p) => ({
@@ -1742,22 +2258,58 @@ export default function PostCard({
                                                        ),
                                                    }))
                                                }
+                                               onCommentClick={() => setShowComments(true)}
+                                               onReportClick={handleReport}
+                                               onBlockClick={() => alert('Función de bloqueo en desarrollo')}
+                                               onDownloadClick={isPostVideoUrl(sharedValidImages[sharedImgIdx]) ? () => {
+                                                   const videoUrl = sharedValidImages[sharedImgIdx];
+                                                   if (videoUrl) void handleDownloadSharedMedia(videoUrl, sharedImgIdx);
+                                               } : undefined}
+                                               onShareClick={isPostVideoUrl(sharedValidImages[sharedImgIdx]) ? () => {
+                                                   const videoUrl = sharedValidImages[sharedImgIdx];
+                                                   const fileIdMatch = videoUrl?.match(/user-videos\/([^\/]+)\//);
+                                                   const fileId = fileIdMatch ? fileIdMatch[1] : null;
+                                                   if (fileId) {
+                                                       const shareUrl = buildPublicChannelVideoShareUrl(fileId);
+                                                       if (navigator.share) {
+                                                           navigator.share({ title: 'GoPocket Live Video', text: 'Mira este vídeo en GoPocket Live', url: shareUrl }).catch(() => {});
+                                                       } else {
+                                                           navigator.clipboard.writeText(shareUrl);
+                                                           alert('Enlace del vídeo copiado al portapapeles');
+                                                       }
+                                                   }
+                                               } : undefined}
                                            />
-                                           {isPostVideoUrl(sharedValidImages[sharedImgIdx]) ? (
+                                           {!isPostVideoUrl(sharedValidImages[sharedImgIdx]) && (
                                                <button
                                                    type="button"
-                                                   className="absolute top-11 right-2 z-20 flex h-9 w-9 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 shadow-md"
-                                                   title="Descargar vídeo"
-                                                   aria-label="Descargar vídeo"
+                                                   className="absolute bottom-14 right-2 z-20 flex h-9 w-9 items-center justify-center rounded-full adm-fab-share"
+                                                   title="Compartir en GoPocket Live"
+                                                   aria-label="Compartir publicación en GoPocket Live"
                                                    onClick={(e) => {
                                                        e.stopPropagation();
-                                                       const u = sharedValidImages[sharedImgIdx];
-                                                       if (u) void handleDownloadSharedMedia(u, sharedImgIdx);
+                                                       const specificUrl = buildPublicPostShareUrl(
+                                                           profilePathSegmentForSharePost(localPost.shared_post!),
+                                                           localPost.shared_post!.id,
+                                                           sharedImgIdx
+                                                       );
+                                                       if (navigator.share) {
+                                                           void navigator
+                                                               .share({
+                                                                   title: 'GoPocket Live',
+                                                                   text: 'Mira esta publicación en GoPocket Live',
+                                                                   url: specificUrl,
+                                                               })
+                                                               .catch(() => {});
+                                                       } else {
+                                                           void navigator.clipboard.writeText(specificUrl);
+                                                           alert('Enlace copiado al portapapeles');
+                                                       }
                                                    }}
                                                >
-                                                   <Download className="h-4 w-4" />
+                                                   <Share2 className="h-4 w-4" />
                                                </button>
-                                           ) : null}
+                                           )}
                                            {sharedValidImages.length > 1 ? (
                                                <>
                                                    <div className="absolute top-2 right-2 bg-black/60 text-white text-[11px] font-semibold px-2 py-1 rounded-full">
@@ -1795,48 +2347,70 @@ export default function PostCard({
                     )}
 
                     {/* Images (Sólo si NO es un Share anidado) */}
-                    {!localPost.is_share && validImages.length > 0 && (
+                    {!localPost.is_share && validImages.length > 0 && (() => {
+                        const currentWallUrl = validImages[imgIdx];
+                        const wallIsVideo = Boolean(currentWallUrl && isPostVideoUrl(currentWallUrl));
+                        return (
                         <div
-                            className={`relative mt-1 overflow-hidden transition-all cursor-pointer ${
+                            className={`relative mt-1 overflow-hidden transition-all ${
+                                wallIsVideo ? 'touch-manipulation' : 'cursor-pointer'
+                            } ${
                                 isStickerPackImageUrl(validImages[imgIdx]) 
                                     ? 'bg-transparent px-4 flex justify-start' 
-                                    : 'bg-black'
+                                    : pinnedMediaHero
+                                      ? 'bg-black ring-2 ring-amber-200/90 shadow-md rounded-b-xl'
+                                      : 'bg-black'
                             }`}
                             title={
-                                isPostVideoUrl(validImages[imgIdx])
-                                    ? 'Vídeo: usa el botón descargar'
-                                    : 'Clic en la imagen para descargar'
+                                wallIsVideo
+                                    ? 'Vídeo: controles táctiles del reproductor'
+                                    : 'Clic: descargar · Icono rosa: compartir en GoPocket Live'
                             }
-                            onClick={(e) => {
-                                if ((e.target as HTMLElement).closest('button')) return;
-                                const u = validImages[imgIdx];
-                                if (!u) return;
-                                if (isPostVideoUrl(u)) return;
-                                void handleDownloadPostMedia(u, imgIdx);
-                            }}
-                            onTouchStart={(e) => {
-                                sharedSwipeStartXRef.current = null;
-                                swipeStartXRef.current = e.touches[0]?.clientX ?? null;
-                            }}
-                            onTouchEnd={(e) => {
-                                const start = swipeStartXRef.current;
-                                const end = e.changedTouches[0]?.clientX ?? null;
-                                swipeStartXRef.current = null;
-                                if (start == null || end == null || validImages.length <= 1) return;
-                                const delta = end - start;
-                                if (Math.abs(delta) < 40) return;
-                                if (delta < 0) setImgIdx((p) => Math.min(validImages.length - 1, p + 1));
-                                else setImgIdx((p) => Math.max(0, p - 1));
-                            }}
+                            onClick={
+                                wallIsVideo
+                                    ? undefined
+                                    : (e) => {
+                                          if ((e.target as HTMLElement).closest('button')) return;
+                                          const u = validImages[imgIdx];
+                                          if (!u) return;
+                                          void handleDownloadPostMedia(u, imgIdx);
+                                      }
+                            }
+                            onTouchStart={
+                                wallIsVideo
+                                    ? undefined
+                                    : (e) => {
+                                          sharedSwipeStartXRef.current = null;
+                                          swipeStartXRef.current = e.touches[0]?.clientX ?? null;
+                                      }
+                            }
+                            onTouchEnd={
+                                wallIsVideo
+                                    ? undefined
+                                    : (e) => {
+                                          const start = swipeStartXRef.current;
+                                          const end = e.changedTouches[0]?.clientX ?? null;
+                                          swipeStartXRef.current = null;
+                                          if (start == null || end == null || validImages.length <= 1) return;
+                                          const delta = end - start;
+                                          if (Math.abs(delta) < 40) return;
+                                          if (delta < 0) setImgIdx((p) => Math.min(validImages.length - 1, p + 1));
+                                          else setImgIdx((p) => Math.max(0, p - 1));
+                                      }
+                            }
                         >
                             <PostWallMediaUrl
                                 url={validImages[imgIdx]}
                                 alt="publicación"
+                                pinnedHero={pinnedMediaHero}
                                 className={
                                     isStickerPackImageUrl(validImages[imgIdx])
                                         ? 'h-[200px] w-auto object-contain py-2'
-                                        : 'w-full max-h-[480px] object-cover'
+                                        : pinnedMediaHero
+                                          ? 'w-full max-h-[min(85vh,680px)] min-h-[220px] object-cover'
+                                          : 'w-full max-h-[480px] object-cover'
                                 }
+                                posterUrl={getPostVideoPosterUrl(rawPostImages, validImages[imgIdx])}
                                 metrics={videoMetricsForUrl(localPost, validImages[imgIdx])}
                                 onStatsUpdate={(c) =>
                                     setLocalPost((p) => ({
@@ -1848,22 +2422,53 @@ export default function PostCard({
                                         ),
                                     }))
                                 }
+                                onCommentClick={() => setShowComments(true)}
+                                onReportClick={handleReport}
+                                onBlockClick={() => alert('Función de bloqueo en desarrollo')}
+                                onDownloadClick={isPostVideoUrl(validImages[imgIdx]) ? () => {
+                                    const videoUrl = validImages[imgIdx];
+                                    if (videoUrl) void handleDownloadPostMedia(videoUrl, imgIdx);
+                                } : undefined}
+                                onShareClick={isPostVideoUrl(validImages[imgIdx]) ? () => {
+                                    const videoUrl = validImages[imgIdx];
+                                    const fileIdMatch = videoUrl?.match(/user-videos\/([^\/]+)\//);
+                                    const fileId = fileIdMatch ? fileIdMatch[1] : null;
+                                    if (fileId) {
+                                        const shareUrl = buildPublicChannelVideoShareUrl(fileId);
+                                        if (navigator.share) {
+                                            navigator.share({ title: 'GoPocket Live Video', text: 'Mira este vídeo en GoPocket Live', url: shareUrl }).catch(() => {});
+                                        } else {
+                                            navigator.clipboard.writeText(shareUrl);
+                                            alert('Enlace del vídeo copiado al portapapeles');
+                                        }
+                                    }
+                                } : undefined}
                             />
-                            {isPostVideoUrl(validImages[imgIdx]) ? (
+                            {!isPostVideoUrl(validImages[imgIdx]) && (
                                 <button
                                     type="button"
-                                    className="absolute top-11 right-2 z-20 flex h-9 w-9 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 shadow-md"
-                                    title="Descargar vídeo"
-                                    aria-label="Descargar vídeo"
+                                    className="absolute bottom-14 right-2 z-20 flex h-9 w-9 items-center justify-center rounded-full adm-fab-share"
+                                    title="Compartir en GoPocket Live"
+                                    aria-label="Compartir publicación en GoPocket Live"
                                     onClick={(e) => {
                                         e.stopPropagation();
-                                        const u = validImages[imgIdx];
-                                        if (u) void handleDownloadPostMedia(u, imgIdx);
+                                        if (navigator.share) {
+                                            void navigator
+                                                .share({
+                                                    title: 'GoPocket Live',
+                                                    text: 'Mira esta publicación en GoPocket Live',
+                                                    url: publicPostShareUrl,
+                                                })
+                                                .catch(() => {});
+                                        } else {
+                                            void navigator.clipboard.writeText(publicPostShareUrl);
+                                            alert('Enlace copiado al portapapeles');
+                                        }
                                     }}
                                 >
-                                    <Download className="h-4 w-4" />
+                                    <Share2 className="h-4 w-4" />
                                 </button>
-                            ) : null}
+                            )}
                             {validImages.length > 1 && (
                                 <div className="absolute bottom-2 left-1/2 -translate-x-1/2 flex gap-1">
                                     {validImages.map((_, i) => (
@@ -1890,7 +2495,8 @@ export default function PostCard({
                                 <button onClick={() => setImgIdx(p => p + 1)} className="absolute right-2 top-1/2 -translate-y-1/2 bg-black/40 text-white rounded-full w-8 h-8 flex items-center justify-center text-xs">›</button>
                             )}
                         </div>
-                    )}
+                        );
+                    })()}
                 </>
             )}
 
@@ -2045,7 +2651,7 @@ export default function PostCard({
                                         <button
                                             type="button"
                                             role="menuitem"
-                                            className="flex w-full items-center gap-2 border-t border-gray-100 px-3 py-2.5 text-left text-xs text-red-600 hover:bg-red-50 active:bg-red-100"
+                                            className="adm-danger-item flex w-full items-center gap-2 border-t border-gray-100 px-3 py-2.5 text-left text-xs"
                                             onClick={() => void deleteComment(commentMenu.id)}
                                         >
                                             <Trash2 className="h-3.5 w-3.5 shrink-0" /> Eliminar
@@ -2073,12 +2679,14 @@ export default function PostCard({
                     <div className="space-y-3 py-3">
                         {commentsOrderedFlat.map(({ row: c, depth }, flatIdx) => {
                             const cName = publicProfileHeadlineName(c.profiles);
-                            const commentProfileHref = c.profiles?.is_business
-                                ? `/negocio/${encodeURIComponent(c.profiles?.nickname?.replace(/^@+/, '') || '')}`
-                                : `/perfil/${encodeURIComponent(String(c.user_id || c.profiles?.nickname?.replace(/^@+/, '') || ''))}`;
+                            const commentProfileHref = (c.profiles as { is_channel?: boolean } | null)?.is_channel
+                                ? `/canal/${encodeURIComponent(String(c.user_id || ''))}`
+                                : c.profiles?.is_business
+                                  ? `/negocio/${encodeURIComponent(c.profiles?.nickname?.replace(/^@+/, '') || '')}`
+                                  : `/perfil/${encodeURIComponent(String(c.user_id || c.profiles?.nickname?.replace(/^@+/, '') || ''))}`;
                             const av = c.profiles?.avatar_url;
                             const initial = (cName[0] || c.profiles?.nickname?.[0] || 'U').toUpperCase();
-                            const isOwnComment = Boolean(currentUserId && sameUserId(currentUserId, c.user_id));
+                            const isOwnComment = Boolean(effectiveCurrentUserId && sameUserId(effectiveCurrentUserId, c.user_id));
                             const isEditingThis = editingCommentId === c.id;
                             const hideGiftAttach =
                                 Boolean(c.image_url) && isAutoGiftCommentBody(c.body);
@@ -2133,7 +2741,7 @@ export default function PostCard({
                                                 <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                                                     <Link
                                                         href={commentProfileHref}
-                                                        className="min-w-0 truncate text-[11px] font-bold text-gray-700 hover:text-pink-600"
+                                                        className="min-w-0 truncate text-[11px] font-bold text-gray-700 hover:text-[color:var(--admin-p-text)]"
                                                     >
                                                         {cName}
                                                     </Link>
@@ -2157,7 +2765,9 @@ export default function PostCard({
                                                         @{c.profiles.nickname.replace(/^@+/, '')}
                                                     </span>
                                                 ) : null}
-                                                {c.profiles?.is_business ? (
+                                                {(c.profiles as { is_channel?: boolean } | null)?.is_channel ? (
+                                                    <span className="text-[9px] text-cyan-600 font-medium">Canal</span>
+                                                ) : c.profiles?.is_business ? (
                                                     <span className="text-[9px] text-gray-400 font-medium">Empresa</span>
                                                 ) : null}
                                             </div>
@@ -2321,19 +2931,19 @@ export default function PostCard({
                     {token && (
                         <div className="mt-2 flex items-start gap-2">
                             <Link
-                                href={currentUserId ? `/perfil/${encodeURIComponent(currentUserId)}` : '#'}
+                                href={composerCommentProfileHref}
                                 className="mt-0.5 shrink-0 block hover:opacity-90 transition-opacity"
                                 onClick={(e) => {
-                                    if (!currentUserId) e.preventDefault();
+                                    if (composerCommentProfileHref === '#') e.preventDefault();
                                 }}
                             >
                                 <ProfileAvatarRingFrame
                                     variant={
-                                        viewerAvatarRingColor != null && String(viewerAvatarRingColor).trim() !== ''
+                                        composerCommentRingColor != null && String(composerCommentRingColor).trim() !== ''
                                             ? 'small'
                                             : 'composerPlaceholder'
                                     }
-                                    colorKey={normalizeAvatarRingColor(viewerAvatarRingColor)}
+                                    colorKey={composerCommentRingColor}
                                     className="h-8 w-8"
                                 >
                                     {commentComposerAvatar ? (
@@ -2352,15 +2962,16 @@ export default function PostCard({
                                 </ProfileAvatarRingFrame>
                             </Link>
                             <div className="flex flex-col gap-2 relative flex-1 min-w-0">
+                                <p className="text-[10px] text-gray-500 font-medium px-0.5">{composerCommentLabel}</p>
                                 {replyingTo && (
-                                    <div className="flex items-center justify-between gap-2 rounded-lg border border-pink-100 bg-pink-50/90 px-2.5 py-1.5 text-[11px] text-pink-950">
+                                    <div className="flex items-center justify-between gap-2 rounded-lg border adm-border bg-[color:var(--admin-p-softer)] px-2.5 py-1.5 text-[11px] text-[color:var(--admin-p-ink)]">
                                         <span className="min-w-0 truncate">
                                             Respondiendo a <strong>{replyingTo.name}</strong>
                                         </span>
                                         <button
                                             type="button"
                                             onClick={() => setReplyingTo(null)}
-                                            className="shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold text-pink-700 hover:bg-pink-100"
+                                            className="shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold adm-text hover:bg-[color:var(--admin-p-soft)]"
                                         >
                                             Cancelar
                                         </button>

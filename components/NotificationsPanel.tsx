@@ -4,6 +4,8 @@ import Link from 'next/link';
 import { useEffect, useState, useCallback } from 'react';
 import { supabase } from '@/lib/supabase/client';
 import { getNotificationLink } from '@/lib/notifications/getNotificationLink';
+import { notificationAvatarAbsoluteUrl } from '@/lib/notifications/notificationAvatarUrl';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
 
 // Este componente muestra las notificaciones en el dashboard principal
 // Aparece después de las tarjetas de "Operaciones recientes" y "Documentos Subidos"
@@ -32,7 +34,7 @@ function formatDateTime(input: string | null | undefined) {
   if (diffMins < 1) return 'Ahora';
   if (diffMins < 60) return `Hace ${diffMins} min`;
   if (diffHours < 24) return `Hace ${diffHours} h`;
-  if (diffDays < 7) return `Hace ${diffDays} días`;
+  if (diffDays < 7) return diffDays === 1 ? 'Hace 1 día' : `Hace ${diffDays} días`;
   return d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' });
 }
 
@@ -42,6 +44,19 @@ export function NotificationsPanel() {
   const [error, setError] = useState<string | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
   const [deletingAll, setDeletingAll] = useState(false);
+
+  const fetchWithTimeout = useCallback(
+    async (input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 30000): Promise<Response> => {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(input, { ...init, signal: controller.signal });
+      } finally {
+        window.clearTimeout(timer);
+      }
+    },
+    [],
+  );
 
   const loadNotifications = useCallback(async (uid: string) => {
     try {
@@ -55,7 +70,7 @@ export function NotificationsPanel() {
         return;
       }
 
-      const res = await fetch(`/api/notifications/list?limit=20&_t=${Date.now()}`, {
+      const res = await fetchWithTimeout(`/api/notifications/list?limit=20&_t=${Date.now()}`, {
         method: 'GET',
         headers: { authorization: `Bearer ${token}` },
         cache: 'no-store',
@@ -76,11 +91,12 @@ export function NotificationsPanel() {
       setNotifications(relevant);
     } catch (err) {
       // console.error('[NotificationsPanel] Error:', err);
+      logClientUiIssue({ eventType: 'ui_notifications_panel_load_error' });
       setError(err instanceof Error ? err.message : 'Error al cargar notificaciones');
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [fetchWithTimeout]);
 
   useEffect(() => {
     const boot = async () => {
@@ -155,11 +171,12 @@ export function NotificationsPanel() {
         setNotifications((prev) => prev.filter((n) => n.id !== notification.id));
         
         // Marcar como leída en el servidor (no esperar respuesta para mejor UX)
-        fetch('/api/notifications/mark-read', {
+        fetchWithTimeout('/api/notifications/mark-read', {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
           body: JSON.stringify({ ids: [notification.id] }),
         }).catch((err) => {
+          logClientUiIssue({ eventType: 'ui_notifications_mark_read_error' });
           // console.error('[NotificationsPanel] Error al marcar como leída:', err);
           // Si falla, recargar las notificaciones para restaurar el estado
           if (userId) {
@@ -192,7 +209,12 @@ export function NotificationsPanel() {
     if (kind === 'order_shipped') {
       return '📦';
     }
-    if (kind === 'listing_question' || kind === 'listing_answer') {
+    if (
+      kind === 'listing_question' ||
+      kind === 'listing_answer' ||
+      kind === 'gomart_listing_question' ||
+      kind === 'gomart_listing_answer'
+    ) {
       return '💬';
     }
     if (kind === 'support_message' || kind === 'support_reply') {
@@ -223,12 +245,15 @@ export function NotificationsPanel() {
     const { data: sess } = await supabase.auth.getSession();
     const token = sess.session?.access_token;
     if (!token) return;
-    const res = await fetch('/api/notifications/delete', {
+    const res = await fetchWithTimeout('/api/notifications/delete', {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: JSON.stringify({ ids: [id] }),
     });
-    if (!res.ok) return;
+    if (!res.ok) {
+      logClientUiIssue({ eventType: 'ui_notifications_delete_one_error' });
+      return;
+    }
     setNotifications((prev) => prev.filter((n) => n.id !== id));
     window.dispatchEvent(
       new CustomEvent('notifications-updated', { detail: { deleted: true, deletedIds: [id], source: 'notifications-panel' } }),
@@ -241,12 +266,15 @@ export function NotificationsPanel() {
     if (!token) return;
     setDeletingAll(true);
     try {
-      const res = await fetch('/api/notifications/delete', {
+      const res = await fetchWithTimeout('/api/notifications/delete', {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
         body: JSON.stringify({ all: true }),
       });
-      if (!res.ok) return;
+      if (!res.ok) {
+        logClientUiIssue({ eventType: 'ui_notifications_delete_all_error' });
+        return;
+      }
       setNotifications([]);
       window.dispatchEvent(
         new CustomEvent('notifications-updated', { detail: { deleted: true, all: true, source: 'notifications-panel' } }),
@@ -318,9 +346,17 @@ export function NotificationsPanel() {
           const link = getNotificationLink(notification);
           const icon = getNotificationIcon(notification);
           const hasLink = !!link;
-          const actorAvatar = notification.data?.actor_avatar || null;
-          const actorName = notification.data?.actor_name || '';
-          const actorInitial = (actorName[0] || 'U').toUpperCase();
+          const rawAv = typeof notification.data?.actor_avatar === 'string' ? notification.data.actor_avatar : '';
+          const actorAvatar = rawAv ? notificationAvatarAbsoluteUrl(rawAv) : null;
+          let actorName = typeof notification.data?.actor_name === 'string' ? notification.data.actor_name.trim() : '';
+          const titleFull = (notification.title || '').trim();
+          if (!actorName && titleFull) {
+            const m = titleFull.match(/^(.+?)\s+(reaccionó|comentó|respondió|comenzó)\b/);
+            if (m) actorName = m[1].trim();
+          }
+          const actorInitial = ((actorName || titleFull || 'U')[0] || 'U').toUpperCase();
+          const titleRest =
+            actorName && titleFull.startsWith(actorName) ? titleFull.slice(actorName.length).trim() : actorName ? titleFull : '';
 
           return (
             <button
@@ -355,14 +391,16 @@ export function NotificationsPanel() {
                   {actorName ? (
                     <>
                       <strong className="font-bold text-gray-900">{actorName}</strong>
-                      {' '}
-                      <span className="text-gray-600">
-                        {(notification.title || '').replace(actorName, '').trim() || 'te envió una notificación'}
-                      </span>
+                      {titleRest ? (
+                        <>
+                          {' '}
+                          <span className="text-gray-600">{titleRest}</span>
+                        </>
+                      ) : null}
                     </>
                   ) : (
                     <strong className="font-bold text-gray-900">
-                      {notification.title || 'Notificación'}
+                      {titleFull || 'Notificación'}
                     </strong>
                   )}
                 </p>

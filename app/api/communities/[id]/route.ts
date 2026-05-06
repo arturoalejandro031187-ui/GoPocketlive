@@ -19,6 +19,28 @@ async function getUser(req: NextRequest) {
 const communitySelect =
     'id, name, description, cover_url, cover_focal_x, cover_focal_y, privacy, creator_id, created_at, post_approval_enabled, welcome_message, group_chat_enabled';
 
+function clamp01(n: unknown, fallback: number) {
+    const x = typeof n === 'number' ? n : Number(n);
+    if (!Number.isFinite(x)) return fallback;
+    return Math.min(1, Math.max(0, x));
+}
+
+/** Vista “ficha” para no miembros: portada y descripción visibles; sin muro ni datos sensibles. */
+function privateCommunityTeaser(row: Record<string, unknown>) {
+    const desc = row.description;
+    return {
+        id: row.id,
+        name: row.name,
+        privacy: 'private' as const,
+        description: typeof desc === 'string' && desc.trim() ? desc : null,
+        cover_url: typeof row.cover_url === 'string' && row.cover_url.trim() ? row.cover_url : null,
+        cover_focal_x: clamp01(row.cover_focal_x, 0.5),
+        cover_focal_y: clamp01(row.cover_focal_y, 0.5),
+        creator_id: row.creator_id,
+        created_at: row.created_at,
+    };
+}
+
 /** Detalle de comunidad: pública para todos; privada solo datos completos si eres miembro aprobado. */
 export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
     const { id } = await ctx.params;
@@ -60,17 +82,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
 
     if (!user) {
         return NextResponse.json({
-            community: {
-                id: row.id,
-                name: row.name,
-                privacy: 'private',
-                description: null,
-                cover_url: null,
-                cover_focal_x: 0.5,
-                cover_focal_y: 0.5,
-                creator_id: row.creator_id,
-                created_at: row.created_at,
-            },
+            community: privateCommunityTeaser(row),
             visibility: 'locked' as const,
             membership: null,
         });
@@ -81,17 +93,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     }
 
     return NextResponse.json({
-        community: {
-            id: row.id,
-            name: row.name,
-            privacy: 'private',
-            description: null,
-            cover_url: null,
-            cover_focal_x: 0.5,
-            cover_focal_y: 0.5,
-            creator_id: row.creator_id,
-            created_at: row.created_at,
-        },
+        community: privateCommunityTeaser(row),
         visibility: 'locked' as const,
         membership,
     });

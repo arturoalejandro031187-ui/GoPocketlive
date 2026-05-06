@@ -26,7 +26,12 @@ export function extractTiktokVideoIdFromUrl(raw: string): string | null {
 }
 
 /** URL del iframe embed v2; `autoplay=1` pide inicio automático (mute lo controla TikTok dentro del iframe). */
-export function tiktokEmbedIframeSrc(videoId: string): string {
-    const q = new URLSearchParams({ autoplay: '1', rel: '0', description: '0', music_info: '0' });
+export function tiktokEmbedIframeSrc(videoId: string, autoplay = true): string {
+    const q = new URLSearchParams({
+        autoplay: autoplay ? '1' : '0',
+        rel: '0',
+        description: '0',
+        music_info: '0',
+    });
     return `https://www.tiktok.com/embed/v2/${encodeURIComponent(videoId)}?${q.toString()}`;
 }

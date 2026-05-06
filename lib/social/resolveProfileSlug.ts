@@ -14,10 +14,10 @@ const PROFILE_FIELDS =
  * falla en PostgREST y antes devolvíamos null como si no hubiera fila → no se podían ver otros perfiles.
  */
 const PROFILE_FIELDS_LIVE_FOCAL =
-    'id, full_name, nickname, avatar_url, avatar_ring_color, bio, email, username, created_at, updated_at, cover_focal_x, cover_focal_y' as const;
+    'id, full_name, nickname, avatar_url, avatar_ring_color, cover_url, cover_focal_x, cover_focal_y, bio, email, username, created_at, updated_at' as const;
 
 const PROFILE_FIELDS_LIVE_CORE =
-    'id, full_name, nickname, avatar_url, avatar_ring_color, bio, email, username, created_at, updated_at' as const;
+    'id, full_name, nickname, avatar_url, avatar_ring_color, cover_url, bio, email, username, created_at, updated_at' as const;
 
 const PROFILE_FIELDS_MINIMAL = 'id, full_name, nickname, avatar_url, avatar_ring_color, created_at' as const;
 

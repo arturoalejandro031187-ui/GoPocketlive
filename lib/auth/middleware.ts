@@ -6,6 +6,7 @@ import { createClient } from '@supabase/supabase-js';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { supabaseAdminLive } from '@/lib/supabase/multi-client';
 import { UnauthorizedError, ForbiddenError } from '@/lib/utils/errors';
+import { resolvePlatformAdminAccess, hasStaffMenuKey } from '@/lib/admin/resolveAdminAccess';
 
 function getBearerToken(req: NextRequest): string | null {
   const auth = req.headers.get('authorization') || '';
@@ -190,9 +191,13 @@ export async function requireAdminLive(req: NextRequest): Promise<AuthResult> {
 
 /**
  * Admin para operaciones sobre datos Live: acepta admin central, admin_users en Live,
- * o `profiles.is_admin` en Live (misma señal que el menú lateral de la app).
+ * `profiles.is_admin`, administrador global (`live_administrators` / env), o permiso de empleado
+ * (`live_staff_menu_permissions`) cuando se pasa `staffMenuKey`.
  */
-export async function requireAdminForLiveData(req: NextRequest): Promise<AuthResult> {
+export async function requireAdminForLiveData(
+  req: NextRequest,
+  opts?: { staffMenuKey?: string },
+): Promise<AuthResult> {
   const auth = await requireAuth(req);
   const live = supabaseAdminLive();
 
@@ -212,6 +217,12 @@ export async function requireAdminForLiveData(req: NextRequest): Promise<AuthRes
   } catch {
     /* noop */
   }
+
+  const access = await resolvePlatformAdminAccess(auth.userId, live);
+  if (access.isGlobalAdmin) return auth;
+
+  const key = opts?.staffMenuKey?.trim();
+  if (key && hasStaffMenuKey(access, key)) return auth;
 
   throw new ForbiddenError('No autorizado (administrador requerido)');
 }

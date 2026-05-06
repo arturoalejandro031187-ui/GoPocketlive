@@ -18,6 +18,19 @@ export function normalizeNotificationRow(raw: Record<string, unknown>) {
     (typeof raw.type === 'string' && raw.type) ||
     null;
 
+  let dataObj: Record<string, unknown> = {};
+  const rawData = raw.data;
+  if (rawData && typeof rawData === 'object' && !Array.isArray(rawData)) {
+    dataObj = rawData as Record<string, unknown>;
+  } else if (typeof rawData === 'string' && rawData.trim()) {
+    try {
+      const parsed = JSON.parse(rawData) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) dataObj = parsed as Record<string, unknown>;
+    } catch {
+      /* vacío */
+    }
+  }
+
   return {
     id: String(raw.id),
     title: (typeof raw.title === 'string' && raw.title) || null,
@@ -25,7 +38,7 @@ export function normalizeNotificationRow(raw: Record<string, unknown>) {
     type: (typeof raw.type === 'string' && raw.type) || kind,
     kind,
     link_to,
-    data: (raw.data && typeof raw.data === 'object' ? raw.data : {}) as Record<string, unknown>,
+    data: dataObj,
     is_read: isRead,
     created_at: (typeof raw.created_at === 'string' && raw.created_at) || null,
   };

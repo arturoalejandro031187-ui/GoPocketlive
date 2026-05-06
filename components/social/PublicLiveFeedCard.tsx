@@ -25,6 +25,8 @@ export interface PublicLiveFeedCardProps {
     EventTypeIcon: LucideIcon;
     /** Si viene, el enlace del host apunta a `/negocio/{handle}` (muro de empresa) en lugar de `/perfil/`. */
     businessHandle?: string | null;
+    /** URL HLS del egress activo (para preview de video muted en el feed) */
+    egressHlsUrl?: string | null;
 }
 
 function liveElapsedLabel(startedAt: string | null): string {
@@ -59,6 +61,7 @@ export function PublicLiveFeedCard({
     eventTypeColor,
     EventTypeIcon,
     businessHandle = null,
+    egressHlsUrl = null,
 }: PublicLiveFeedCardProps) {
     const profileHref = businessHandle?.trim()
         ? `/negocio/${encodeURIComponent(businessHandle.replace(/^@+/, ''))}`
@@ -123,6 +126,7 @@ export function PublicLiveFeedCard({
             <FeedLiveHlsEmbed
                 sessionId={sessionId}
                 posterUrl={thumbnailUrl ?? livekitSessionThumbUrl(sessionId)}
+                egressHlsUrl={egressHlsUrl ?? null}
                 viewerCount={viewerCount}
             />
         </article>

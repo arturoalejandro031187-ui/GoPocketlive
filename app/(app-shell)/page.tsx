@@ -1,22 +1,21 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef, Fragment, Suspense } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, Fragment, Suspense } from 'react';
 import { supabase } from '@/lib/supabase/client';
 import Link from 'next/link';
 import {
-    Radio, Users, Search, Bell, User,
-    Flame, Star, ChevronRight,
-    Tv, Mic, GraduationCap, Ticket, Heart, Gamepad2,
-    Briefcase, Music, BookOpen, Menu, X, LogIn,
-    UserPlus, Loader2, RefreshCw,
+    Radio, Users, Bell, User,
+    Flame, ChevronRight,
+    LogIn,
+    UserPlus, Loader2, RefreshCw, X
 } from 'lucide-react';
-import { useIsLiveAppAdmin } from '@/lib/hooks/useIsLiveAppAdmin';
+import { usePlatformAdminMenuAccess } from '@/lib/hooks/useIsLiveAppAdmin';
 import { AdminCollapsibleMenu } from '@/components/admin/AdminCollapsibleMenu';
 import { GoPocketLiveLogo } from '@/components/ui/GoPocketLiveLogo';
 import { HomeCommunitiesCarousel } from '@/components/communities/HomeCommunitiesCarousel';
 import dynamic from 'next/dynamic';
 import PostCard from '@/components/social/PostCard';
-import { AdFeedCard } from '@/components/social/AdFeedCard';
+import { FeedWallAdCard, feedWallAdAfterPostIndex, useFeedWallAds } from '@/components/social/AdFeedCard';
 import { LiveSidebarAd } from '@/components/live/LiveSidebarAd';
 import { PublicLiveFeedCard } from '@/components/social/PublicLiveFeedCard';
 import { hasContentCreatorBadge } from '@/components/social/ProfileCreatorBadge';
@@ -26,6 +25,10 @@ import { useBusinessProfile } from '@/hooks/useBusinessProfile';
 import { actingBusinessQueryParam } from '@/lib/social/socialReactionViewer';
 import { useScrollToPostFromQuery } from '@/hooks/useScrollToPostFromQuery';
 import { GlobalQuickLinks } from '@/components/common/GlobalQuickLinks';
+import { writeShellCache, clearShellCache } from '@/lib/social/shellSessionCache';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
+import { HomeGlobalSearchField } from '@/components/home/HomeGlobalSearchField';
+import { ShellMainAdStrip } from '@/components/live/ShellMainAdStrip';
 
 function HomeDeepLinkPostScroll() {
     useScrollToPostFromQuery();
@@ -50,21 +53,6 @@ interface Post {
     link_preview?: Record<string, unknown> | null;
 }
 
-// ─── Event Type Config ────────────────────────────────
-const EVENT_TYPES = [
-    { id: 'all', label: 'Todo', icon: Flame, color: '#E91E63' },
-    { id: 'venta_live', label: 'Ventas', icon: Tv, color: '#f44336' },
-    { id: 'masterclass', label: 'Masterclass', icon: GraduationCap, color: '#9c27b0' },
-    { id: 'servicio', label: 'Servicios', icon: Briefcase, color: '#2196f3' },
-    { id: 'podcast', label: 'Podcast', icon: Mic, color: '#ff9800' },
-    { id: 'concierto', label: 'Conciertos', icon: Music, color: '#e91e63' },
-    { id: 'rifa', label: 'Rifas', icon: Ticket, color: '#4caf50' },
-    { id: 'beneficencia', label: 'Beneficencia', icon: Heart, color: '#00bcd4' },
-    { id: 'streamer', label: 'Streamers', icon: Gamepad2, color: '#673ab7' },
-    { id: 'despacho', label: '21 Black', icon: Briefcase, color: '#607d8b' },
-    { id: 'curso', label: 'Cursos', icon: BookOpen, color: '#ff5722' },
-] as const;
-
 type EventStatus = 'live' | 'upcoming' | 'replay';
 
 interface EventCard {
@@ -85,6 +73,17 @@ interface EventCard {
     host_nickname?: string | null;
     host_avatar_ring_color?: string | null;
     host_creator_badge?: boolean;
+    egress_hls_url?: string | null;
+}
+
+async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 45000): Promise<Response> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(input, { ...init, signal: controller.signal });
+    } finally {
+        window.clearTimeout(timer);
+    }
 }
 
 /** Una sola fila “en vivo” por anfitrión (la sesión más reciente). Evita varias tarjetas si quedaron sesiones viejas en live/active. */
@@ -109,10 +108,7 @@ function dedupeLiveEventsByHost(events: EventCard[]): EventCard[] {
 export default function LiveLandingPage() {
     const { activeBusinessProfile } = useBusinessProfile();
     const [events, setEvents] = useState<EventCard[]>([]);
-    const [filter, setFilter] = useState('all');
-    const [search, setSearch] = useState('');
-    const [mobileMenu, setMobileMenu] = useState(false);
-
+    const [showPromoModal, setShowPromoModal] = useState(true);
     // Auth states — restore from sessionStorage for instant render (no flash)
     const [user, setUser] = useState<any>(() => {
         try { const u = sessionStorage.getItem('gp_dash_user'); return u ? JSON.parse(u) : null; } catch { return null; }
@@ -121,7 +117,9 @@ export default function LiveLandingPage() {
         try { const p = sessionStorage.getItem('gp_dash_profile'); return p ? JSON.parse(p) : null; } catch { return null; }
     });
     const [token, setToken] = useState<string | null>(null);
-    const isLiveAdmin = useIsLiveAppAdmin(user?.id);
+    const { loading: adminAccessLoading, gate: adminGate, showAdminBlock: isLiveAdmin } = usePlatformAdminMenuAccess(user?.id);
+    const legacyAdmin = Boolean((profile as { is_admin?: boolean } | null)?.is_admin);
+    const adminNavGate = adminAccessLoading && legacyAdmin ? undefined : adminGate ?? null;
 
     // Social Feed states
     const [posts, setPosts] = useState<Post[]>([]);
@@ -129,6 +127,14 @@ export default function LiveLandingPage() {
     const [hasMore, setHasMore] = useState(true);
     const [loadingPosts, setLoadingPosts] = useState(true);
     const [loadingMorePosts, setLoadingMorePosts] = useState(false);
+
+    const adShuffleKey = useMemo(
+        () => `${posts.slice(0, 48).map((p) => p.id).join(',')}:${posts.length}:${page}`,
+        [posts, page],
+    );
+
+    const { visibleAds: feedWallAds, patchAd: patchFeedWallAd, trackImpression: trackFeedWallImpression, trackClick: trackFeedWallClick, hideAd: hideFeedWallAd } =
+        useFeedWallAds(token);
 
     const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
     const loadMoreLockRef = useRef(false);
@@ -138,9 +144,10 @@ export default function LiveLandingPage() {
 
     // Sesión + perfil (paridad con dashboard) y ensure-profile para fila en BD
     useEffect(() => {
-        const refreshProfile = async (userId: string, accessToken: string) => {
+        const refreshProfile = async (sessionUser: { id: string; email?: string | null }, accessToken: string) => {
+            const userId = sessionUser.id;
             try {
-                await fetch('/api/auth/ensure-profile', {
+                await fetchWithTimeout('/api/auth/ensure-profile', {
                     method: 'POST',
                     headers: { authorization: `Bearer ${accessToken}` },
                 });
@@ -154,7 +161,7 @@ export default function LiveLandingPage() {
                 .maybeSingle();
             let merged: typeof prof = prof;
             try {
-                const res = await fetch('/api/profile', {
+                const res = await fetchWithTimeout('/api/profile', {
                     headers: { authorization: `Bearer ${accessToken}` },
                     cache: 'no-store',
                 });
@@ -165,8 +172,9 @@ export default function LiveLandingPage() {
             } catch {
                 /* noop */
             }
-            // Persist profile so next render is instant (shared cache with /dashboard)
+            // Persist profile so next render is instant (shared cache con shell + localStorage)
             try { sessionStorage.setItem('gp_dash_profile', JSON.stringify(merged)); } catch { /* noop */ }
+            writeShellCache(sessionUser, merged as Record<string, unknown>);
             setProfile(merged);
         };
 
@@ -178,9 +186,10 @@ export default function LiveLandingPage() {
                 try { sessionStorage.setItem('gp_dash_user', JSON.stringify(data.session.user)); } catch { /* noop */ }
                 setUser(data.session.user);
                 setToken(data.session.access_token);
-                await refreshProfile(data.session.user.id, data.session.access_token);
+                await refreshProfile(data.session.user, data.session.access_token);
             } else {
                 try { sessionStorage.removeItem('gp_dash_user'); sessionStorage.removeItem('gp_dash_profile'); } catch { /* noop */ }
+                clearShellCache();
                 setUser(null);
                 setToken(null);
                 setProfile(null);
@@ -192,8 +201,9 @@ export default function LiveLandingPage() {
             if (session?.user && session.access_token) {
                 setUser(session.user);
                 setToken(session.access_token);
-                void refreshProfile(session.user.id, session.access_token);
+                void refreshProfile(session.user, session.access_token);
             } else {
+                clearShellCache();
                 setUser(null);
                 setToken(null);
                 setProfile(null);
@@ -211,16 +221,11 @@ export default function LiveLandingPage() {
                 .select(`
                     id, title, description, status, viewer_count,
                     started_at, ended_at, created_at,
-                    thumbnail_url, event_type, host_id, price, access_type
+                    thumbnail_url, egress_hls_url, event_type, host_id, price, access_type
                 `)
                 .in('status', ['active', 'live', 'ended', 'scheduled'])
                 .order('created_at', { ascending: false })
                 .limit(50);
-
-            // Filter by event type at DB level
-            if (filter !== 'all') {
-                query = query.eq('event_type', filter);
-            }
 
             const { data, error } = await query;
             if (error) {
@@ -287,6 +292,7 @@ export default function LiveLandingPage() {
                     host_nickname: host.nickname,
                     host_avatar_ring_color: host.avatar_ring_color,
                     host_creator_badge: host.creator_badge,
+                    egress_hls_url: s.egress_hls_url ?? null,
                 };
             });
 
@@ -300,7 +306,7 @@ export default function LiveLandingPage() {
         } catch (err) {
             console.error('Error loading events:', err);
         }
-    }, [filter]);
+    }, []);
 
     useEffect(() => { loadEvents(); }, [loadEvents]);
 
@@ -310,8 +316,10 @@ export default function LiveLandingPage() {
             const headers: HeadersInit = { cache: 'no-store' };
             if (tok) (headers as Record<string, string>).authorization = `Bearer ${tok}`;
             const aq = actingBusinessQueryParam(activeBusinessProfile?.id);
-            const res = await fetch(`/api/social/posts?page=${p}&mode=global${aq}`, { headers });
-            return await res.json();
+            const res = await fetchWithTimeout(`/api/social/posts?page=${p}&mode=global${aq}`, { headers });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error((data as { error?: string }).error || 'No se pudo cargar el feed global');
+            return data;
         },
         [activeBusinessProfile?.id]
     );
@@ -327,6 +335,7 @@ export default function LiveLandingPage() {
             })
             .catch((e) => {
                 console.warn('[home] load posts', e);
+                logClientUiIssue({ eventType: 'ui_home_load_posts_error' });
                 setPosts([]);
                 setHasMore(false);
                 setPage(0);
@@ -371,12 +380,7 @@ export default function LiveLandingPage() {
     const handleNewPost = (post: Post) => setPosts(p => [post, ...p]);
     const handleDeletePost = (id: string) => setPosts(p => p.filter(post => post.id !== id));
 
-    const filtered = events.filter(e => {
-        if (search && !e.title.toLowerCase().includes(search.toLowerCase())) return false;
-        return true;
-    });
-
-    const uniqueLiveNow = dedupeLiveEventsByHost(filtered);
+    const uniqueLiveNow = dedupeLiveEventsByHost(events);
 
     /** Lives públicos en curso: una tarjeta por anfitrión, encima del muro (sin duplicar si ya hay post ligado a esa sesión) */
     const liveSessionIdsWithPost = new Set(
@@ -401,7 +405,7 @@ export default function LiveLandingPage() {
             try {
                 await Promise.all(
                     ids.map((id) =>
-                        fetch('/api/social/live-posts/ensure', {
+                        fetchWithTimeout('/api/social/live-posts/ensure', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ session_id: id }),
@@ -433,82 +437,62 @@ export default function LiveLandingPage() {
             <Suspense fallback={null}>
                 <HomeDeepLinkPostScroll />
             </Suspense>
-            {/* ═══════════ HEADER ═══════════ */}
-            <header className="sticky top-0 z-50 bg-white/95 backdrop-blur-md border-b border-gray-200">
-                <div className="max-w-[1800px] mx-auto flex items-center justify-between px-4 py-2.5">
-                    {/* Logo */}
-                    <div className="flex items-center gap-3">
-                        <button onClick={() => setMobileMenu(!mobileMenu)} className="lg:hidden p-2 hover:bg-gray-100 rounded-lg">
-                            {mobileMenu ? <X className="w-5 h-5 text-gray-700" /> : <Menu className="w-5 h-5 text-gray-700" />}
-                        </button>
+            {/* ═══════════ HEADER (misma barra en móvil y escritorio: logo, búsqueda, acciones) ═══════════ */}
+            <div className="sticky top-0 z-50 border-b border-gray-200 bg-white/95 backdrop-blur-md">
+                <div className="mx-auto flex max-w-[1800px] flex-col gap-2 px-3 py-2 sm:px-4 md:flex-row md:flex-wrap md:items-center md:gap-3 md:py-2.5">
+                    {/* Logo solo en md+: en móvil el shell ya muestra el logo (evita duplicar). */}
+                    <div className="hidden shrink-0 md:flex md:items-center">
                         <GoPocketLiveLogo size="sm" />
                     </div>
-
-                    {/* Search */}
-                    <div className="hidden sm:flex flex-1 max-w-xl mx-6">
-                        <div className="relative w-full">
-                            <input
-                                type="text"
-                                value={search}
-                                onChange={(e) => setSearch(e.target.value)}
-                                placeholder="Buscar eventos, vendedores, cursos..."
-                                className="w-full bg-gray-100 border border-gray-300 rounded-full pl-4 pr-10 py-2 text-sm text-gray-900 placeholder-gray-500 focus:outline-none focus:border-red-500 focus:ring-1 focus:ring-red-500"
-                            />
-                            <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                        </div>
+                    <div className="min-w-0 md:order-2 md:mx-6 md:flex-1 md:max-w-xl">
+                        <HomeGlobalSearchField className="w-full min-w-0" />
                     </div>
-
-                    {/* Actions */}
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center justify-end gap-2 md:order-3 md:shrink-0">
                         {liveCount > 0 && (
-                            <div className="hidden sm:flex items-center gap-1.5 bg-red-50 text-red-600 text-xs font-bold px-3 py-1.5 rounded-full">
-                                <span className="w-2 h-2 bg-red-500 rounded-full animate-pulse" />
+                            <div className="hidden items-center gap-1.5 rounded-full bg-red-50 px-3 py-1.5 text-xs font-bold text-red-600 sm:flex">
+                                <span className="h-2 w-2 animate-pulse rounded-full bg-red-500" />
                                 {liveCount} en vivo
                             </div>
                         )}
                         {user ? (
                             <div className="flex items-center gap-2">
-                                <button className="p-2 hover:bg-gray-100 rounded-lg relative">
-                                    <Bell className="w-5 h-5 text-gray-400" />
+                                <button type="button" className="relative rounded-lg p-2 hover:bg-gray-100">
+                                    <Bell className="h-5 w-5 text-gray-400" />
                                 </button>
-                                <Link href={`/perfil/${user.id}`} className="w-8 h-8 rounded-full bg-gradient-to-br from-red-500 to-pink-600 flex items-center justify-center text-xs font-bold text-white overflow-hidden shadow">
-                                    {profile?.avatar_url ? <img src={profile.avatar_url} className="w-full h-full object-cover"/> : initChar}
+                                <Link
+                                    href={`/perfil/${user.id}`}
+                                    className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full adm-gradient-br text-xs font-bold text-white shadow"
+                                >
+                                    {profile?.avatar_url ? (
+                                        <img src={profile.avatar_url} className="h-full w-full object-cover" alt="" />
+                                    ) : (
+                                        initChar
+                                    )}
                                 </Link>
                             </div>
                         ) : (
-                            <Link href="/login" className="flex items-center gap-1.5 bg-red-600 hover:bg-red-700 text-white text-sm font-bold px-4 py-2 rounded-full transition-colors">
-                                <LogIn className="w-4 h-4" /> Entrar
-                            </Link>
+                            <div className="flex items-center gap-2">
+                                <Link href="/login" className="hidden sm:flex items-center gap-1.5 rounded-full border-2 border-gray-200 px-3 py-1.5 text-xs font-bold text-gray-700 transition-colors hover:bg-gray-50 sm:px-4 sm:py-1.5 sm:text-sm">
+                                    Iniciar sesión
+                                </Link>
+                                <Link href="/register" className="flex items-center gap-1.5 rounded-full adm-bg-solid px-3 py-1.5 text-xs font-bold text-white transition-transform hover:scale-[1.02] active:scale-95 sm:px-4 sm:py-2 sm:text-sm">
+                                    <LogIn className="h-4 w-4 sm:hidden" /> REGÍSTRATE
+                                </Link>
+                            </div>
                         )}
                     </div>
                 </div>
-
-                {/* Category Pills */}
-                <div className="max-w-[1800px] mx-auto px-4 pb-2 overflow-x-auto scrollbar-hide bg-white">
-                    <div className="flex items-center gap-2 min-w-max">
-                        {EVENT_TYPES.map(type => {
-                            const Icon = type.icon;
-                            const active = filter === type.id;
-                            return (
-                                <button
-                                    key={type.id}
-                                    onClick={() => setFilter(type.id)}
-                                    className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-all ${active
-                                        ? 'bg-gray-900 text-white'
-                                        : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-                                        }`}
-                                >
-                                    <Icon className="w-3.5 h-3.5" />
-                                    {type.label}
-                                </button>
-                            );
-                        })}
-                    </div>
-                </div>
-            </header>
+            </div>
 
             {/* ═══════════ MAIN CONTENT ═══════════ */}
-            <main className="max-w-[1800px] mx-auto px-4 py-6">
+            <main className="max-w-[1800px] mx-auto px-4 pt-2 pb-4 md:py-6">
+                {/* Publicidad shell; búsqueda en el header en todos los anchos. Accesos rápidos visibles sin la columna izquierda (viewport menor a lg). */}
+                <div className="mb-3 min-w-0 space-y-2">
+                    <div className="lg:hidden">
+                        <GlobalQuickLinks />
+                    </div>
+                    <ShellMainAdStrip embedded />
+                </div>
 
                 {/* ── 3-COLUMN SOCIAL LAYOUT ── */}
                 <div className="grid grid-cols-1 lg:grid-cols-[1fr_2fr_1fr] md:grid-cols-[1fr_2fr] gap-4 items-start">
@@ -519,13 +503,13 @@ export default function LiveLandingPage() {
                             <>
                                 <Link href={`/perfil/${user.id}`}
                                     className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 flex items-center gap-3 hover:shadow-md transition-shadow group">
-                                    <div className="w-12 h-12 rounded-full bg-gradient-to-br from-red-400 to-pink-600 flex items-center justify-center text-white font-bold overflow-hidden ring-2 ring-white shadow">
+                                    <div className="w-12 h-12 rounded-full adm-gradient-br flex items-center justify-center text-white font-bold overflow-hidden ring-2 ring-white shadow">
                                         {profile?.avatar_url
                                             ? <img src={profile.avatar_url} alt="" className="w-full h-full object-cover" />
                                             : initChar}
                                     </div>
                                     <div className="min-w-0">
-                                        <p className="font-semibold text-sm text-gray-900 group-hover:text-red-500 transition-colors truncate">
+                                        <p className="font-semibold text-sm text-gray-900 group-hover:text-[color:var(--admin-p-text)] transition-colors truncate">
                                             {nameDisplay}
                                         </p>
                                         <p className="text-[11px] text-gray-400">Ver mi perfil →</p>
@@ -533,17 +517,27 @@ export default function LiveLandingPage() {
                                 </Link>
 
                                 <GlobalQuickLinks />
-                                {isLiveAdmin && <AdminCollapsibleMenu />}
+
+                                {/* Publicidad columna izquierda (mismo criterio que redes: muro o panel) */}
+                                <LiveSidebarAd
+                                    fetchContext="shell"
+                                    columnSlots={3}
+                                    rotationOffset={0}
+                                    shuffleKey={adShuffleKey}
+                                    className="w-full shrink-0"
+                                />
+
+                                {isLiveAdmin && <AdminCollapsibleMenu navGate={adminNavGate} />}
                             </>
                         ) : (
                             <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-5 text-center">
-                                <div className="w-14 h-14 bg-red-50 text-red-500 rounded-full flex items-center justify-center mx-auto mb-3">
+                                <div className="w-14 h-14 adm-bg-softer adm-text rounded-full flex items-center justify-center mx-auto mb-3">
                                     <UserPlus className="w-6 h-6" />
                                 </div>
                                 <h3 className="font-bold text-gray-900 text-sm mb-1">Únete a GoPocket</h3>
-                                <p className="text-[11px] text-gray-500 mb-4 leading-tight">Crea tu cuenta para publicar, comentar e interactuar con la comunidad.</p>
-                                <Link href="/login" className="block w-full bg-red-600 hover:bg-red-700 text-white font-bold py-2.5 rounded-xl transition-colors text-xs shadow-sm">
-                                    Iniciar Sesión / Registro
+                                <p className="text-[11px] text-gray-500 mb-4 leading-tight">Regístrate para publicar, comentar e interactuar con la comunidad.</p>
+                                <Link href="/register" className="block w-full adm-bg-solid text-white font-bold py-2.5 rounded-xl transition-colors text-xs shadow-sm">
+                                    REGÍSTRATE
                                 </Link>
                             </div>
                         )}
@@ -568,7 +562,7 @@ export default function LiveLandingPage() {
                                     href={`/perfil/${user.id}`}
                                     className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 flex items-center gap-3 active:scale-[0.99] transition-transform"
                                 >
-                                    <div className="w-11 h-11 rounded-full bg-gradient-to-br from-red-400 to-pink-600 flex items-center justify-center text-white font-bold overflow-hidden ring-2 ring-white shadow">
+                                    <div className="w-11 h-11 rounded-full adm-gradient-br flex items-center justify-center text-white font-bold overflow-hidden ring-2 ring-white shadow">
                                         {profile?.avatar_url ? (
                                             <img src={profile.avatar_url} alt="" className="w-full h-full object-cover" />
                                         ) : (
@@ -590,15 +584,12 @@ export default function LiveLandingPage() {
                                         <p className="font-bold text-sm text-gray-900">Únete a la comunidad</p>
                                         <p className="text-[11px] text-gray-500">Publica y reacciona en el muro global</p>
                                     </div>
-                                    <Link
-                                        href="/login"
-                                        className="flex-shrink-0 bg-red-600 text-white text-xs font-bold px-3 py-2 rounded-xl"
-                                    >
-                                        Entrar
+                                    <Link href="/register" className="flex-shrink-0 bg-red-600 text-white text-xs font-bold px-3 py-2 rounded-xl">
+                                        REGÍSTRATE
                                     </Link>
                                 </div>
                             )}
-                            {user && isLiveAdmin && <AdminCollapsibleMenu />}
+                            {user && isLiveAdmin && <AdminCollapsibleMenu navGate={adminNavGate} />}
                             {liveCount > 0 && (
                                 <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-3">
                                     <div className="flex items-center gap-2 mb-2 px-1">
@@ -626,6 +617,14 @@ export default function LiveLandingPage() {
                                     </div>
                                 </div>
                             )}
+                            {/* Móvil: publicidad tipo columna (mismo inventario que escritorio) */}
+                            <LiveSidebarAd
+                                fetchContext="shell"
+                                columnSlots={3}
+                                rotationOffset={2}
+                                shuffleKey={adShuffleKey}
+                                className="w-full shrink-0"
+                            />
                         </div>
 
                         {user && token && (
@@ -670,7 +669,8 @@ export default function LiveLandingPage() {
                                                     key={`pub-live-${ev.id}`}
                                                     sessionId={ev.id}
                                                     title={ev.title}
-                                                    thumbnailUrl={ev.thumbnail}
+                                                    thumbnailUrl={ev.thumbnail ?? ev.host_avatar ?? null}
+                                                    egressHlsUrl={ev.egress_hls_url ?? null}
                                                     viewerCount={ev.viewer_count}
                                                     startedAt={ev.started_at}
                                                     hostId={ev.host_id || ''}
@@ -688,34 +688,44 @@ export default function LiveLandingPage() {
                                     </div>
                                 )}
                                 <div className="space-y-3">
-                                    {posts.map((post, idx) => (
-                                        <Fragment key={post.id}>
-                                            {/* Inyectar anuncio cada 5 posts */}
-                                            {idx > 0 && idx % 5 === 0 && (
-                                                <AdFeedCard key={`ad-${idx}`} className="my-1" token={token} />
-                                            )}
-                                            <PostCard
-                                                post={post}
-                                                currentUserId={user?.id || null}
-                                                token={token}
-                                                onDelete={handleDeletePost}
-                                                currentUserAvatar={profile?.avatar_url || null}
-                                                currentUserName={nameDisplay}
-                                                viewerAvatarRingColor={profile?.avatar_ring_color ?? null}
-                                                liveSessionActive={Boolean(
-                                                    post.live_session_id &&
-                                                        uniqueLiveNow.some(
-                                                            (ev) =>
-                                                                ev.id === post.live_session_id && ev.status === 'live'
-                                                        )
-                                                )}
-                                                liveViewerCount={
-                                                    uniqueLiveNow.find((ev) => ev.id === post.live_session_id)
-                                                        ?.viewer_count ?? 0
-                                                }
-                                            />
-                                        </Fragment>
-                                    ))}
+                                    {posts.map((post, postIndex) => {
+                                        const feedSlotAd = feedWallAdAfterPostIndex(postIndex, feedWallAds);
+                                        return (
+                                            <Fragment key={post.id}>
+                                                <PostCard
+                                                    post={post}
+                                                    currentUserId={user?.id || null}
+                                                    token={token}
+                                                    onDelete={handleDeletePost}
+                                                    currentUserAvatar={profile?.avatar_url || null}
+                                                    currentUserName={nameDisplay}
+                                                    viewerAvatarRingColor={profile?.avatar_ring_color ?? null}
+                                                    liveSessionActive={Boolean(
+                                                        post.live_session_id &&
+                                                            uniqueLiveNow.some(
+                                                                (ev) =>
+                                                                    ev.id === post.live_session_id && ev.status === 'live'
+                                                            )
+                                                    )}
+                                                    liveViewerCount={
+                                                        uniqueLiveNow.find((ev) => ev.id === post.live_session_id)
+                                                            ?.viewer_count ?? 0
+                                                    }
+                                                />
+                                                {feedSlotAd ? (
+                                                    <FeedWallAdCard
+                                                        key={`feed-ad-after-${post.id}`}
+                                                        ad={feedSlotAd}
+                                                        token={token}
+                                                        onHide={() => hideFeedWallAd(feedSlotAd.id)}
+                                                        patchAd={patchFeedWallAd}
+                                                        trackImpression={trackFeedWallImpression}
+                                                        trackClick={trackFeedWallClick}
+                                                    />
+                                                ) : null}
+                                            </Fragment>
+                                        );
+                                    })}
                                 </div>
                                 {hasMore && <div ref={loadMoreSentinelRef} className="h-8 w-full shrink-0" aria-hidden />}
                                 {hasMore && (
@@ -763,62 +773,50 @@ export default function LiveLandingPage() {
                             </div>
                         )}
 
-                        <div className="bg-gradient-to-br from-red-600 to-pink-600 rounded-2xl p-5 text-white shadow-lg relative overflow-hidden group">
-                            <div className="absolute inset-0 bg-white/10 group-hover:bg-transparent transition-colors z-0" />
-                            <Radio className="w-6 h-6 mb-2 opacity-80 relative z-10 group-hover:scale-110 transition-transform" />
-                            <h3 className="font-bold text-sm mb-1 relative z-10">¿Listo para transmitir?</h3>
-                            <p className="text-[11px] opacity-90 mb-4 leading-tight relative z-10 font-medium">
-                                Inicia tu live y conecta con tu audiencia en tiempo real.
-                            </p>
-                            <Link
-                                href="/dashboard/panel"
-                                className="block text-center bg-white/20 hover:bg-white text-white hover:text-red-600 font-bold text-xs py-2 rounded-xl transition-all shadow border border-white/30 relative z-10"
-                            >
-                                Ir al panel de transmisión
-                            </Link>
-                        </div>
-
-                        {/* Publicidad en columna derecha (debajo de “¿Listo para transmitir?”) */}
-                        <LiveSidebarAd className="mt-1 w-full shrink-0" />
+                        {/* Publicidad columna derecha (muro o panel — igual que izquierda) */}
+                        <LiveSidebarAd
+                            fetchContext="shell"
+                            columnSlots={3}
+                            rotationOffset={1}
+                            shuffleKey={adShuffleKey}
+                            className="mt-1 w-full shrink-0"
+                        />
                     </aside>
 
                 </div>
 
             </main>
-
-            {/* ═══════════ MOBILE MENU ═══════════ */}
-            {mobileMenu && (
-                <div className="fixed inset-0 z-40 bg-black/40 backdrop-blur-sm lg:hidden" onClick={() => setMobileMenu(false)}>
-                    <nav className="w-72 h-full flex flex-col bg-white border-r border-gray-200 shadow-xl" onClick={e => e.stopPropagation()}>
-                        <div className="px-5 py-5 border-b border-gray-100 mb-2 flex-shrink-0">
-                            <GoPocketLiveLogo size="sm" />
+            {!user && showPromoModal && (
+                <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm transition-opacity">
+                    <div className="relative w-full max-w-[520px] overflow-hidden rounded-[2.5rem] bg-white p-8 shadow-2xl animate-in zoom-in-95 duration-300">
+                        <button 
+                            onClick={() => setShowPromoModal(false)} 
+                            className="absolute right-5 top-5 rounded-full bg-gray-50 p-2.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600"
+                        >
+                            <X className="h-5 w-5" />
+                        </button>
+                        
+                        <div className="mb-6 mt-2 flex justify-center">
+                            <GoPocketLiveLogo size="lg" />
                         </div>
-                        <div className="flex-1 overflow-y-auto px-3 space-y-1 pb-6 scrollbar-discrete">
-                            <Link href="/" className="flex items-center gap-3 px-3 py-3 rounded-xl hover:bg-gray-100 text-sm font-semibold text-gray-800 transition-colors">
-                                <Flame className="w-5 h-5 text-red-500" /> Inicio
+                        
+                        <h3 className="mb-5 text-center text-2xl font-black text-gray-900 sm:text-[28px] sm:leading-[1.2]">
+                            Monetiza tu comunidad y <br className="hidden sm:block" /><span className="bg-gradient-to-r from-orange-500 to-pink-500 bg-clip-text text-transparent">expande tu alcance</span>
+                        </h3>
+                        
+                        <p className="mb-8 px-2 text-center text-[15px] font-medium leading-relaxed text-gray-600">
+                            Vende tus productos, genera ingresos con tus transmisiones en vivo, podcasts o radio. Comparte tu visión con el mundo, sube tus fotos y recibe regalos virtuales canjeables por dinero en efectivo.
+                        </p>
+                        
+                        <div className="flex flex-col gap-3 sm:flex-row sm:px-4">
+                            <Link href="/register" className="flex-1 rounded-2xl bg-gradient-to-r from-pink-500 to-rose-500 px-4 py-4 text-center text-[15px] font-black text-white shadow-lg shadow-pink-500/25 transition-transform hover:scale-[1.02] active:scale-95">
+                                CREAR MI CUENTA
                             </Link>
-                            <Link href="/live" className="flex items-center gap-3 px-3 py-3 rounded-xl hover:bg-gray-100 text-sm font-semibold text-gray-800 transition-colors">
-                                <Radio className="w-5 h-5 text-red-400" /> En Vivo
+                            <Link href="/login" className="flex-1 rounded-2xl border-2 border-gray-200 px-4 py-4 text-center text-[15px] font-bold text-gray-700 transition-colors hover:border-gray-300 hover:bg-gray-50 active:scale-95">
+                                INICIAR SESIÓN
                             </Link>
-                            <Link href="/dashboard" className="flex items-center gap-3 px-3 py-3 rounded-xl hover:bg-gray-100 text-sm font-semibold text-gray-800 transition-colors">
-                                <Star className="w-5 h-5 text-amber-400" /> Mi Panel
-                            </Link>
-                            <div className="border-t border-gray-100 my-3" />
-                            <p className="px-3 text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-2">Categorías</p>
-                            {EVENT_TYPES.slice(1).map(type => {
-                                const Icon = type.icon;
-                                return (
-                                    <button key={type.id} onClick={() => { setFilter(type.id); setMobileMenu(false); }}
-                                        className="flex items-center gap-3 px-3 py-2.5 rounded-xl hover:bg-gray-50 text-sm w-full text-left transition-colors group">
-                                        <div className="w-8 h-8 rounded-lg flex items-center justify-center bg-gray-50 group-hover:bg-white shadow-sm border border-transparent group-hover:border-gray-200 transition-all">
-                                            <Icon className="w-4 h-4" style={{ color: type.color }} />
-                                        </div>
-                                        <span className="font-medium text-gray-700">{type.label}</span>
-                                    </button>
-                                );
-                            })}
                         </div>
-                    </nav>
+                    </div>
                 </div>
             )}
         </div>

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, Loader2, Trash2, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, Loader2, Share2, Trash2, X } from 'lucide-react';
 import { FeedAutoplayVideo } from '@/components/social/FeedAutoplayVideo';
 import { isPostVideoUrl } from '@/lib/social/postAttachmentMedia';
 import { downloadMediaUrl, filenameFromUrl } from '@/lib/social/downloadUserMedia';
@@ -13,6 +13,8 @@ type Props = {
     initialIndex: number;
     postId: string;
     onClose: () => void;
+    /** Enlace absoluto al post en GoPocket Live (p. ej. `https://live.gopocket.com.mx/perfil/…/p/…`). */
+    sharePostUrl?: string | null;
     /** Si se muestra eliminar (solo autor). */
     showDelete?: boolean;
     /** Índice original en `images` de la foto mostrada. */
@@ -35,6 +37,7 @@ export function SimpleFotosViewer({
     initialIndex,
     postId,
     onClose,
+    sharePostUrl = null,
     showDelete = false,
     onDeleteCurrent,
     deleteBusy = false,
@@ -78,6 +81,29 @@ export function SimpleFotosViewer({
         await downloadMediaUrl(url, filenameFromUrl(url, base));
     };
 
+    const handleSharePost = async () => {
+        const u = sharePostUrl?.trim();
+        if (!u) return;
+        if (typeof navigator !== 'undefined' && navigator.share) {
+            try {
+                await navigator.share({
+                    title: 'GoPocket Live',
+                    text: 'Mira esta publicación en GoPocket Live',
+                    url: u,
+                });
+            } catch {
+                /* cancelado */
+            }
+        } else {
+            try {
+                await navigator.clipboard.writeText(u);
+                alert('Enlace copiado al portapapeles');
+            } catch {
+                alert(u);
+            }
+        }
+    };
+
     return (
         <div className="flex h-[100dvh] w-full flex-col bg-black" onClick={(e) => e.stopPropagation()}>
             <header className="grid shrink-0 grid-cols-[auto_1fr_auto] items-center gap-2 px-2 py-2 text-white sm:px-3">
@@ -97,6 +123,17 @@ export function SimpleFotosViewer({
                     <span aria-hidden className="min-w-0" />
                 )}
                 <div className="flex items-center justify-end gap-0.5 sm:gap-1">
+                    {sharePostUrl?.trim() ? (
+                        <button
+                            type="button"
+                            onClick={() => void handleSharePost()}
+                            className="rounded-full p-2 text-white hover:bg-white/10"
+                            aria-label="Compartir enlace al post"
+                            title="Compartir en GoPocket Live"
+                        >
+                            <Share2 className="h-7 w-7" />
+                        </button>
+                    ) : null}
                     {showDelete && onDeleteCurrent && current ? (
                         <button
                             type="button"
@@ -128,7 +165,12 @@ export function SimpleFotosViewer({
             <div className="relative flex min-h-0 flex-1 items-center justify-center px-1 pb-4">
                 {url ? (
                     isPostVideoUrl(url) ? (
-                        <FeedAutoplayVideo url={url} alt="" className="max-h-full max-w-full object-contain" />
+                        <FeedAutoplayVideo
+                            url={url}
+                            alt=""
+                            frameClassName="relative flex max-h-[85vh] max-w-full w-full min-h-[100px] items-center justify-center"
+                            className="max-h-[85vh] max-w-full object-contain"
+                        />
                     ) : (
                         <img
                             src={url}

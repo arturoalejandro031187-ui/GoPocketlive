@@ -96,7 +96,7 @@ export default function AdminMonetizacionPage() {
   return (
     <div className="p-6 max-w-3xl">
       <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2 mb-6">
-        <Shield className="w-6 h-6 text-purple-600" /> Admin · Monetización
+        <Shield className="w-6 h-6 adm-icon" /> Admin · Monetización
       </h1>
 
       <div className="bg-white rounded-2xl border border-gray-200 p-5 shadow-sm space-y-4">
@@ -109,7 +109,7 @@ export default function AdminMonetizacionPage() {
           </div>
           <div className="text-right">
             <p className="text-xs text-gray-500">Equivalente</p>
-            <p className="text-lg font-black text-purple-700">{pct}%</p>
+            <p className="text-lg font-black adm-text">{pct}%</p>
           </div>
         </div>
 
@@ -126,7 +126,7 @@ export default function AdminMonetizacionPage() {
           <button
             onClick={save}
             disabled={saving}
-            className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold flex items-center gap-2 disabled:opacity-60"
+            className="px-4 py-2 rounded-xl adm-bg-solid font-bold flex items-center gap-2 disabled:opacity-60"
           >
             <Save className="w-4 h-4" /> Guardar
           </button>
@@ -150,7 +150,7 @@ export default function AdminMonetizacionPage() {
         <div className="flex items-center justify-between">
           <div>
             <p className="text-sm font-semibold text-gray-900 flex items-center gap-2">
-              <Percent className="w-4 h-4 text-pink-500" /> Regalos en publicaciones
+              <Percent className="w-4 h-4 adm-icon" /> Regalos en publicaciones
             </p>
             <p className="text-xs text-gray-500 mt-1">
               Comisión sobre el monto del regalo (bps) e IVA sobre esa comisión (bps). La tesorería arriba recibe comisión + IVA. Sin UUID de tesorería, el autor recibe el 100%.
@@ -169,7 +169,7 @@ export default function AdminMonetizacionPage() {
                 onChange={(e) => setPostGiftFeeBps(Number(e.target.value))}
                 className="w-full px-3 py-2 rounded-xl border border-gray-200"
               />
-              <span className="text-sm font-bold text-pink-700 whitespace-nowrap">{postGiftPct}%</span>
+              <span className="text-sm font-bold adm-text whitespace-nowrap">{postGiftPct}%</span>
             </div>
             <p className="text-[10px] text-gray-400 mt-1">Ej. 1300 = 13%</p>
           </div>
@@ -184,7 +184,7 @@ export default function AdminMonetizacionPage() {
                 onChange={(e) => setPostGiftIvaBps(Number(e.target.value))}
                 className="w-full px-3 py-2 rounded-xl border border-gray-200"
               />
-              <span className="text-sm font-bold text-pink-700 whitespace-nowrap">{postGiftIvaPct}%</span>
+              <span className="text-sm font-bold adm-text whitespace-nowrap">{postGiftIvaPct}%</span>
             </div>
             <p className="text-[10px] text-gray-400 mt-1">Ej. 1600 = 16% del monto de comisión</p>
           </div>
@@ -197,7 +197,7 @@ export default function AdminMonetizacionPage() {
       {/* Resumen cuenta maestra / tesorería */}
       <div className="mt-8 bg-white rounded-2xl border border-gray-200 p-5 shadow-sm">
         <h2 className="text-lg font-bold text-gray-900 flex items-center gap-2 mb-4">
-          <Wallet className="w-5 h-5 text-purple-600" /> Resumen cuenta tesorería (PocketCash)
+          <Wallet className="w-5 h-5 adm-icon" /> Resumen cuenta tesorería (PocketCash)
         </h2>
         {treasury?.message && !treasury.treasury_user_id && (
           <p className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-3 flex items-center gap-2">
@@ -207,9 +207,9 @@ export default function AdminMonetizacionPage() {
         {treasury?.treasury_user_id && (
           <div className="space-y-4">
             <div className="flex flex-wrap gap-4">
-              <div className="bg-purple-50 rounded-xl px-4 py-3 border border-purple-100">
-                <p className="text-xs font-semibold text-purple-600 uppercase tracking-wider">Balance total</p>
-                <p className="text-2xl font-black text-purple-900">
+              <div className="adm-bg-soft rounded-xl px-4 py-3 border adm-border-light">
+                <p className="text-xs font-semibold adm-text uppercase tracking-wider">Balance total</p>
+                <p className="text-2xl font-black adm-text-ink">
                   ${(treasury.balance ?? 0).toLocaleString('es-MX', { minimumFractionDigits: 2 })} <span className="text-sm font-normal text-gray-500">coins</span>
                 </p>
               </div>

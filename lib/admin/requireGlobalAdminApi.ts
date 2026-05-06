@@ -56,7 +56,7 @@ export async function requireGlobalOrStaffMenuApi(
         error: authErr,
     } = await auth.auth.getUser(token);
     if (authErr || !user) {
-        return NextResponse.json({ error: 'Sesión inválida' }, { status: 401 });
+        return NextResponse.json({ error: `Sesión inválida: ${authErr?.message || 'No user found'}` }, { status: 401 });
     }
 
     const db = supabaseAdminLive();

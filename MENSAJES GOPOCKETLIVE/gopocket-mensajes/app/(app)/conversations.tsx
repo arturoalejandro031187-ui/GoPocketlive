@@ -1,101 +1,143 @@
 import { useEffect, useState, useCallback } from 'react';
 import {
     View, Text, FlatList, TouchableOpacity, StyleSheet,
-    Platform, ActivityIndicator, RefreshControl, Image,
+    Image, ActivityIndicator, ScrollView, RefreshControl,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useFocusEffect } from '@react-navigation/native';
-import { useNavigation } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/authContext';
 
+const PINK = '#E91E63';
+
+interface UserPresence {
+    id: string;
+    full_name: string | null;
+    nickname: string | null;
+    avatar_url: string | null;
+    online: boolean;
+    last_active_at: string | null;
+}
+
 interface Conversation {
     id: string;
-    other_user: {
+    peer: {
         id: string;
         full_name: string | null;
         nickname: string | null;
         avatar_url: string | null;
-    };
-    last_message: string | null;
+    } | null;
+    last_message_preview: string | null;
     last_message_at: string | null;
     unread_count: number;
+    online?: boolean;
 }
 
-const PINK = '#E91E63';
+function Avatar({ url, name, size = 48, online }: {
+    url: string | null; name: string | null; size?: number; online?: boolean;
+}) {
+    const initials = (name ?? '?').split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase();
+    return (
+        <View style={{ width: size, height: size }}>
+            {url ? (
+                <Image source={{ uri: url }} style={{ width: size, height: size, borderRadius: size / 2 }} />
+            ) : (
+                <View style={[styles.avatarPlaceholder, { width: size, height: size, borderRadius: size / 2 }]}>
+                    <Text style={[styles.avatarInitials, { fontSize: size * 0.35 }]}>{initials}</Text>
+                </View>
+            )}
+            {online !== undefined && (
+                <View style={[
+                    styles.onlineDot,
+                    { backgroundColor: online ? '#22c55e' : '#9ca3af' },
+                    { width: size * 0.28, height: size * 0.28, borderRadius: size * 0.14, bottom: 0, right: 0 }
+                ]} />
+            )}
+        </View>
+    );
+}
+
+function timeAgo(iso: string | null): string {
+    if (!iso) return '';
+    const diff = Date.now() - new Date(iso).getTime();
+    const m = Math.floor(diff / 60000);
+    if (m < 1) return 'ahora';
+    if (m < 60) return `${m}m`;
+    const h = Math.floor(m / 60);
+    if (h < 24) return `${h}h`;
+    return `${Math.floor(h / 24)}d`;
+}
 
 export default function ConversationsScreen() {
     const { user, signOut } = useAuth();
     const router = useRouter();
-    const navigation = useNavigation();
+
     const [conversations, setConversations] = useState<Conversation[]>([]);
+    const [onlineUsers, setOnlineUsers] = useState<UserPresence[]>([]);
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
 
-    useEffect(() => {
-        navigation.setOptions({
-            title: 'Mensajes',
-            headerRight: () => (
-                <TouchableOpacity onPress={signOut} style={{ marginRight: 16 }}>
-                    <Text style={{ color: 'rgba(255,255,255,0.9)', fontSize: 14, fontWeight: '600' }}>
-                        Salir
-                    </Text>
-                </TouchableOpacity>
-            ),
-        });
-    }, []);
-
-    const fetchConversations = useCallback(async () => {
+    const loadData = useCallback(async () => {
         if (!user) return;
-        const { data, error } = await supabase.rpc('get_conversations_for_user', {
-            p_user_id: user.id,
-        });
-        if (!error && data) setConversations(data as Conversation[]);
-        setLoading(false);
-        setRefreshing(false);
+        try {
+            const { data: { session } } = await supabase.auth.getSession();
+            if (!session) return;
+
+            const headers = {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${session.access_token}`,
+            };
+            const API = process.env.EXPO_PUBLIC_API_URL ?? 'https://live.gopocket.com.mx';
+
+            // Load conversations
+            const convRes = await fetch(`${API}/api/dm/conversations?scope=personal`, { headers });
+            if (convRes.ok) {
+                const convData = await convRes.json();
+                setConversations(convData.conversations ?? []);
+            }
+
+            // Load all users with presence
+            const usersRes = await fetch(`${API}/api/dm/users`, { headers });
+            if (usersRes.ok) {
+                const usersData = await usersRes.json();
+                const sorted = (usersData.users ?? []).sort((a: UserPresence, b: UserPresence) =>
+                    (b.online ? 1 : 0) - (a.online ? 1 : 0)
+                );
+                setOnlineUsers(sorted);
+            }
+        } catch (e) {
+            console.warn('loadData error', e);
+        } finally {
+            setLoading(false);
+            setRefreshing(false);
+        }
     }, [user]);
 
-    useFocusEffect(useCallback(() => {
-        fetchConversations();
+    useFocusEffect(useCallback(() => { loadData(); }, [loadData]));
 
-        // Real-time: new message → refresh list
-        const channel = supabase
-            .channel('dm_realtime')
-            .on('postgres_changes', {
-                event: 'INSERT',
-                schema: 'public',
-                table: 'direct_messages',
-            }, () => fetchConversations())
-            .subscribe();
+    const onRefresh = useCallback(() => {
+        setRefreshing(true);
+        loadData();
+    }, [loadData]);
 
-        return () => { supabase.removeChannel(channel); };
-    }, [fetchConversations]));
-
-    const timeLabel = (iso: string | null) => {
-        if (!iso) return '';
-        const d = new Date(iso);
-        const now = new Date();
-        const diffMs = now.getTime() - d.getTime();
-        const diffH = diffMs / 3_600_000;
-        if (diffH < 1) return `${Math.floor(diffMs / 60_000)}m`;
-        if (diffH < 24) return `${Math.floor(diffH)}h`;
-        return d.toLocaleDateString('es-MX', { day: '2-digit', month: 'short' });
+    const openChat = (conv: Conversation) => {
+        if (!conv.peer) return;
+        router.push({
+            pathname: '/chat/[id]',
+            params: {
+                id: conv.id,
+                peerName: conv.peer.full_name ?? conv.peer.nickname ?? 'Usuario',
+                peerAvatar: conv.peer.avatar_url ?? '',
+                peerId: conv.peer.id,
+            },
+        });
     };
 
     if (loading) {
         return (
             <View style={styles.center}>
-                <ActivityIndicator color={PINK} size="large" />
-            </View>
-        );
-    }
-
-    if (!loading && conversations.length === 0) {
-        return (
-            <View style={styles.center}>
-                <Text style={styles.emptyIcon}>💬</Text>
-                <Text style={styles.emptyTitle}>Aún no hay mensajes</Text>
-                <Text style={styles.emptySub}>Tus conversaciones aparecerán aquí</Text>
+                <ActivityIndicator size="large" color={PINK} />
             </View>
         );
     }
@@ -104,117 +146,130 @@ export default function ConversationsScreen() {
         <FlatList
             data={conversations}
             keyExtractor={item => item.id}
-            contentContainerStyle={styles.list}
-            refreshControl={
-                <RefreshControl
-                    refreshing={refreshing}
-                    onRefresh={() => { setRefreshing(true); fetchConversations(); }}
-                    colors={[PINK]}
-                    tintColor={PINK}
-                />
+            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[PINK]} />}
+            ListHeaderComponent={
+                <View>
+                    {/* Online Users Strip */}
+                    {onlineUsers.length > 0 && (
+                        <View style={styles.onlineSection}>
+                            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.onlineScroll}>
+                                {onlineUsers.map(u => (
+                                    <TouchableOpacity key={u.id} style={styles.onlineUserItem}>
+                                        <Avatar url={u.avatar_url} name={u.full_name ?? u.nickname} size={52} online={u.online} />
+                                        <Text style={styles.onlineUserName} numberOfLines={1}>
+                                            {u.nickname ?? u.full_name?.split(' ')[0] ?? 'Usuario'}
+                                        </Text>
+                                    </TouchableOpacity>
+                                ))}
+                            </ScrollView>
+                        </View>
+                    )}
+                    <Text style={styles.sectionLabel}>Conversaciones</Text>
+                </View>
             }
-            renderItem={({ item }) => {
-                const name = item.other_user.nickname
-                    ? `@${item.other_user.nickname.replace(/^@+/, '')}`
-                    : item.other_user.full_name ?? 'Usuario';
-                const initial = (item.other_user.full_name ?? item.other_user.nickname ?? 'U')[0]?.toUpperCase();
-
-                return (
-                    <TouchableOpacity
-                        style={styles.row}
-                        onPress={() => router.push(`/(app)/chat/${item.id}`)}
-                        activeOpacity={0.7}
-                    >
-                        {/* Avatar */}
-                        <View style={styles.avatarWrap}>
-                            {item.other_user.avatar_url ? (
-                                <Image source={{ uri: item.other_user.avatar_url }} style={styles.avatar} />
-                            ) : (
-                                <View style={[styles.avatar, styles.avatarFallback]}>
-                                    <Text style={styles.avatarInitial}>{initial}</Text>
-                                </View>
-                            )}
+            renderItem={({ item }) => (
+                <TouchableOpacity style={styles.convRow} onPress={() => openChat(item)} activeOpacity={0.7}>
+                    <Avatar
+                        url={item.peer?.avatar_url ?? null}
+                        name={item.peer?.full_name ?? item.peer?.nickname ?? null}
+                        size={52}
+                        online={item.online}
+                    />
+                    <View style={styles.convInfo}>
+                        <View style={styles.convTopRow}>
+                            <Text style={styles.convName} numberOfLines={1}>
+                                {item.peer?.full_name ?? item.peer?.nickname ?? 'Usuario'}
+                            </Text>
+                            <Text style={styles.convTime}>{timeAgo(item.last_message_at)}</Text>
+                        </View>
+                        <View style={styles.convBottomRow}>
+                            <Text style={styles.convPreview} numberOfLines={1}>
+                                {item.last_message_preview ?? 'Sin mensajes aún'}
+                            </Text>
                             {item.unread_count > 0 && (
-                                <View style={styles.badge}>
-                                    <Text style={styles.badgeText}>
+                                <View style={styles.unreadBadge}>
+                                    <Text style={styles.unreadText}>
                                         {item.unread_count > 99 ? '99+' : item.unread_count}
                                     </Text>
                                 </View>
                             )}
                         </View>
-
-                        {/* Content */}
-                        <View style={styles.content}>
-                            <View style={styles.rowTop}>
-                                <Text style={[styles.name, item.unread_count > 0 && styles.nameBold]} numberOfLines={1}>
-                                    {name}
-                                </Text>
-                                <Text style={styles.time}>{timeLabel(item.last_message_at)}</Text>
-                            </View>
-                            <Text
-                                style={[styles.preview, item.unread_count > 0 && styles.previewBold]}
-                                numberOfLines={1}
-                            >
-                                {item.last_message ?? 'Sin mensajes aún'}
-                            </Text>
-                        </View>
-                    </TouchableOpacity>
-                );
-            }}
-            ItemSeparatorComponent={() => <View style={styles.separator} />}
+                    </View>
+                </TouchableOpacity>
+            )}
+            ListEmptyComponent={
+                <View style={styles.empty}>
+                    <Ionicons name="chatbubble-ellipses-outline" size={64} color="#ddd" />
+                    <Text style={styles.emptyTitle}>Sin conversaciones</Text>
+                    <Text style={styles.emptySub}>Tus chats aparecerán aquí</Text>
+                </View>
+            }
+            contentContainerStyle={{ flexGrow: 1, backgroundColor: '#f8f8f8' }}
         />
     );
 }
 
 const styles = StyleSheet.create({
-    center: {
-        flex: 1,
-        alignItems: 'center',
-        justifyContent: 'center',
+    center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+    onlineSection: {
         backgroundColor: '#fff',
-        gap: 8,
+        paddingVertical: 12,
+        borderBottomWidth: 1,
+        borderBottomColor: '#f0f0f0',
     },
-    emptyIcon: { fontSize: 52, marginBottom: 8 },
-    emptyTitle: { fontSize: 18, fontWeight: '800', color: '#1a1a1a' },
-    emptySub: { fontSize: 14, color: '#888' },
-    list: { backgroundColor: '#fff' },
-    row: {
+    onlineScroll: { paddingHorizontal: 16, gap: 16 },
+    onlineUserItem: { alignItems: 'center', width: 64 },
+    onlineUserName: { fontSize: 11, color: '#555', marginTop: 4, textAlign: 'center', width: 64 },
+    onlineDot: {
+        position: 'absolute',
+        borderWidth: 2,
+        borderColor: '#fff',
+    },
+    sectionLabel: {
+        fontSize: 13,
+        fontWeight: '700',
+        color: '#888',
+        paddingHorizontal: 16,
+        paddingVertical: 10,
+        backgroundColor: '#f8f8f8',
+        textTransform: 'uppercase',
+        letterSpacing: 0.5,
+    },
+    convRow: {
         flexDirection: 'row',
         alignItems: 'center',
+        backgroundColor: '#fff',
         paddingHorizontal: 16,
         paddingVertical: 12,
-        backgroundColor: '#fff',
+        borderBottomWidth: 1,
+        borderBottomColor: '#f5f5f5',
         gap: 12,
     },
-    avatarWrap: { position: 'relative' },
-    avatar: { width: 52, height: 52, borderRadius: 26 },
-    avatarFallback: {
+    avatarPlaceholder: {
         backgroundColor: PINK,
         alignItems: 'center',
         justifyContent: 'center',
     },
-    avatarInitial: { color: '#fff', fontWeight: '800', fontSize: 20 },
-    badge: {
-        position: 'absolute',
-        top: -2,
-        right: -2,
+    avatarInitials: { color: '#fff', fontWeight: '700' },
+    convInfo: { flex: 1 },
+    convTopRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 3 },
+    convName: { fontSize: 15, fontWeight: '700', color: '#1a1a1a', flex: 1 },
+    convTime: { fontSize: 12, color: '#aaa', marginLeft: 8 },
+    convBottomRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+    convPreview: { fontSize: 13, color: '#888', flex: 1 },
+    unreadBadge: {
         backgroundColor: PINK,
         borderRadius: 10,
         minWidth: 20,
         height: 20,
         alignItems: 'center',
         justifyContent: 'center',
-        paddingHorizontal: 4,
-        borderWidth: 1.5,
-        borderColor: '#fff',
+        paddingHorizontal: 5,
+        marginLeft: 8,
     },
-    badgeText: { color: '#fff', fontSize: 10, fontWeight: '800' },
-    content: { flex: 1 },
-    rowTop: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 3 },
-    name: { fontSize: 15, color: '#1a1a1a', fontWeight: '600', flex: 1, marginRight: 8 },
-    nameBold: { fontWeight: '800' },
-    time: { fontSize: 12, color: '#aaa', fontWeight: '500' },
-    preview: { fontSize: 13, color: '#aaa', fontWeight: '400' },
-    previewBold: { color: '#555', fontWeight: '700' },
-    separator: { height: 1, backgroundColor: '#f0f0f0', marginLeft: 80 },
+    unreadText: { color: '#fff', fontSize: 11, fontWeight: '800' },
+    empty: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingTop: 80 },
+    emptyEmoji: { fontSize: 64, marginBottom: 16 },
+    emptyTitle: { fontSize: 18, fontWeight: '800', color: '#333', marginBottom: 6 },
+    emptySub: { fontSize: 14, color: '#aaa' },
 });

@@ -82,7 +82,7 @@ export async function getRifaTickets(sessionId: string): Promise<RifaTicket[]> {
         return (data || []).map((t: any) => ({
             ticket_number: Number(t.ticket_number || 0),
             buyer_name: String(t.buyer_name || ''),
-            buyer_id: t.buyer_id ? String(t.buyer_id) : null,
+            buyer_id: t.buyer_id ? String(t.buyer_id) : t.user_id ? String(t.user_id) : null,
             created_at: t.created_at ? String(t.created_at) : new Date().toISOString(),
         }));
     }
@@ -90,13 +90,26 @@ export async function getRifaTickets(sessionId: string): Promise<RifaTicket[]> {
     throw new Error(error.message || 'No se pudieron leer boletos');
 }
 
-export async function reserveRifaTicket(sessionId: string, ticket: Omit<RifaTicket, 'created_at'> & { created_at?: string }): Promise<void> {
+export type ReserveRifaTicketOptions = {
+    /** Boletos importados sin comprador: se guardan con este `user_id` (p. ej. `host_id`). */
+    ownerUserIdForAnonymous?: string | null;
+};
+
+export async function reserveRifaTicket(
+    sessionId: string,
+    ticket: Omit<RifaTicket, 'created_at'> & { created_at?: string },
+    opts?: ReserveRifaTicketOptions
+): Promise<void> {
     const admin = supabaseLiveDataAdmin();
+    const userId = ticket.buyer_id || opts?.ownerUserIdForAnonymous || null;
+    if (!userId) {
+        throw new Error('No se pudo registrar el boleto: falta identificador de comprador');
+    }
     const payload = {
         session_id: sessionId,
+        user_id: userId,
         ticket_number: ticket.ticket_number,
         buyer_name: ticket.buyer_name,
-        buyer_id: ticket.buyer_id ?? null,
         created_at: ticket.created_at || new Date().toISOString(),
     };
     const { error } = await admin.from('live_rifa_tickets').insert(payload as any);
@@ -110,19 +123,27 @@ export async function reserveRifaTicket(sessionId: string, ticket: Omit<RifaTick
     current.push({
         ticket_number: payload.ticket_number,
         buyer_name: payload.buyer_name,
-        buyer_id: payload.buyer_id,
+        buyer_id: userId,
         created_at: payload.created_at,
     });
     current.sort((a, b) => a.ticket_number - b.ticket_number);
     await writeR2Tickets(sessionId, current);
 }
 
-export async function replaceRifaTickets(sessionId: string, tickets: Array<{ ticket_number: number; buyer_name: string }>): Promise<void> {
+export async function replaceRifaTickets(
+    sessionId: string,
+    tickets: Array<{ ticket_number: number; buyer_name: string }>,
+    opts?: ReserveRifaTicketOptions
+): Promise<void> {
+    const ownerId = opts?.ownerUserIdForAnonymous || null;
+    if (!ownerId) {
+        throw new Error('Importación CSV: falta host para asociar boletos sin cuenta de comprador');
+    }
     const normalized: RifaTicket[] = tickets
         .map((t) => ({
             ticket_number: Number(t.ticket_number || 0),
             buyer_name: String(t.buyer_name || '').trim(),
-            buyer_id: null,
+            buyer_id: ownerId,
             created_at: new Date().toISOString(),
         }))
         .filter((t) => Number.isFinite(t.ticket_number) && t.ticket_number > 0 && !!t.buyer_name)
@@ -135,9 +156,9 @@ export async function replaceRifaTickets(sessionId: string, tickets: Array<{ tic
             const { error: insErr } = await admin.from('live_rifa_tickets').insert(
                 normalized.map((t) => ({
                     session_id: sessionId,
+                    user_id: ownerId,
                     ticket_number: t.ticket_number,
                     buyer_name: t.buyer_name,
-                    buyer_id: null,
                     created_at: t.created_at,
                 })) as any
             );
@@ -149,7 +170,11 @@ export async function replaceRifaTickets(sessionId: string, tickets: Array<{ tic
     await writeR2Tickets(sessionId, normalized);
 }
 
-export async function mergeRifaTickets(sessionId: string, tickets: Array<{ ticket_number: number; buyer_name: string }>): Promise<{ inserted: number; skipped: number }> {
+export async function mergeRifaTickets(
+    sessionId: string,
+    tickets: Array<{ ticket_number: number; buyer_name: string }>,
+    opts?: ReserveRifaTicketOptions
+): Promise<{ inserted: number; skipped: number }> {
     const existing = await getRifaTickets(sessionId);
     const existingSet = new Set(existing.map((t) => t.ticket_number));
     const dedup = new Map<number, string>();
@@ -161,7 +186,7 @@ export async function mergeRifaTickets(sessionId: string, tickets: Array<{ ticke
     }
     let inserted = 0;
     for (const [ticket_number, buyer_name] of dedup.entries()) {
-        await reserveRifaTicket(sessionId, { ticket_number, buyer_name, buyer_id: null });
+        await reserveRifaTicket(sessionId, { ticket_number, buyer_name, buyer_id: null }, opts);
         inserted += 1;
     }
     return { inserted, skipped: tickets.length - inserted };

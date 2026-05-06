@@ -1,9 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { supabaseAdmin } from '@/lib/supabase/admin';
-import { supabaseLiveDataAdmin } from '@/lib/supabase/multi-client';
+import { supabaseAdminAuth, supabaseLiveDataAdmin } from '@/lib/supabase/multi-client';
 import { enrichCampaignRowsWithEngagement } from '@/lib/ads/enrichCampaignEngagement';
 import { debitFromLedger } from '@/lib/ledger/direct';
 import { ensureUserProfilesInAuthAndLive } from '@/lib/profile/ensureUserProfiles';
+import { validateGlobalAdmin } from '@/lib/admin/adminAuth';
+import type { PromotionSubject } from '@/lib/ads/promotionSubjects';
+import { resolvePromotionCreative } from '@/lib/ads/resolvePromotionSubject';
+
+const PROMOTION_SUBJECTS = new Set<string>(['creative', 'channel', 'social_post', 'channel_video', 'business']);
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Ad Campaign Management API v2
@@ -17,9 +21,24 @@ async function getConfig(adminLive: ReturnType<typeof supabaseLiveDataAdmin>) {
     return data ?? { auto_approve: false, billing_model: 'fixed', cpi: 0.05 };
 }
 
-async function isAdmin(userId: string, admin: ReturnType<typeof supabaseAdmin>): Promise<boolean> {
-    const { data } = await admin.from('admin_users').select('user_id').eq('user_id', userId).maybeSingle();
+/** Admin central legacy (tabla admin_users en proyecto Auth — misma URL que el JWT del navegador). */
+async function isLegacyCentralAdmin(
+    userId: string,
+    adminAuth: ReturnType<typeof supabaseAdminAuth>,
+): Promise<boolean> {
+    const { data } = await adminAuth.from('admin_users').select('user_id').eq('user_id', userId).maybeSingle();
     return !!data;
+}
+
+/** Moderación / promos plataforma: live_administrators (Live) o admin_users (central). */
+async function isAdsManager(
+    userId: string,
+    adminAuth: ReturnType<typeof supabaseAdminAuth>,
+    adminLive: ReturnType<typeof supabaseLiveDataAdmin>,
+): Promise<boolean> {
+    const { isAdmin: global } = await validateGlobalAdmin(userId, adminLive);
+    if (global) return true;
+    return isLegacyCentralAdmin(userId, adminAuth);
 }
 
 export async function POST(req: NextRequest) {
@@ -28,9 +47,9 @@ export async function POST(req: NextRequest) {
         const token = authHeader?.replace('Bearer ', '');
         if (!token) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
 
-        const admin = supabaseAdmin();
+        const adminAuth = supabaseAdminAuth();
         const adminLive = supabaseLiveDataAdmin();
-        const { data: { user } } = await admin.auth.getUser(token);
+        const { data: { user } } = await adminAuth.auth.getUser(token);
         if (!user) return NextResponse.json({ error: 'Token inválido' }, { status: 401 });
 
         const body = await req.json();
@@ -58,10 +77,21 @@ export async function POST(req: NextRequest) {
                 );
             }
 
-            // 2) Insertar campaña antes del débito: si falla el insert, no se cobra PocketCash.
-            const { data: campaign, error } = await adminLive
-                .from('live_ad_campaigns')
-                .insert({
+            // 2) Creativo propio vs promoción de entidad (canal, post, video, negocio)
+            const rawSubj = typeof data.promotion_subject === 'string' ? data.promotion_subject : 'creative';
+            const promotionSubject: PromotionSubject = PROMOTION_SUBJECTS.has(rawSubj)
+                ? (rawSubj as PromotionSubject)
+                : 'creative';
+
+            let insertRow: Record<string, unknown>;
+            let debitLabelTitle: string;
+
+            if (promotionSubject === 'creative') {
+                if (!data.content_url) {
+                    return NextResponse.json({ error: 'Falta la imagen del anuncio (content_url).' }, { status: 400 });
+                }
+                debitLabelTitle = String(data.title || 'Anuncio').trim() || 'Anuncio';
+                insertRow = {
                     type: data.type || 'overlay',
                     title: data.title,
                     subtitle: data.subtitle || null,
@@ -87,9 +117,58 @@ export async function POST(req: NextRequest) {
                     clicks: 0,
                     start_date: data.start_date || null,
                     end_date: data.end_date || null,
-                })
-                .select()
-                .single();
+                    promotion_subject: 'creative',
+                    promotion_ref: null,
+                };
+            } else {
+                const resolved = await resolvePromotionCreative(adminLive, {
+                    subject: promotionSubject,
+                    refRaw: String(data.promotion_ref || ''),
+                    advertiserId: user.id,
+                    allowAnyRef: false,
+                    overrides: {
+                        title: typeof data.title === 'string' ? data.title : undefined,
+                        subtitle: typeof data.subtitle === 'string' ? data.subtitle : undefined,
+                        caption: typeof data.caption === 'string' ? data.caption : undefined,
+                        cta_text: typeof data.cta_text === 'string' ? data.cta_text : undefined,
+                    },
+                });
+                if (!resolved.ok) {
+                    return NextResponse.json({ error: resolved.error }, { status: 400 });
+                }
+                debitLabelTitle = resolved.creative.title;
+                insertRow = {
+                    type: data.type || 'overlay',
+                    title: resolved.creative.title,
+                    subtitle: resolved.creative.subtitle ?? null,
+                    caption: resolved.creative.caption ?? null,
+                    content_url: resolved.creative.content_url,
+                    target_url: resolved.creative.target_url,
+                    cta_text: resolved.creative.cta_text,
+                    duration_secs: data.duration_secs || 10,
+                    frequency_mins: data.frequency_mins || 5,
+                    advertiser_name: data.advertiser_name || user.user_metadata?.full_name || 'Anunciante',
+                    advertiser_id: user.id,
+                    priority: data.priority || 1,
+                    objective: data.objective || 'impressions',
+                    budget_mxn: budget,
+                    budget_spent: 0,
+                    billing_model: billingModel,
+                    cost_per_impression: config.cpi || 0.05,
+                    show_in_feed: data.show_in_feed !== false,
+                    show_in_live_sidebar: data.show_in_live_sidebar !== false,
+                    is_active: autoApprove,
+                    approval_status: autoApprove ? 'approved' : 'pending',
+                    impressions: 0,
+                    clicks: 0,
+                    start_date: data.start_date || null,
+                    end_date: data.end_date || null,
+                    promotion_subject: promotionSubject,
+                    promotion_ref: resolved.promotion_ref,
+                };
+            }
+
+            const { data: campaign, error } = await adminLive.from('live_ad_campaigns').insert(insertRow).select().single();
 
             if (error) throw error;
             if (!campaign?.id) throw new Error('La campaña no se guardó (sin id)');
@@ -99,7 +178,7 @@ export async function POST(req: NextRequest) {
                 const debitResult = await debitFromLedger(
                     user.id,
                     budget,
-                    `Presupuesto publicidad: ${data.title}`,
+                    `Presupuesto publicidad: ${debitLabelTitle}`,
                     'ads',
                     `ads-budget-${campaign.id}`,
                 );
@@ -118,7 +197,7 @@ export async function POST(req: NextRequest) {
 
         // ── CREATE PLATFORM PROMO (admin only, $0, sin débito — mismo esquema que create) ──
         if (action === 'create_platform_promo') {
-            if (!(await isAdmin(user.id, admin))) {
+            if (!(await isAdsManager(user.id, adminAuth, adminLive))) {
                 return NextResponse.json({ error: 'Sin permisos' }, { status: 403 });
             }
 
@@ -137,10 +216,19 @@ export async function POST(req: NextRequest) {
             }
 
             const billingModel = 'fixed';
+            const cfg = await getConfig(adminLive);
+            const rawSubj = typeof data.promotion_subject === 'string' ? data.promotion_subject : 'creative';
+            const promotionSubject: PromotionSubject = PROMOTION_SUBJECTS.has(rawSubj)
+                ? (rawSubj as PromotionSubject)
+                : 'creative';
 
-            const { data: campaign, error } = await adminLive
-                .from('live_ad_campaigns')
-                .insert({
+            let platformInsert: Record<string, unknown>;
+
+            if (promotionSubject === 'creative') {
+                if (!data.content_url) {
+                    return NextResponse.json({ error: 'Falta la imagen (content_url) o usa una promoción por enlace.' }, { status: 400 });
+                }
+                platformInsert = {
                     type: data.type || 'overlay',
                     title: data.title,
                     subtitle: data.subtitle || null,
@@ -157,7 +245,7 @@ export async function POST(req: NextRequest) {
                     budget_mxn: 0,
                     budget_spent: 0,
                     billing_model: billingModel,
-                    cost_per_impression: (await getConfig(adminLive)).cpi || 0.05,
+                    cost_per_impression: cfg.cpi || 0.05,
                     show_in_feed: data.show_in_feed !== false,
                     show_in_live_sidebar: data.show_in_live_sidebar !== false,
                     is_active: true,
@@ -167,9 +255,58 @@ export async function POST(req: NextRequest) {
                     start_date: data.start_date || null,
                     end_date: data.end_date || null,
                     is_platform_promo: true,
-                })
-                .select()
-                .single();
+                    promotion_subject: 'creative',
+                    promotion_ref: null,
+                };
+            } else {
+                const resolved = await resolvePromotionCreative(adminLive, {
+                    subject: promotionSubject,
+                    refRaw: String(data.promotion_ref || ''),
+                    advertiserId: user.id,
+                    allowAnyRef: true,
+                    overrides: {
+                        title: typeof data.title === 'string' ? data.title : undefined,
+                        subtitle: typeof data.subtitle === 'string' ? data.subtitle : undefined,
+                        caption: typeof data.caption === 'string' ? data.caption : undefined,
+                        cta_text: typeof data.cta_text === 'string' ? data.cta_text : undefined,
+                    },
+                });
+                if (!resolved.ok) {
+                    return NextResponse.json({ error: resolved.error }, { status: 400 });
+                }
+                platformInsert = {
+                    type: data.type || 'overlay',
+                    title: resolved.creative.title,
+                    subtitle: resolved.creative.subtitle ?? null,
+                    caption: resolved.creative.caption ?? null,
+                    content_url: resolved.creative.content_url,
+                    target_url: resolved.creative.target_url,
+                    cta_text: resolved.creative.cta_text,
+                    duration_secs: data.duration_secs || 10,
+                    frequency_mins: data.frequency_mins || 5,
+                    advertiser_name: data.advertiser_name || 'GoPocket',
+                    advertiser_id: user.id,
+                    priority: data.priority || 1,
+                    objective: data.objective || 'impressions',
+                    budget_mxn: 0,
+                    budget_spent: 0,
+                    billing_model: billingModel,
+                    cost_per_impression: cfg.cpi || 0.05,
+                    show_in_feed: data.show_in_feed !== false,
+                    show_in_live_sidebar: data.show_in_live_sidebar !== false,
+                    is_active: true,
+                    approval_status: 'approved',
+                    impressions: 0,
+                    clicks: 0,
+                    start_date: data.start_date || null,
+                    end_date: data.end_date || null,
+                    is_platform_promo: true,
+                    promotion_subject: promotionSubject,
+                    promotion_ref: resolved.promotion_ref,
+                };
+            }
+
+            const { data: campaign, error } = await adminLive.from('live_ad_campaigns').insert(platformInsert).select().single();
 
             if (error) throw error;
             if (!campaign?.id) throw new Error('La campaña no se guardó (sin id)');
@@ -206,7 +343,7 @@ export async function POST(req: NextRequest) {
 
         // ── APPROVE (admin only) ─────────────────────────────────────────────────
         if (action === 'approve') {
-            if (!(await isAdmin(user.id, admin))) return NextResponse.json({ error: 'Sin permisos' }, { status: 403 });
+            if (!(await isAdsManager(user.id, adminAuth, adminLive))) return NextResponse.json({ error: 'Sin permisos' }, { status: 403 });
             const { id } = data;
             const { error } = await adminLive.from('live_ad_campaigns').update({
                 approval_status: 'approved',
@@ -219,7 +356,7 @@ export async function POST(req: NextRequest) {
 
         // ── REJECT (admin only) ──────────────────────────────────────────────────
         if (action === 'reject') {
-            if (!(await isAdmin(user.id, admin))) return NextResponse.json({ error: 'Sin permisos' }, { status: 403 });
+            if (!(await isAdsManager(user.id, adminAuth, adminLive))) return NextResponse.json({ error: 'Sin permisos' }, { status: 403 });
             const { id, admin_note } = data;
             const { error } = await adminLive.from('live_ad_campaigns').update({
                 approval_status: 'rejected',
@@ -232,7 +369,7 @@ export async function POST(req: NextRequest) {
 
         // ── NEEDS REVISION (admin only) ──────────────────────────────────────────
         if (action === 'needs_revision') {
-            if (!(await isAdmin(user.id, admin))) return NextResponse.json({ error: 'Sin permisos' }, { status: 403 });
+            if (!(await isAdsManager(user.id, adminAuth, adminLive))) return NextResponse.json({ error: 'Sin permisos' }, { status: 403 });
             const { id, admin_note } = data;
             if (!admin_note) return NextResponse.json({ error: 'Nota requerida' }, { status: 400 });
             const { error } = await adminLive.from('live_ad_campaigns').update({
@@ -246,7 +383,7 @@ export async function POST(req: NextRequest) {
 
         // ── FINALIZE (admin only) — pausa y marca como finalizada ───────────────
         if (action === 'finalize') {
-            if (!(await isAdmin(user.id, admin))) return NextResponse.json({ error: 'Sin permisos' }, { status: 403 });
+            if (!(await isAdsManager(user.id, adminAuth, adminLive))) return NextResponse.json({ error: 'Sin permisos' }, { status: 403 });
             const { id } = data;
             const { error } = await adminLive.from('live_ad_campaigns').update({
                 is_active: false,
@@ -298,7 +435,7 @@ export async function POST(req: NextRequest) {
 
         // ── SET CONFIG (admin only) ──────────────────────────────────────────────
         if (action === 'set_config') {
-            if (!(await isAdmin(user.id, admin))) return NextResponse.json({ error: 'Sin permisos' }, { status: 403 });
+            if (!(await isAdsManager(user.id, adminAuth, adminLive))) return NextResponse.json({ error: 'Sin permisos' }, { status: 403 });
             const updates: Record<string, unknown> = { updated_at: new Date().toISOString() };
             if (typeof data.auto_approve === 'boolean') updates.auto_approve = data.auto_approve;
             if (data.billing_model) updates.billing_model = data.billing_model;
@@ -321,16 +458,25 @@ export async function GET(req: NextRequest) {
         const token = authHeader?.replace('Bearer ', '');
         if (!token) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
 
-        const admin = supabaseAdmin();
+        const adminAuth = supabaseAdminAuth();
         const adminLive = supabaseLiveDataAdmin();
-        const { data: { user } } = await admin.auth.getUser(token);
+        const { data: { user } } = await adminAuth.auth.getUser(token);
         if (!user) return NextResponse.json({ error: 'Token inválido' }, { status: 401 });
 
-        const adminUser = await isAdmin(user.id, admin);
+        const { searchParams } = new URL(req.url);
+        const wantGlobalList =
+            searchParams.get('scope') === 'all' || searchParams.get('all') === '1';
 
-        // Admin ve todas; usuario normal solo las suyas
+        const adminUser = await isAdsManager(user.id, adminAuth, adminLive);
+
+        /**
+         * `/dashboard/publicidad` (MI CUENTA) debe listar solo campañas contratadas por ese usuario,
+         * aunque sea admin global. La vista global es `/dashboard/admin/publicidad` con `?scope=all`.
+         */
+        const listAllCampaigns = wantGlobalList && adminUser;
+
         let query = adminLive.from('live_ad_campaigns').select('*').order('created_at', { ascending: false });
-        if (!adminUser) query = query.eq('advertiser_id', user.id);
+        if (!listAllCampaigns) query = query.eq('advertiser_id', user.id);
 
         const { data: campaigns, error } = await query;
         if (error) throw error;
@@ -341,7 +487,12 @@ export async function GET(req: NextRequest) {
         // Config de publicidad
         const config = await getConfig(adminLive);
 
-        return NextResponse.json({ campaigns: withEngagement, config, is_admin: adminUser });
+        return NextResponse.json({
+            campaigns: withEngagement,
+            config,
+            is_admin: adminUser,
+            list_scope: listAllCampaigns ? 'all' : 'mine',
+        });
     } catch (e: any) {
         return NextResponse.json({ error: e.message }, { status: 500 });
     }

@@ -1,0 +1,38 @@
+# Raíz del repo: excluir solo carpetas/archivos locales que NO forman el sitio Next.
+# El prefijo / limita el patrón a la raíz del proyecto (como en .gitignore).
+#
+# Vercel CLI (y el empaquetado del deploy) omite lo que coincida aquí y con .gitignore.
+# Next.js en este proyecto usa `app/`, `components/`, `lib/` en la RAÍZ — no `src/app/`.
+
+/VERCEL_RESTORE_LATEST/
+/VERCEL_SOURCE_FULL/
+/src/
+
+/VERCEL_DEPLOY_DOWNLOAD/
+/VERCEL_SOURCE_ONLY/
+/GOPOCKET_LIVE_RESTORE_TEMP/
+/VERCEL_SOURCE_PRISTINE.zip
+
+# Apps móviles en el mismo disco; el deploy web usa solo app/, components/, etc.
+/MENSAJES GOPOCKETLIVE/
+/gopocket-live-app/
+
+# Artefactos de build y trabajo local (Vercel hace `npm install` y `next build` allí)
+/.next/
+/.next-dev/
+/out/
+/coverage/
+/scratch/
+/tmp/
+
+# Zips de backup en la raíz
+/*.zip
+
+# Ruido opcional en raíz (no afecta `next build`)
+/*.log
+/logs.txt
+/build.log
+/build_log.txt
+/seed_*_output*.log
+/plink.exe
+/ogtest.bin

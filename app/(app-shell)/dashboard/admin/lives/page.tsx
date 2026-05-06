@@ -232,7 +232,7 @@ export default function AdminLivesPage() {
 
       <div className="flex gap-2">
         <button onClick={() => setTab('all')} className={`px-3 py-1.5 rounded-full text-xs font-bold ${tab === 'all' ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-600'}`}>Todos</button>
-        <button onClick={() => setTab('live')} className={`px-3 py-1.5 rounded-full text-xs font-bold ${tab === 'live' ? 'bg-red-600 text-white' : 'bg-gray-100 text-gray-600'}`}>Activos</button>
+        <button onClick={() => setTab('live')} className={`px-3 py-1.5 rounded-full text-xs font-bold ${tab === 'live' ? 'adm-tab-active' : 'bg-gray-100 text-gray-600'}`}>Activos</button>
         <button onClick={() => setTab('ended')} className={`px-3 py-1.5 rounded-full text-xs font-bold ${tab === 'ended' ? 'bg-gray-700 text-white' : 'bg-gray-100 text-gray-600'}`}>Terminados</button>
       </div>
 

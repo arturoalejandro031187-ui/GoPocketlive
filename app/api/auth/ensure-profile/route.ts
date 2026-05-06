@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { supabaseAdminAuth } from '@/lib/supabase/multi-client';
+import { supabaseAdminAuth, supabaseAdminLive } from '@/lib/supabase/multi-client';
 import { ensureUserProfilesInAuthAndLive } from '@/lib/profile/ensureUserProfiles';
+import { ensureRewardsEnrollmentRow } from '@/lib/rewards/enrollment';
+import { rewardsTryBindReferralFromAuth } from '@/lib/rewards/sync';
 
 /**
  * Garantiza fila `profiles` (Auth + Live) con nombre y nickname derivados del registro/OAuth.
@@ -20,6 +22,14 @@ export async function POST(req: NextRequest) {
         const result = await ensureUserProfilesInAuthAndLive(authData.user);
         if (!result.ok) {
             return NextResponse.json({ error: result.error }, { status: 500 });
+        }
+
+        try {
+            const live = supabaseAdminLive();
+            await ensureRewardsEnrollmentRow(live, authData.user.id);
+            await rewardsTryBindReferralFromAuth(authData.user.id);
+        } catch {
+            /* migración rewards opcional */
         }
 
         return NextResponse.json({ ok: true, profile: result.profile, live_mirror_ok: result.liveOk });

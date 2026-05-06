@@ -9,12 +9,15 @@ export function MediaSourceSheet({
     onClose,
     onPickGallery,
     onPickCamera,
+    /** Si se define (p. ej. historias en móvil), se muestran dos botones de cámara: foto y video. `accept`+`capture` mixtos suelen abrir solo foto en Android. */
+    onPickCameraVideo,
 }: {
     open: boolean;
     title?: string;
     onClose: () => void;
     onPickGallery: () => void;
     onPickCamera: () => void;
+    onPickCameraVideo?: () => void;
 }) {
     if (!open) return null;
 
@@ -43,16 +46,41 @@ export function MediaSourceSheet({
                     >
                         Galería o archivos
                     </button>
-                    <button
-                        type="button"
-                        className="w-full py-3.5 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 text-white text-[15px] font-bold active:scale-[0.99] transition-transform"
-                        onClick={() => {
-                            onPickCamera();
-                            onClose();
-                        }}
-                    >
-                        Cámara
-                    </button>
+                    {onPickCameraVideo ? (
+                        <>
+                            <button
+                                type="button"
+                                className="w-full py-3.5 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 text-white text-[15px] font-bold active:scale-[0.99] transition-transform"
+                                onClick={() => {
+                                    onPickCamera();
+                                    onClose();
+                                }}
+                            >
+                                Cámara — foto
+                            </button>
+                            <button
+                                type="button"
+                                className="w-full py-3.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-[15px] font-bold active:scale-[0.99] transition-transform"
+                                onClick={() => {
+                                    onPickCameraVideo();
+                                    onClose();
+                                }}
+                            >
+                                Cámara — video
+                            </button>
+                        </>
+                    ) : (
+                        <button
+                            type="button"
+                            className="w-full py-3.5 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 text-white text-[15px] font-bold active:scale-[0.99] transition-transform"
+                            onClick={() => {
+                                onPickCamera();
+                                onClose();
+                            }}
+                        >
+                            Cámara
+                        </button>
+                    )}
                     <button
                         type="button"
                         className="w-full py-3 text-gray-500 text-sm font-medium"

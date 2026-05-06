@@ -50,6 +50,9 @@
   ],
   "exclude": [
     "node_modules",
-    "scripts"
+    "scripts",
+    "GOPOCKET_LIVE_RESTORE_TEMP",
+    "VERCEL_SOURCE_FULL",
+    "VERCEL_RESTORE_LATEST"
   ]
 }

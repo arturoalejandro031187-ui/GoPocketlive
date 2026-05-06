@@ -16,6 +16,7 @@ import {
     ChevronRight,
     Loader2,
 } from 'lucide-react';
+import { usePlatformAdminMenuAccess } from '@/lib/hooks/useIsLiveAppAdmin';
 import { GoCoinSVG } from '@/components/gocoins/GoCoinSVG';
 
 type MonederoApiRow = {
@@ -53,7 +54,12 @@ export default function MonederoPage() {
     /** Si /api/dashboard/monedero falla (401/500), mostramos el motivo real en lugar del aviso genérico */
     const [monederoLoadError, setMonederoLoadError] = useState<string | null>(null);
 
-    const [isAdmin, setIsAdmin] = useState(false);
+    const [menuUserId, setMenuUserId] = useState<string | null>(null);
+    const { gate: adminMenuGate } = usePlatformAdminMenuAccess(menuUserId);
+    const canMonederoAdminView = Boolean(
+        adminMenuGate &&
+            (adminMenuGate.hasFullPlatformAdmin || adminMenuGate.staffMenuKeys.includes('admin_monedero')),
+    );
     const [showMaster, setShowMaster] = useState(false);
     const [masterWallet, setMasterWallet] = useState<any>(null);
 
@@ -129,14 +135,13 @@ export default function MonederoPage() {
                 return;
             }
 
+            setMenuUserId(userData.user.id);
 
             const { data: adminRow } = await supabaseLiveBrowser
                 .from('admin_users')
                 .select('role')
                 .eq('user_id', userData.user.id)
                 .maybeSingle();
-
-            if (adminRow) setIsAdmin(true);
 
             if (!showMaster) {
                 await loadPersonalMonedero(1);
@@ -227,18 +232,18 @@ export default function MonederoPage() {
         <div className="p-6 max-w-5xl">
             <div className="flex items-center justify-between mb-6">
                 <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
-                    <DollarSign className={`w-6 h-6 ${showMaster ? 'text-blue-500' : 'text-pink-500'}`} />
+                    <DollarSign className={`w-6 h-6 ${showMaster ? 'text-blue-500' : 'adm-icon'}`} />
                     {showMaster ? 'Cuenta Maestra GoPocket' : 'Mi Monedero GoPocket'}
                 </h1>
 
-                {isAdmin && (
+                {canMonederoAdminView && (
                     <button
                         onClick={() => {
                             setShowMaster(!showMaster);
                             setLoading(true);
                         }}
                         className={`flex items-center gap-2 px-4 py-2 rounded-xl font-bold text-xs transition-all shadow-sm border ${
-                            showMaster ? 'bg-pink-50 text-pink-600 border-pink-100' : 'bg-blue-50 text-blue-600 border-blue-100'
+                            showMaster ? 'adm-badge-soft adm-border' : 'bg-blue-50 text-blue-600 border-blue-100'
                         }`}
                     >
                         {showMaster ? <Wallet className="w-4 h-4" /> : <Shield className="w-4 h-4" />}
@@ -260,9 +265,9 @@ export default function MonederoPage() {
 
             {/* Balance Card */}
             <div
-                className={`relative rounded-3xl p-6 text-white mb-6 shadow-2xl transition-all duration-500 bg-gradient-to-br ${
-                    showMaster ? 'from-indigo-600 to-violet-800' : 'from-pink-600 to-rose-700'
-                } overflow-hidden`}
+                className={`relative rounded-3xl p-6 text-white mb-6 shadow-2xl transition-all duration-500 overflow-hidden ${
+                    showMaster ? 'bg-gradient-to-br from-indigo-600 to-violet-800' : 'adm-gradient-br'
+                }`}
             >
                 {/* Decoration */}
                 <div className="absolute top-0 right-0 -mr-10 -mt-10 w-40 h-40 bg-white/10 rounded-full blur-3xl pointer-events-none" />
@@ -334,7 +339,7 @@ export default function MonederoPage() {
 
             {/* GoCoins Separated Section */}
             {!showMaster && (
-                <div className="bg-gradient-to-r from-amber-500 to-orange-600 rounded-2xl p-4 sm:p-6 mb-6 text-white shadow-lg overflow-hidden relative">
+                <div className="adm-gradient-r rounded-2xl p-4 sm:p-6 mb-6 text-white shadow-lg overflow-hidden relative">
                     <div className="absolute right-0 top-0 -mr-4 -mt-4 opacity-10">
                          <GoCoinSVG size={120} />
                     </div>
@@ -362,13 +367,31 @@ export default function MonederoPage() {
                     <p className="text-[11px] text-gray-500 leading-relaxed italic">
                         * El <strong>Balance Total</strong> en Pesos MXN refleja la suma de tu saldo <strong>Disponible</strong> (listo para retirar) y tu saldo <strong>En Espera</strong> (regalos o ventas recientes en proceso de liberación).
                     </p>
+
+                    <div className="rounded-xl border adm-border gom-accent-bg-soft px-4 py-3 text-[11px] text-[color:var(--admin-p-ink)] leading-relaxed shadow-sm">
+                        <p className="font-black uppercase tracking-wide adm-text mb-2 flex items-center gap-2">
+                            <Shield className="w-4 h-4 shrink-0 adm-icon" />
+                            PocketCash, rifas en vivo y retiros
+                        </p>
+                        <ul className="list-disc pl-4 space-y-1.5 text-[color:var(--admin-p-ink)]/95">
+                            <li>
+                                Los movimientos en <strong>PocketCash</strong> (pesos MXN) descuentan o suman a tu monedero; los débitos por compras en vivo salen de tu saldo disponible según el producto.
+                            </li>
+                            <li>
+                                En <strong>rifas y regalos</strong> durante un live, una parte del pago corresponde a la <strong>comisión de plataforma</strong> (acreditada a la cuenta de tesorería) y el <strong>neto</strong> corresponde al anfitrión/creador, según la configuración de monetización del evento.
+                            </li>
+                            <li>
+                                Si eres creador, parte de tus ingresos puede mostrarse en <strong>saldo en espera</strong> hasta cumplir los requisitos de liberación. Al <strong>retirar</strong> a tu banco pueden aplicarse <strong>retenciones e impuestos</strong> conforme a tu régimen fiscal y a lo indicado en tu proceso de retiro.
+                            </li>
+                        </ul>
+                    </div>
                     
                     {canReleaseGifts && (
                         <button
                             type="button"
                             onClick={() => void handleReleaseGiftsToAvailable()}
                             disabled={releasingGifts}
-                            className="w-full flex items-center justify-center gap-2 rounded-2xl bg-pink-600 text-white font-black text-xs px-6 py-4 shadow-xl hover:bg-pink-500 active:scale-95 disabled:opacity-60 transition-all uppercase tracking-widest border-b-4 border-pink-800"
+                            className="w-full flex items-center justify-center gap-2 rounded-2xl gom-accent-bg font-black text-xs px-6 py-4 shadow-xl active:scale-95 disabled:opacity-60 transition-all uppercase tracking-widest border-b-4 border-[color:var(--admin-p-hover)]"
                         >
                             {releasingGifts ? <Loader2 className="w-4 h-4 animate-spin" /> : <Gift className="w-4 h-4" />}
                             Liberar regalos PocketCash a Disponible
@@ -376,17 +399,17 @@ export default function MonederoPage() {
                     )}
                     
                     {!canReleaseGifts && held > 0 && (
-                        <div className="bg-amber-50 border border-amber-100 rounded-2xl p-4">
-                             <p className="text-[11px] text-amber-800 font-bold flex items-center gap-2">
-                                <AlertTriangle className="w-4 h-4" /> REQUISITOS PARA LIBERAR
+                        <div className="adm-surface rounded-2xl p-4">
+                             <p className="text-[11px] adm-text-ink font-bold flex items-center gap-2">
+                                <AlertTriangle className="w-4 h-4 adm-icon" /> REQUISITOS PARA LIBERAR
                             </p>
-                            <p className="text-[10px] text-amber-700/80 mt-1 leading-relaxed">
+                            <p className="text-[10px] text-[color:var(--admin-p-text)]/90 mt-1 leading-relaxed">
                                 {!isContentCreator && (
                                     <span>Para pasar tu saldo en espera a disponible, necesitas registrarte y obtener la insignia de <strong>creador de contenido</strong>. </span>
                                 )}
                                 {isContentCreator && held < 1000 && (
                                     <span>
-                                        Te faltan <strong className="text-amber-900">${Math.max(0, 1000 - held).toLocaleString('es-MX', { minimumFractionDigits: 2 })}</strong>{' '}
+                                        Te faltan <strong className="text-[color:var(--admin-p-ink)]">${Math.max(0, 1000 - held).toLocaleString('es-MX', { minimumFractionDigits: 2 })}</strong>{' '}
                                         en tu bolsa retenida para alcanzar el mínimo de liberación ($1,000.00 MXN).
                                     </span>
                                 )}

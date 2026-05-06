@@ -18,9 +18,11 @@ import {
     filterGlobalBusinessPostsForViewer,
     getActiveBusinessSubscription,
     userFollowsUserId,
+    userFollowsBusinessProfile,
 } from '@/lib/business/businessSubscription';
 import { persistSocialPostLinkPreview } from '@/lib/link-preview/persistSocialPostLinkPreview';
 import { attachUserVideoStatsToPosts } from '@/lib/social/userVideoStatsForPosts';
+import { fireAndForgetRewardsSync } from '@/lib/rewards/sync';
 
 export const dynamic = 'force-dynamic';
 
@@ -80,7 +82,8 @@ function selectPostFields(
     includeCommunityJoin: boolean,
     includeLiveSession: boolean,
     includePostAudience = true,
-    includeLinkPreview = true
+    includeLinkPreview = true,
+    includeProfilePinColumns = true
 ) {
     const wall = includeWallColumn ? ', profile_wall_only' : '';
     const comm = includeCommunityJoin ? ', community_id, communities ( id, name, privacy )' : ', community_id';
@@ -88,11 +91,12 @@ function selectPostFields(
     const aud = includePostAudience ? ', post_audience' : '';
     const lp = includeLinkPreview ? ', link_preview' : '';
     const lpNested = includeLinkPreview ? ', link_preview' : '';
+    const pin = includeProfilePinColumns ? ', is_pinned_to_profile, pinned_to_profile_at' : '';
     return `
-            id, body, images, created_at, updated_at, user_id, is_share, shared_post_id, share_count, business_profile_id${lp}${aud}${wall}${comm}${live},
+            id, body, images, created_at, updated_at, user_id, is_share, shared_post_id, share_count, business_profile_id, fake_reactions${lp}${aud}${wall}${comm}${live}${pin},
             social_reactions ( id, emoji, user_id, business_profile_id ),
             social_comments ( id, business_profile_id ),
-            shared_post:shared_post_id ( id, body, images, created_at, user_id, business_profile_id${lpNested}, profiles(nickname, full_name, avatar_url, avatar_ring_color) )
+            shared_post:shared_post_id ( id, body, images, created_at, user_id, business_profile_id, fake_reactions${lpNested}, profiles(nickname, full_name, avatar_url, avatar_ring_color) )
         `;
 }
 
@@ -130,6 +134,15 @@ function isPostAudienceColumnError(err: { message?: string } | null) {
 function isLinkPreviewColumnError(err: { message?: string } | null) {
     const m = (err?.message || '').toLowerCase();
     return m.includes('link_preview');
+}
+
+function isPinnedProfileColumnError(err: { message?: string } | null) {
+    const m = (err?.message || '').toLowerCase();
+    return (
+        m.includes('is_pinned_to_profile') ||
+        m.includes('pinned_to_profile_at') ||
+        (m.includes('column') && m.includes('does not exist') && m.includes('pin'))
+    );
 }
 
 /** Comentarios en posts de live: el máximo entre filas en social_comments y mensajes en el chat de la sala */
@@ -223,7 +236,7 @@ async function enrichSocialPostRowsFromQuery(
             ...p,
             communities: communitySnippet,
             profiles: getProfile(p.user_id, bp),
-            reaction_count: p.social_reactions?.length ?? 0,
+            reaction_count: (p.social_reactions?.length ?? 0) + (p.fake_reactions || 0),
             comment_count: p.social_comments?.length ?? 0,
             liked_by_me: currentUserId
                 ? (p.social_reactions || []).some((r: any) =>
@@ -264,6 +277,8 @@ export async function GET(req: NextRequest) {
     const from = page * limit;
 
     const globalHomeFeed = mode === 'global' || mode === 'home';
+    /** Explore / feed social (no muro global): negocios «públicos» solo si el visitante sigue o está suscrito. */
+    const exploreDiscoverSurface = !globalHomeFeed && !profileUserId && mode !== 'feed';
     const excludeProfileWallOnly = !profileUserId && !globalHomeFeed;
     /** Mezclar posts de comunidades públicas en muro global y en explore/feed */
     const mixPublicCommunityPosts = !profileUserId;
@@ -334,11 +349,12 @@ export async function GET(req: NextRequest) {
                         tryCommunityJoin,
                         tryLiveSession,
                         includePostAudience,
-                        includeLinkPreview
+                        includeLinkPreview,
+                        false
                     )
                 )
                 .eq('community_id', communityFeedId)
-                .eq('status', 'approved');
+                .or('status.eq.approved,status.is.null');
             if (hasImagesOnly) q = q.not('images', 'eq', '{}');
             return await q.order('created_at', { ascending: false }).range(from, from + limit - 1);
         };
@@ -422,7 +438,7 @@ export async function GET(req: NextRequest) {
                     avatar_url: null,
                     avatar_ring_color: null,
                 }),
-                reaction_count: p.social_reactions?.length ?? 0,
+                reaction_count: (p.social_reactions?.length ?? 0) + (p.fake_reactions || 0),
                 comment_count: p.social_comments?.length ?? 0,
                 liked_by_me: currentUserId
                     ? (p.social_reactions || []).some((r: any) =>
@@ -495,7 +511,7 @@ export async function GET(req: NextRequest) {
                 wallAudienceAllowed = ['public'];
             } else {
                 const [isFollower, subRow] = await Promise.all([
-                    userFollowsUserId(db, currentUserId, wallOwnerId),
+                    userFollowsBusinessProfile(db, currentUserId, bid),
                     getActiveBusinessSubscription(db, bid, currentUserId),
                 ]);
                 if (subRow) wallAudienceAllowed = ['public', 'followers', 'subscribers'];
@@ -510,7 +526,8 @@ export async function GET(req: NextRequest) {
             tryLiveSession: boolean,
             onlyNonCommunity: boolean,
             includePostAudience: boolean,
-            includeLinkPreview: boolean
+            includeLinkPreview: boolean,
+            includeProfilePinColumns: boolean
         ) => {
             let q = db
                 .from('social_posts')
@@ -520,13 +537,18 @@ export async function GET(req: NextRequest) {
                         tryCommunityJoin,
                         tryLiveSession,
                         includePostAudience,
-                        includeLinkPreview
+                        includeLinkPreview,
+                        includeProfilePinColumns
                     )
                 )
                 .eq('business_profile_id', bid)
-                .eq('status', 'approved')
-                .order('created_at', { ascending: false })
-                .range(from, from + limit - 1);
+                .or('status.eq.approved,status.is.null');
+            if (includeProfilePinColumns) {
+                q = q
+                    .order('is_pinned_to_profile', { ascending: false })
+                    .order('pinned_to_profile_at', { ascending: false, nullsFirst: false });
+            }
+            q = q.order('created_at', { ascending: false }).range(from, from + limit - 1);
             if (onlyNonCommunity) q = q.is('community_id', null);
             if (includePostAudience && wallAudienceAllowed && wallAudienceAllowed.length > 0) {
                 q = q.in('post_audience', wallAudienceAllowed);
@@ -540,39 +562,44 @@ export async function GET(req: NextRequest) {
             bl = true,
             bnc = true,
             bpa = true,
-            blp = true;
-        let { data: bWallData, error: bWallErr } = await runBusinessWallQuery(bw, bj, bl, bnc, bpa, blp);
+            blp = true,
+            bpin = true;
+        let { data: bWallData, error: bWallErr } = await runBusinessWallQuery(bw, bj, bl, bnc, bpa, blp, bpin);
         if (bWallErr && isLinkPreviewColumnError(bWallErr)) {
             blp = false;
-            ({ data: bWallData, error: bWallErr } = await runBusinessWallQuery(bw, bj, bl, bnc, bpa, blp));
+            ({ data: bWallData, error: bWallErr } = await runBusinessWallQuery(bw, bj, bl, bnc, bpa, blp, bpin));
         }
         if (bWallErr && isPostAudienceColumnError(bWallErr)) {
             bpa = false;
-            ({ data: bWallData, error: bWallErr } = await runBusinessWallQuery(bw, bj, bl, bnc, bpa, blp));
+            ({ data: bWallData, error: bWallErr } = await runBusinessWallQuery(bw, bj, bl, bnc, bpa, blp, bpin));
         }
         if (bWallErr && isCommunityIdFilterError(bWallErr)) {
             bnc = false;
-            ({ data: bWallData, error: bWallErr } = await runBusinessWallQuery(bw, bj, bl, bnc, bpa, blp));
+            ({ data: bWallData, error: bWallErr } = await runBusinessWallQuery(bw, bj, bl, bnc, bpa, blp, bpin));
         }
         if (bWallErr && isCommunityJoinError(bWallErr)) {
             bj = false;
-            ({ data: bWallData, error: bWallErr } = await runBusinessWallQuery(bw, bj, bl, bnc, bpa, blp));
+            ({ data: bWallData, error: bWallErr } = await runBusinessWallQuery(bw, bj, bl, bnc, bpa, blp, bpin));
         }
         if (bWallErr && isWallColumnError(bWallErr)) {
             bw = false;
-            ({ data: bWallData, error: bWallErr } = await runBusinessWallQuery(bw, bj, bl, bnc, bpa, blp));
+            ({ data: bWallData, error: bWallErr } = await runBusinessWallQuery(bw, bj, bl, bnc, bpa, blp, bpin));
         }
         if (bWallErr && isCommunityJoinError(bWallErr)) {
             bj = false;
-            ({ data: bWallData, error: bWallErr } = await runBusinessWallQuery(bw, bj, bl, bnc, bpa, blp));
+            ({ data: bWallData, error: bWallErr } = await runBusinessWallQuery(bw, bj, bl, bnc, bpa, blp, bpin));
         }
         if (bWallErr && isCommunityIdFilterError(bWallErr)) {
             bnc = false;
-            ({ data: bWallData, error: bWallErr } = await runBusinessWallQuery(bw, bj, bl, bnc, bpa, blp));
+            ({ data: bWallData, error: bWallErr } = await runBusinessWallQuery(bw, bj, bl, bnc, bpa, blp, bpin));
         }
         if (bWallErr && isLiveSessionColumnError(bWallErr)) {
             bl = false;
-            ({ data: bWallData, error: bWallErr } = await runBusinessWallQuery(bw, bj, bl, bnc, bpa, blp));
+            ({ data: bWallData, error: bWallErr } = await runBusinessWallQuery(bw, bj, bl, bnc, bpa, blp, bpin));
+        }
+        if (bWallErr && isPinnedProfileColumnError(bWallErr)) {
+            bpin = false;
+            ({ data: bWallData, error: bWallErr } = await runBusinessWallQuery(bw, bj, bl, bnc, bpa, blp, bpin));
         }
         if (bWallErr) return NextResponse.json({ error: bWallErr.message }, { status: 500 });
         const deduped = dedupeSocialPostsByLiveSessionId(bWallData || []);
@@ -605,7 +632,8 @@ export async function GET(req: NextRequest) {
         tryCommunityJoin: boolean,
         tryLiveSession: boolean,
         includePostAudience: boolean,
-        includeLinkPreview: boolean
+        includeLinkPreview: boolean,
+        includeProfilePinColumns: boolean
     ) => {
         let query = db
             .from('social_posts')
@@ -615,11 +643,18 @@ export async function GET(req: NextRequest) {
                     tryCommunityJoin,
                     tryLiveSession,
                     includePostAudience,
-                    includeLinkPreview
+                    includeLinkPreview,
+                    includeProfilePinColumns
                 )
-            )
+            );
+        if (profileUserId && includeProfilePinColumns) {
+            query = query
+                .order('is_pinned_to_profile', { ascending: false })
+                .order('pinned_to_profile_at', { ascending: false, nullsFirst: false });
+        }
+        query = query
             .order('created_at', { ascending: false })
-            .eq('status', 'approved')
+            .or('status.eq.approved,status.is.null')
             .range(from, from + limit - 1);
 
         if (profileUserId) {
@@ -670,7 +705,7 @@ export async function GET(req: NextRequest) {
             }
         } else {
             if (applyWallFilter) {
-                /** Muro personal (solo perfil): sigue excluido del explore/feed. Las de empresa (business_profile_id) sí entran al muro global/explore aunque profile_wall_only sea true. */
+                /** Muro personal (solo perfil): excluido del explore/feed. Las de empresa entran a la query y luego: muro global para todos; explore solo si siguen al negocio (filtro posterior). */
                 query = query.or(
                     'profile_wall_only.eq.false,profile_wall_only.is.null,business_profile_id.not.is.null'
                 );
@@ -683,15 +718,43 @@ export async function GET(req: NextRequest) {
                     .from('social_follows')
                     .select('following_id')
                     .eq('follower_id', currentUserId);
-                const followingIds = (follows || []).map((f: any) => f.following_id);
-                followingIds.push(currentUserId);
-                query = query.in('user_id', followingIds);
+                const followingIds = [
+                    ...new Set((follows || []).map((f: any) => String(f.following_id)).filter(Boolean)),
+                ];
+                if (!followingIds.includes(currentUserId)) followingIds.push(currentUserId);
+
+                let followedBizIds: string[] = [];
+                try {
+                    const { data: bizFollows } = await db
+                        .from('business_profile_follows')
+                        .select('business_profile_id')
+                        .eq('follower_id', currentUserId);
+                    followedBizIds = [
+                        ...new Set(
+                            (bizFollows || []).map((r: { business_profile_id: string }) =>
+                                String(r.business_profile_id).toLowerCase()
+                            )
+                        ),
+                    ].filter((id) => /^[0-9a-f-]{36}$/i.test(id));
+                } catch {
+                    followedBizIds = [];
+                }
+
                 /**
-                 * Posts de empresa NUNCA aparecen en el feed personal del usuario.
-                 * Su distribución es: muro de empresa (?businessProfileId=…),
-                 * muro global/explore y seguidores del negocio (vía explore filtrado).
+                 * Feed «solo seguidos»: muros personales de quienes sigues + muros de negocios que sigues + todo lo tuyo.
+                 * Sin publicaciones de comunidades (los grupos no son «persona/empresa seguida» en este listado).
                  */
-                query = query.is('business_profile_id', null);
+                query = query.is('community_id', null);
+                const orParts: string[] = [];
+                const personalIn = followingIds.join(',');
+                if (personalIn) {
+                    orParts.push(`and(user_id.in.(${personalIn}),business_profile_id.is.null)`);
+                }
+                if (followedBizIds.length > 0) {
+                    orParts.push(`business_profile_id.in.(${followedBizIds.join(',')})`);
+                }
+                orParts.push(`user_id.eq.${currentUserId}`);
+                query = query.or(orParts.join(','));
             }
             /**
              * Muro global (mode=global|home): «Privado» en producto = post_audience `followers`.
@@ -717,13 +780,15 @@ export async function GET(req: NextRequest) {
     let useLiveSess = true;
     let usePostAud = true;
     let useLinkPrev = true;
+    let useProfPinCols = true;
     let { data, error } = await runQuery(
         useWallCol,
         excludeProfileWallOnly,
         useCommJoin,
         useLiveSess,
         usePostAud,
-        useLinkPrev
+        useLinkPrev,
+        useProfPinCols
     );
 
     if (error && isLinkPreviewColumnError(error)) {
@@ -734,7 +799,8 @@ export async function GET(req: NextRequest) {
             useCommJoin,
             useLiveSess,
             usePostAud,
-            useLinkPrev
+            useLinkPrev,
+            useProfPinCols
         ));
     }
     if (error && isPostAudienceColumnError(error)) {
@@ -745,7 +811,8 @@ export async function GET(req: NextRequest) {
             useCommJoin,
             useLiveSess,
             usePostAud,
-            useLinkPrev
+            useLinkPrev,
+            useProfPinCols
         ));
     }
     if (error && isCommunityJoinError(error)) {
@@ -756,7 +823,8 @@ export async function GET(req: NextRequest) {
             useCommJoin,
             useLiveSess,
             usePostAud,
-            useLinkPrev
+            useLinkPrev,
+            useProfPinCols
         ));
     }
     if (error && isWallColumnError(error)) {
@@ -767,7 +835,8 @@ export async function GET(req: NextRequest) {
             useCommJoin,
             useLiveSess,
             usePostAud,
-            useLinkPrev
+            useLinkPrev,
+            useProfPinCols
         ));
     }
     if (error && isCommunityJoinError(error)) {
@@ -778,7 +847,8 @@ export async function GET(req: NextRequest) {
             useCommJoin,
             useLiveSess,
             usePostAud,
-            useLinkPrev
+            useLinkPrev,
+            useProfPinCols
         ));
     }
     if (error && profileUserId && useProfileExcludeCommunityPosts && isCommunityIdFilterError(error)) {
@@ -789,7 +859,8 @@ export async function GET(req: NextRequest) {
             useCommJoin,
             useLiveSess,
             usePostAud,
-            useLinkPrev
+            useLinkPrev,
+            useProfPinCols
         ));
     }
     if (error && isCommunityJoinError(error)) {
@@ -800,7 +871,8 @@ export async function GET(req: NextRequest) {
             useCommJoin,
             useLiveSess,
             usePostAud,
-            useLinkPrev
+            useLinkPrev,
+            useProfPinCols
         ));
     }
     if (error && isLiveSessionColumnError(error)) {
@@ -811,7 +883,20 @@ export async function GET(req: NextRequest) {
             useCommJoin,
             useLiveSess,
             usePostAud,
-            useLinkPrev
+            useLinkPrev,
+            useProfPinCols
+        ));
+    }
+    if (error && isPinnedProfileColumnError(error)) {
+        useProfPinCols = false;
+        ({ data, error } = await runQuery(
+            useWallCol,
+            excludeProfileWallOnly,
+            useCommJoin,
+            useLiveSess,
+            usePostAud,
+            useLinkPrev,
+            useProfPinCols
         ));
     }
 
@@ -819,7 +904,9 @@ export async function GET(req: NextRequest) {
 
     let rowsForFeed = data || [];
     if (usePostAud) {
-        rowsForFeed = await filterGlobalBusinessPostsForViewer(db, rowsForFeed, currentUserId);
+        rowsForFeed = await filterGlobalBusinessPostsForViewer(db, rowsForFeed, currentUserId, {
+            requireFollowOrSubscriptionForPublicBusiness: exploreDiscoverSurface,
+        });
     }
     if (globalHomeFeed && !profileUserId) {
         rowsForFeed = rowsForFeed.filter((r: { community_id?: string | null; post_audience?: string | null }) => {
@@ -1050,6 +1137,17 @@ export async function POST(req: NextRequest) {
        });
     }
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+    const row = data as Record<string, unknown>;
+    const wallRewardsEligible =
+        !row.community_id &&
+        !row.business_profile_id &&
+        row.is_share !== true &&
+        String(row.post_audience ?? 'public').toLowerCase() === 'public' &&
+        (!row.status || String(row.status) === 'approved');
+    if (wallRewardsEligible) {
+        fireAndForgetRewardsSync(user.id);
+    }
 
     const savedLinkPreview = await persistSocialPostLinkPreview(db, String((data as { id: string }).id), text, {
         skipExternalPreview: Boolean(incomingShareId),

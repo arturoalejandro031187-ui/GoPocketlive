@@ -402,13 +402,13 @@ export default function AlmacenVideosPage() {
                     <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
                         <div className="flex-1">
                             <div className="flex items-center gap-2 mb-2">
-                                <span className="text-[10px] font-black uppercase tracking-[0.2em] text-[#E91E63]">Solo para archivos pesados</span>
+                                <span className="text-[10px] font-black uppercase tracking-[0.2em] adm-text">Solo para archivos pesados</span>
                                 <span className="h-1 w-1 rounded-full bg-gray-300" />
                                 <span className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-400">Almacenamiento Profesional</span>
                             </div>
                             <h1 className="flex flex-wrap items-center gap-3 text-3xl font-black tracking-tight text-gray-900 md:text-4xl">
                                 Almacén de Video
-                                <span className="inline-flex items-center gap-1.5 rounded-full bg-pink-50 px-3 py-1 text-sm font-bold text-[#E91E63] ring-1 ring-pink-200">
+                                <span className="inline-flex items-center gap-1.5 rounded-full gom-accent-bg-soft px-3 py-1 text-sm font-bold adm-text ring-1 ring-[color:var(--admin-p-border)]">
                                     <Film className="h-4 w-4" /> Más de 300 MB
                                 </span>
                             </h1>
@@ -419,7 +419,7 @@ export default function AlmacenVideosPage() {
                         <div className="flex flex-wrap items-center gap-2 shrink-0 pt-1">
                             <Link
                                 href="/dashboard/pagos"
-                                className="inline-flex items-center gap-2 rounded-xl bg-[#E91E63] px-4 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-pink-700 transition-colors"
+                                className="inline-flex items-center gap-2 rounded-xl gom-accent-bg px-4 py-2.5 text-sm font-bold text-white shadow-sm transition-colors"
                             >
                                 <Wallet className="h-4 w-4" />
                                 Recargar PocketCash
@@ -445,11 +445,11 @@ export default function AlmacenVideosPage() {
                                 </p>
                             </div>
                         </div>
-                        <div className="flex items-start gap-3 rounded-2xl border border-pink-100 bg-pink-50 px-4 py-3.5">
-                            <HardDrive className="mt-0.5 h-5 w-5 shrink-0 text-[#E91E63]" />
+                        <div className="flex items-start gap-3 rounded-2xl adm-surface px-4 py-3.5">
+                            <HardDrive className="mt-0.5 h-5 w-5 shrink-0 adm-text" />
                             <div>
-                                <p className="text-xs font-black text-[#E91E63]">Este Almacén — Para videos que superan los 300 MB</p>
-                                <p className="mt-0.5 text-[11px] text-pink-700 leading-snug">
+                                <p className="text-xs font-black adm-text">Este Almacén — Para videos que superan los 300 MB</p>
+                                <p className="mt-0.5 text-[11px] adm-text-ink leading-snug">
                                     Solo los archivos subidos <strong>desde esta herramienta</strong> cuentan en tu cuota contratada. Ideal para videos de <strong>más de 300 MB</strong> o duraciones de horas.
                                 </p>
                             </div>
@@ -466,7 +466,7 @@ export default function AlmacenVideosPage() {
 
                 {loading ? (
                     <div className="flex justify-center py-24">
-                        <Loader2 className="h-12 w-12 animate-spin text-violet-600" />
+                        <Loader2 className="h-12 w-12 animate-spin adm-icon" />
                     </div>
                 ) : (
                     <div className="space-y-10">
@@ -509,7 +509,7 @@ export default function AlmacenVideosPage() {
 
                                     <div className="mt-3 relative h-2.5 w-full overflow-hidden rounded-full bg-gray-100">
                                         <div
-                                            className="h-full rounded-full bg-[#E91E63] shadow-[0_0_12px_rgba(233,30,99,0.3)] transition-all duration-700 ease-out"
+                                            className="h-full rounded-full adm-progress-fill transition-all duration-700 ease-out"
                                             style={{ width: `${pct}%` }}
                                         />
                                     </div>
@@ -518,12 +518,12 @@ export default function AlmacenVideosPage() {
                                 {pocketBalance !== null && (
                                     <div className="rounded-2xl border border-gray-100 bg-white p-6 shadow-sm overflow-hidden relative group">
                                         <div className="absolute top-0 right-0 p-4 opacity-5 group-hover:opacity-10 transition-opacity">
-                                            <Wallet className="h-20 w-20 text-[#E91E63] -rotate-12 translate-x-4 -translate-y-4" />
+                                            <Wallet className="h-20 w-20 adm-text -rotate-12 translate-x-4 -translate-y-4" />
                                         </div>
                                         
                                         <div className="relative z-10">
                                             <div className="flex items-center gap-2 mb-2">
-                                                <div className="h-1.5 w-1.5 rounded-full bg-[#E91E63] animate-pulse" />
+                                                <div className="h-1.5 w-1.5 rounded-full gom-accent-bg animate-pulse" />
                                                 <p className="text-[10px] font-black uppercase tracking-[0.2em] text-gray-400">Fondo Disponibles</p>
                                             </div>
                                             <div className="flex items-center justify-between">
@@ -531,7 +531,7 @@ export default function AlmacenVideosPage() {
                                                     {mxn.format(pocketBalance)}
                                                     <span className="text-xs font-bold text-gray-400 ml-1.5 uppercase tracking-tighter">PocketCash</span>
                                                 </p>
-                                                <div className="h-10 w-10 flex items-center justify-center rounded-xl bg-pink-50 text-[#E91E63]">
+                                                <div className="h-10 w-10 flex items-center justify-center rounded-xl gom-accent-bg-soft adm-text">
                                                     <Wallet className="h-5 w-5" />
                                                 </div>
                                             </div>
@@ -544,11 +544,11 @@ export default function AlmacenVideosPage() {
                                 <div className="flex flex-col gap-3">
                                     <div className="flex flex-wrap items-center justify-between gap-3">
                                         <h2 className="flex items-center gap-2 text-sm font-black uppercase tracking-widest text-gray-800">
-                                            <Upload className="h-4 w-4 text-[#E91E63]" />
+                                            <Upload className="h-4 w-4 adm-text" />
                                             Subir vídeo
                                         </h2>
                                         {uploadPhase !== 'idle' && (
-                                            <span className="text-[10px] font-bold uppercase text-[#E91E63]">
+                                            <span className="text-[10px] font-bold uppercase adm-text">
                                                 {uploadPhase === 'init' && 'Preparando…'}
                                                 {uploadPhase === 'put' && 'Subiendo…'}
                                                 {uploadPhase === 'complete' && 'Registrando…'}
@@ -564,7 +564,7 @@ export default function AlmacenVideosPage() {
                                                 value={uploadChannelId || ''}
                                                 onChange={(e) => setUploadChannelId(e.target.value || null)}
                                                 disabled={uploadPhase !== 'idle'}
-                                                className="rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-xs font-semibold text-gray-800 focus:border-[#E91E63] focus:outline-none focus:ring-1 focus:ring-pink-200"
+                                                className="rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-xs font-semibold text-gray-800 adm-input"
                                             >
                                                 {creatorChannels.map((c) => (
                                                     <option key={c.id} value={c.id}>
@@ -580,7 +580,7 @@ export default function AlmacenVideosPage() {
                                                         ? `/dashboard/canal-videos?channel=${encodeURIComponent(id)}`
                                                         : '/dashboard/canal-videos';
                                                 })()}
-                                                className="text-[11px] font-bold text-[#E91E63] hover:underline"
+                                                className="text-[11px] font-bold adm-text hover:underline"
                                             >
                                                 Gestionar este canal
                                             </Link>
@@ -593,7 +593,7 @@ export default function AlmacenVideosPage() {
                                     onChange={(e) => setOptionalTitle(e.target.value)}
                                     placeholder="Ej. Promo verano — master cut"
                                     disabled={uploadPhase !== 'idle'}
-                                    className="mt-1 w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 text-sm text-gray-900 placeholder-gray-400 shadow-inner focus:border-[#E91E63] focus:outline-none focus:ring-2 focus:ring-pink-100 disabled:bg-gray-100"
+                                    className="mt-1 w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 text-sm text-gray-900 placeholder-gray-400 shadow-inner adm-input disabled:bg-gray-100"
                                 />
                                 <label className="mt-4 block text-xs font-medium text-gray-600">Descripción breve (opcional)</label>
                                 <textarea
@@ -603,20 +603,20 @@ export default function AlmacenVideosPage() {
                                     rows={3}
                                     maxLength={2000}
                                     disabled={uploadPhase !== 'idle'}
-                                    className="mt-1 w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 text-sm text-gray-900 placeholder-gray-400 shadow-inner focus:border-[#E91E63] focus:outline-none focus:ring-2 focus:ring-pink-100 disabled:bg-gray-100 resize-y min-h-[72px]"
+                                    className="mt-1 w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 text-sm text-gray-900 placeholder-gray-400 shadow-inner adm-input disabled:bg-gray-100 resize-y min-h-[72px]"
                                 />
                                 <div className="mt-4">
                                     <p className="text-xs font-medium text-gray-600 mb-2">Miniatura / portada del vídeo (opcional)</p>
                                     <p className="text-[11px] text-gray-500 mb-2">Se guarda en R2 con el archivo hasta que borres el vídeo. Recomendado 1280×720, JPG o PNG.</p>
                                     <div className="flex flex-wrap items-start gap-3">
                                         <label
-                                            className={`flex flex-1 min-w-[180px] min-h-[120px] max-w-[320px] cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-pink-200 bg-pink-50/40 px-3 py-3 transition-colors hover:border-[#E91E63] ${uploadPhase !== 'idle' ? 'opacity-50 pointer-events-none' : ''}`}
+                                            className={`flex flex-1 min-w-[180px] min-h-[120px] max-w-[320px] cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed adm-dropzone px-3 py-3 transition-colors ${uploadPhase !== 'idle' ? 'opacity-50 pointer-events-none' : ''}`}
                                         >
                                             {thumbPreview ? (
                                                 <img src={thumbPreview} alt="" className="h-40 sm:h-44 w-full object-cover rounded-lg" />
                                             ) : (
                                                 <>
-                                                    <ImageIcon className="h-8 w-8 text-[#E91E63] mb-1" />
+                                                    <ImageIcon className="h-8 w-8 adm-text mb-1" />
                                                     <span className="text-[11px] font-semibold text-gray-700 text-center">Elegir imagen</span>
                                                 </>
                                             )}
@@ -663,7 +663,7 @@ export default function AlmacenVideosPage() {
                                     <p className="text-xs font-bold text-gray-700 mb-2.5">Visibilidad del vídeo</p>
                                     <div className="grid grid-cols-3 gap-2">
                                         {([
-                                            { id: 'public' as const, Icon: Globe, label: 'Público', desc: 'Todos pueden verlo', color: 'text-emerald-600', bg: 'bg-emerald-50', ring: 'ring-emerald-500 border-emerald-500' },
+                                            { id: 'public' as const, Icon: Globe, label: 'Público', desc: 'Todos pueden verlo', color: 'adm-text', bg: 'gom-accent-bg-soft', ring: 'ring-[color:var(--admin-p)] border-[color:var(--admin-p)]' },
                                             { id: 'subscribers' as const, Icon: Users, label: 'Suscriptores', desc: 'Solo tus seguidores', color: 'text-blue-600', bg: 'bg-blue-50', ring: 'ring-blue-500 border-blue-500' },
                                             { id: 'private' as const, Icon: Lock, label: 'Privado', desc: 'Solo tú', color: 'text-gray-600', bg: 'bg-gray-100', ring: 'ring-gray-500 border-gray-500' },
                                         ] as const).map(({ id, Icon, label, desc, color, bg, ring }) => (
@@ -690,14 +690,14 @@ export default function AlmacenVideosPage() {
                                 <label
                                     className={`mt-5 flex min-h-[160px] cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed transition-all ${
                                         uploadPhase === 'idle'
-                                            ? 'border-pink-200 bg-pink-50/30 hover:border-[#E91E63] hover:bg-pink-50/50'
+                                            ? 'adm-dropzone'
                                             : 'cursor-wait border-gray-200 bg-gray-50'
                                     }`}
                                 >
                                     {uploadPhase === 'idle' ? (
                                         <>
-                                            <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-pink-50 ring-1 ring-pink-100">
-                                                <Upload className="h-7 w-7 text-[#E91E63]" />
+                                            <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl gom-accent-bg-soft ring-1 ring-[color:var(--admin-p-border)]">
+                                                <Upload className="h-7 w-7 adm-text" />
                                             </div>
                                             <span className="text-sm font-bold text-gray-900">Arrastra o elige un archivo</span>
                                             <span className="mt-1 px-4 text-center text-[11px] text-gray-600">
@@ -709,11 +709,11 @@ export default function AlmacenVideosPage() {
                                         <div className="w-full max-w-md px-6 py-4">
                                             <div className="mb-2 flex justify-between text-[11px] font-bold uppercase text-gray-600">
                                                 <span>Progreso de subida</span>
-                                                <span className="tabular-nums text-[#E91E63]">{uploadPct}%</span>
+                                                <span className="tabular-nums adm-text">{uploadPct}%</span>
                                             </div>
                                             <div className="h-3 overflow-hidden rounded-full bg-gray-100">
                                                 <div
-                                                    className="h-full rounded-full bg-[#E91E63] transition-[width] duration-150 ease-out shadow-[0_0_10px_rgba(233,30,99,0.2)]"
+                                                    className="h-full rounded-full adm-progress-fill transition-[width] duration-150 ease-out"
                                                     style={{ width: `${uploadPct}%` }}
                                                 />
                                             </div>
@@ -738,7 +738,7 @@ export default function AlmacenVideosPage() {
                             <section className="rounded-2xl border border-gray-200 bg-white shadow-sm overflow-hidden">
                                 <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-gray-100">
                                     <h2 className="flex items-center gap-2 font-black text-gray-900">
-                                        <CalendarClock className="h-5 w-5 text-[#E91E63]" />
+                                        <CalendarClock className="h-5 w-5 adm-text" />
                                         Mi Suscripción Activa
                                     </h2>
                                     <span className="text-xs text-gray-500 font-medium">
@@ -806,7 +806,7 @@ export default function AlmacenVideosPage() {
                                                     type="button"
                                                     disabled={!!purchaseId}
                                                     onClick={() => void buyPlan(sub.plan_id)}
-                                                    className="flex items-center gap-1.5 rounded-lg bg-[#E91E63] px-3 py-2 text-xs font-black text-white hover:bg-pink-700 disabled:opacity-50 shrink-0"
+                                                    className="flex items-center gap-1.5 rounded-lg gom-accent-bg px-3 py-2 text-xs font-black text-white disabled:opacity-50 shrink-0"
                                                 >
                                                     <RefreshCw className="h-3.5 w-3.5" />
                                                     Renovar
@@ -821,7 +821,7 @@ export default function AlmacenVideosPage() {
                         <section className="mt-12 border-t border-gray-200 pt-16">
                             {/* Value Proposition Header */}
                             <div className="mb-12 text-center">
-                                <span className="inline-flex items-center gap-1.5 rounded-full bg-pink-50 px-3 py-1 text-[10px] font-black uppercase tracking-widest text-[#E91E63] border border-pink-100">
+                                <span className="inline-flex items-center gap-1.5 rounded-full gom-accent-bg-soft px-3 py-1 text-[10px] font-black uppercase tracking-widest adm-text border adm-border">
                                     Infraestructura Profesional
                                 </span>
                                 <h2 className="mt-4 text-3xl font-black tracking-tight text-gray-900 md:text-5xl">
@@ -866,21 +866,21 @@ export default function AlmacenVideosPage() {
                                         </p>
                                         <div className="space-y-4">
                                             <div className="flex items-start gap-3">
-                                                <div className="mt-1 h-5 w-5 shrink-0 rounded-full bg-[#E91E63]/20 flex items-center justify-center">
-                                                    <CheckCircle2 className="h-3 w-3 text-[#E91E63]" />
+                                                <div className="mt-1 h-5 w-5 shrink-0 rounded-full adm-tint-20 flex items-center justify-center">
+                                                    <CheckCircle2 className="h-3 w-3 adm-text" />
                                                 </div>
                                                 <p className="text-sm"><strong className="text-white">Sin cuellos de botella:</strong> Entrega instantánea de video a tu audiencia en cualquier parte del mundo.</p>
                                             </div>
                                             <div className="flex items-start gap-3">
-                                                <div className="mt-1 h-5 w-5 shrink-0 rounded-full bg-[#E91E63]/20 flex items-center justify-center">
-                                                    <CheckCircle2 className="h-3 w-3 text-[#E91E63]" />
+                                                <div className="mt-1 h-5 w-5 shrink-0 rounded-full adm-tint-20 flex items-center justify-center">
+                                                    <CheckCircle2 className="h-3 w-3 adm-text" />
                                                 </div>
                                                 <p className="text-sm"><strong className="text-white">Fidelidad 1:1:</strong> No tocamos un solo pixel de tu video. Calidad original garantizada.</p>
                                             </div>
                                         </div>
                                     </div>
                                     <div className="bg-white/5 rounded-2xl p-6 border border-white/10">
-                                        <h4 className="text-xs font-black uppercase tracking-widest text-[#E91E63] mb-4">Diferencia Técnica</h4>
+                                        <h4 className="text-xs font-black uppercase tracking-widest adm-text mb-4">Diferencia Técnica</h4>
                                         <div className="space-y-4">
                                             <div className="flex justify-between items-center text-xs pb-3 border-b border-white/10">
                                                 <span className="text-gray-400">Compresión de Video</span>
@@ -904,12 +904,12 @@ export default function AlmacenVideosPage() {
                             </div>
 
                             {/* ── CTA Banner: Contrata el plan a tu medida ── */}
-                            <div className="my-10 mx-auto max-w-4xl rounded-3xl bg-gradient-to-r from-[#E91E63] via-pink-500 to-violet-600 p-[2px] shadow-2xl shadow-pink-500/30">
+                            <div className="my-10 mx-auto max-w-4xl rounded-3xl bg-gradient-to-r from-[var(--admin-p)] via-[var(--admin-p-hover)] to-violet-600 p-[2px] shadow-2xl shadow-[color:color-mix(in_srgb,var(--admin-p)_28%,transparent)]">
                                 <div className="rounded-[22px] bg-white px-8 py-8 sm:px-12 sm:py-10 flex flex-col sm:flex-row items-center gap-6">
                                     <div className="flex-1 text-center sm:text-left">
-                                        <span className="inline-block mb-2 text-[10px] font-black uppercase tracking-[0.2em] text-[#E91E63]">Almacenamiento Profesional</span>
+                                        <span className="inline-block mb-2 text-[10px] font-black uppercase tracking-[0.2em] adm-text">Almacenamiento Profesional</span>
                                         <h3 className="text-2xl sm:text-3xl font-black text-gray-900 leading-tight">
-                                            Contrata el plan<br className="hidden sm:block" /> <span className="text-[#E91E63]">a tu medida</span>
+                                            Contrata el plan<br className="hidden sm:block" /> <span className="adm-text">a tu medida</span>
                                         </h3>
                                         <p className="mt-3 text-sm text-gray-500 max-w-md leading-relaxed">
                                             Sin contratos anuales, sin letra chica. Paga solo el espacio que usas con tu PocketCash y amplía cuando lo necesites.
@@ -918,7 +918,7 @@ export default function AlmacenVideosPage() {
                                     <div className="shrink-0 flex flex-col gap-3 items-center">
                                         <a
                                             href="#planes"
-                                            className="inline-flex items-center gap-2 rounded-2xl bg-[#E91E63] px-7 py-3.5 text-sm font-black text-white shadow-lg shadow-pink-500/40 hover:bg-pink-700 transition-all hover:scale-105 active:scale-100"
+                                            className="inline-flex items-center gap-2 rounded-2xl gom-accent-bg px-7 py-3.5 text-sm font-black text-white shadow-lg transition-all hover:scale-105 active:scale-100"
                                         >
                                             Ver planes
                                             <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
@@ -938,12 +938,12 @@ export default function AlmacenVideosPage() {
                                             key={p.id}
                                             className={`relative flex flex-col bg-white overflow-hidden transition-all duration-200 group rounded-xl ${
                                                 isHighlighted
-                                                    ? 'border-2 border-[#E91E63] scale-[1.02] sm:scale-105 z-10 shadow-xl'
+                                                    ? 'border-2 border-[color:var(--admin-p)] scale-[1.02] sm:scale-105 z-10 shadow-xl'
                                                     : 'border border-gray-200 hover:border-gray-400 hover:shadow-md'
                                             }`}
                                         >
                                             {isHighlighted && (
-                                                <div className="bg-[#E91E63] py-1.5 text-center text-[10px] font-black tracking-widest text-white uppercase shadow-sm">
+                                                <div className="gom-accent-bg py-1.5 text-center text-[10px] font-black tracking-widest text-white uppercase shadow-sm">
                                                     Mejor Valor
                                                 </div>
                                             )}
@@ -953,7 +953,7 @@ export default function AlmacenVideosPage() {
                                                     <h3 className={`text-2xl font-extrabold tracking-tight ${isHighlighted ? 'text-gray-900' : 'text-gray-800'}`}>
                                                         {p.tier_label}
                                                     </h3>
-                                                    {isHighlighted && <Sparkles className="w-5 h-5 text-[#E91E63]" />}
+                                                    {isHighlighted && <Sparkles className="w-5 h-5 adm-text" />}
                                                 </div>
                                                 
                                                 <p className="text-sm text-gray-500 font-medium leading-relaxed mb-6 flex-1">
@@ -961,7 +961,7 @@ export default function AlmacenVideosPage() {
                                                 </p>
                                                 
                                                 <div className="mb-5 pt-4 border-t border-gray-100 flex items-center justify-between">
-                                                    <span className={`text-xs font-bold px-2.5 py-1 rounded-md ${isHighlighted ? 'bg-pink-50 text-[#E91E63]' : 'bg-emerald-50 text-emerald-700'}`}>
+                                                    <span className={`text-xs font-bold px-2.5 py-1 rounded-md ${isHighlighted ? 'adm-bg-softer adm-text' : 'bg-emerald-50 text-emerald-700'}`}>
                                                         +{formatBytes(p.quota_bytes)} / mes
                                                     </span>
                                                 </div>
@@ -972,7 +972,7 @@ export default function AlmacenVideosPage() {
                                                     onClick={() => void buyPlan(p.id)}
                                                     className={`w-full py-3 px-4 text-sm font-extrabold transition-all flex items-center justify-center gap-2 rounded-lg border ${
                                                         isHighlighted 
-                                                            ? 'bg-[#E91E63] border-transparent text-white hover:bg-pink-700 shadow-md disabled:bg-gray-400 disabled:cursor-not-allowed' 
+                                                            ? 'gom-accent-bg border-transparent text-white shadow-md disabled:bg-gray-400 disabled:cursor-not-allowed' 
                                                             : 'bg-white border-gray-300 text-gray-900 hover:bg-gray-50 focus:ring-2 focus:ring-gray-200 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed'
                                                     }`}
                                                 >
@@ -1059,8 +1059,18 @@ export default function AlmacenVideosPage() {
                                             <div className="flex shrink-0 flex-wrap gap-2">
                                                 <button
                                                     type="button"
-                                                    title="Copiar URL"
-                                                    onClick={() => void navigator.clipboard.writeText(f.public_url)}
+                                                    title={
+                                                        f.visibility === 'public'
+                                                            ? 'Copiar enlace para compartir (redes)'
+                                                            : 'Copiar URL del archivo'
+                                                    }
+                                                    onClick={() => {
+                                                        const share =
+                                                            f.visibility === 'public' && typeof window !== 'undefined'
+                                                                ? `${window.location.origin}/v/${encodeURIComponent(f.id)}`
+                                                                : f.public_url;
+                                                        void navigator.clipboard.writeText(share);
+                                                    }}
                                                     className="rounded-xl border border-gray-300 bg-white px-3 py-2 text-gray-800 hover:bg-gray-50"
                                                 >
                                                     <Copy className="mx-auto h-4 w-4" />
@@ -1118,7 +1128,7 @@ export default function AlmacenVideosPage() {
                         <p className="mt-4 mb-2 text-xs font-bold text-gray-700">Visibilidad</p>
                         <div className="grid grid-cols-3 gap-2 mb-4">
                             {([
-                                { id: 'public' as const, Icon: Globe, label: 'Público', desc: 'Todos', color: 'text-emerald-600', bg: 'bg-emerald-50', ring: 'ring-emerald-500 border-emerald-500' },
+                                { id: 'public' as const, Icon: Globe, label: 'Público', desc: 'Todos', color: 'adm-text', bg: 'gom-accent-bg-soft', ring: 'ring-[color:var(--admin-p)] border-[color:var(--admin-p)]' },
                                 { id: 'subscribers' as const, Icon: Users, label: 'Suscriptores', desc: 'Solo seguidores', color: 'text-blue-600', bg: 'bg-blue-50', ring: 'ring-blue-500 border-blue-500' },
                                 { id: 'private' as const, Icon: Lock, label: 'Privado', desc: 'Solo tú', color: 'text-gray-600', bg: 'bg-gray-100', ring: 'ring-gray-500 border-gray-500' },
                             ] as const).map(({ id, Icon, label, desc, color, bg, ring }) => (

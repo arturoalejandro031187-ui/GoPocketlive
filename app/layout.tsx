@@ -1,9 +1,11 @@
 import type { Metadata, Viewport } from "next";
+import { Suspense } from "react";
 import { Inter } from "next/font/google";
 import "./globals.css";
 import { Analytics } from "@vercel/analytics/react";
 import { SpeedInsights } from "@vercel/speed-insights/next";
 import { Toaster } from "sonner";
+import { TrafficTracker } from "@/components/analytics/TrafficTracker";
 
 const inter = Inter({
     subsets: ["latin"],
@@ -42,6 +44,9 @@ export default function RootLayout({
         <html lang="es">
             <body className={`${inter.variable} font-sans antialiased bg-black overflow-hidden`}>
                 {children}
+                <Suspense fallback={null}>
+                    <TrafficTracker />
+                </Suspense>
                 <Toaster position="top-center" expand={false} richColors />
                 <Analytics />
                 <SpeedInsights />

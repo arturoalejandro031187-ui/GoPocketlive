@@ -1,0 +1,44 @@
+# Reduce build archive size for faster EAS uploads
+
+# Dev/test files
+**/__tests__/**
+**/*.test.*
+**/*.spec.*
+**/.jest/**
+
+# Docs and examples
+**/docs/**
+**/examples/**
+**/CHANGELOG.md
+**/README.md
+**/LICENSE
+
+# Git
+.git
+.gitignore
+
+# Editor config
+.vscode
+.idea
+*.code-workspace
+.editorconfig
+
+# Temp/cache
+**/.cache/**
+**/tmp/**
+**/.expo/**
+**/node_modules/.cache/**
+
+# Large unused assets
+**/node_modules/**/*.map
+**/node_modules/**/*.md
+**/node_modules/**/test/**
+**/node_modules/**/tests/**
+**/node_modules/**/docs/**
+**/node_modules/**/__tests__/**
+**/node_modules/**/example/**
+**/node_modules/**/examples/**
+
+# OS files
+**/.DS_Store
+**/Thumbs.db

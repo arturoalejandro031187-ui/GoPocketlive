@@ -7,7 +7,7 @@ export const dynamic = 'force-dynamic';
 // ─── POST /api/stories/[id]/view ─── Registrar vista ─────────
 export async function POST(
     req: NextRequest,
-    { params }: { params: { id: string } }
+    { params }: { params: Promise<{ id: string }> }
 ) {
     const token = req.headers.get('authorization')?.replace('Bearer ', '');
     if (!token) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
@@ -15,7 +15,7 @@ export async function POST(
     const { data: { user } } = await supabaseAuthAdmin().auth.getUser(token);
     if (!user) return NextResponse.json({ error: 'Usuario no encontrado' }, { status: 401 });
 
-    const storyId = params.id;
+    const { id: storyId } = await params;
     if (!storyId || !/^[0-9a-f-]{36}$/i.test(storyId)) {
         return NextResponse.json({ error: 'ID inválido' }, { status: 400 });
     }
@@ -45,7 +45,7 @@ export async function POST(
 // ─── GET /api/stories/[id]/view ─── Quién vio (solo el autor) ─
 export async function GET(
     req: NextRequest,
-    { params }: { params: { id: string } }
+    { params }: { params: Promise<{ id: string }> }
 ) {
     const token = req.headers.get('authorization')?.replace('Bearer ', '');
     if (!token) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
@@ -53,7 +53,7 @@ export async function GET(
     const { data: { user } } = await supabaseAuthAdmin().auth.getUser(token);
     if (!user) return NextResponse.json({ error: 'Usuario no encontrado' }, { status: 401 });
 
-    const storyId = params.id;
+    const { id: storyId } = await params;
     const admin = supabaseLiveDataAdmin();
 
     // Solo el autor puede ver quién vio su historia

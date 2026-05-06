@@ -129,6 +129,48 @@ button, a, [role="button"] {
   .badge-gray {
     @apply bg-gray-50 text-gray-700 ring-black/5;
   }
+
+  /**
+   * Encuadre portada (CoverFocalSlider): Firefox ignora o rompe el aspecto con solo `accent-*`
+   * (pista toda rosa, thumb invisible). Gecko necesita track/progress/thumb explícitos.
+   */
+  input.gp-cover-focal-range[type='range'] {
+    background-color: transparent;
+  }
+
+  input.gp-cover-focal-range[type='range']::-moz-range-track {
+    height: 8px;
+    border-radius: 9999px;
+    background: rgba(255, 255, 255, 0.22);
+    border: 0;
+  }
+
+  input.gp-cover-focal-range[type='range']::-moz-range-progress {
+    height: 8px;
+    border-radius: 9999px;
+    background: rgb(244 114 182);
+    border: 0;
+  }
+
+  input.gp-cover-focal-range[type='range']::-moz-range-thumb {
+    width: 16px;
+    height: 16px;
+    border: 0;
+    border-radius: 9999px;
+    background: #4b5563;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+    cursor: pointer;
+  }
+
+  input.gp-cover-focal-range[type='range']:focus {
+    outline: none;
+  }
+
+  input.gp-cover-focal-range[type='range']:focus-visible::-moz-range-thumb {
+    box-shadow:
+      0 0 0 2px rgba(244, 114, 182, 0.55),
+      0 1px 3px rgba(0, 0, 0, 0.45);
+  }
 }
 
 @layer utilities {
@@ -937,4 +979,154 @@ button, a, [role="button"] {
 
 .animate-gift-neon {
   animation: gift-neon-glow 2s ease-in-out infinite;
+}
+
+/* ── Panel admin: acento unificado (variables; no sustituye anillos de avatar en componentes sociales) ── */
+:root {
+  --admin-p: #6d28d9;
+  --admin-p-hover: #5b21b6;
+  --admin-p-soft: #f5f3ff;
+  --admin-p-softer: #faf5ff;
+  --admin-p-border: #ddd6fe;
+  --admin-p-border-light: #ede9fe;
+  --admin-p-ink: #4c1d95;
+  --admin-p-text: #5b21b6;
+  --admin-p-icon: #6d28d9;
+  --admin-p-ring: rgb(109 40 217 / 0.38);
+}
+
+@layer components {
+  .adm-icon {
+    color: var(--admin-p-icon);
+  }
+  .adm-text {
+    color: var(--admin-p-text);
+  }
+  .adm-text-ink {
+    color: var(--admin-p-ink);
+  }
+  .adm-bg-solid {
+    background-color: var(--admin-p);
+    color: #fff;
+  }
+  .adm-bg-solid:hover {
+    background-color: var(--admin-p-hover);
+  }
+  .adm-bg-soft {
+    background-color: var(--admin-p-soft);
+  }
+  .adm-bg-softer {
+    background-color: var(--admin-p-softer);
+  }
+  .adm-border {
+    border-color: var(--admin-p-border);
+  }
+  .adm-border-light {
+    border-color: var(--admin-p-border-light);
+  }
+  .adm-surface {
+    border-width: 1px;
+    border-style: solid;
+    border-color: var(--admin-p-border);
+    background-color: var(--admin-p-softer);
+  }
+  .adm-hover-soft:hover {
+    background-color: var(--admin-p-soft);
+  }
+  .adm-hover-softer:hover {
+    background-color: var(--admin-p-softer);
+  }
+  .adm-link-active {
+    background-color: var(--admin-p-soft);
+    color: var(--admin-p-ink);
+  }
+  .adm-tab-active {
+    background-color: var(--admin-p);
+    color: #fff;
+  }
+  .adm-badge-soft {
+    background-color: var(--admin-p-soft);
+    color: var(--admin-p-text);
+  }
+  .adm-focus:focus {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--admin-p-ring);
+  }
+  .adm-underline-hover:hover {
+    text-decoration-line: underline;
+    text-underline-offset: 2px;
+  }
+  .adm-input:focus {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--admin-p-ring);
+  }
+  .adm-chip-hover:hover {
+    background-color: var(--admin-p-soft);
+    border-color: var(--admin-p-border);
+    color: var(--admin-p-ink);
+  }
+  /** Gradientes de marca (mismo acento que Apariencia del panel) */
+  .adm-gradient-br {
+    background-image: linear-gradient(to bottom right, var(--admin-p), var(--admin-p-hover));
+    color: #fff;
+  }
+  .adm-gradient-r {
+    background-image: linear-gradient(to right, var(--admin-p), var(--admin-p-hover));
+    color: #fff;
+  }
+  .adm-gradient-soft-br {
+    background-image: linear-gradient(to bottom right, var(--admin-p-softer), var(--admin-p-soft));
+  }
+  /* GoMart: usa el mismo acento global configurable del admin */
+  .gom-accent-text { color: var(--admin-p-text); }
+  .gom-accent-link { color: var(--admin-p-text); }
+  .gom-accent-link:hover { color: var(--admin-p-ink); }
+  .gom-accent-bg { background-color: var(--admin-p); color: #fff; }
+  .gom-accent-bg:hover { background-color: var(--admin-p-hover); }
+  .gom-accent-bg-soft { background-color: var(--admin-p-soft); }
+  .gom-accent-border { border-color: var(--admin-p-border); }
+  .gom-accent-border-strong { border-color: var(--admin-p); }
+  .gom-accent-outline:focus-visible {
+    outline: 2px solid var(--admin-p);
+    outline-offset: 2px;
+  }
+  .gom-accent-banner {
+    border-color: var(--admin-p-border);
+    background-image: linear-gradient(to right, var(--admin-p-softer), #fff, #fff);
+  }
+  /** FAB circular “Compartir” sobre media (acento admin, ligera transparencia) */
+  .adm-fab-share {
+    background-color: color-mix(in srgb, var(--admin-p) 92%, transparent);
+    color: #fff;
+    box-shadow: 0 4px 14px rgb(0 0 0 / 0.14);
+  }
+  .adm-fab-share:hover {
+    background-color: var(--admin-p-hover);
+  }
+  /** Acción eliminar / riesgo: texto y hover alineados al acento global (sustituye rojo fijo #E91E63) */
+  .adm-danger-item {
+    color: var(--admin-p-text);
+  }
+  .adm-danger-item:hover {
+    background-color: var(--admin-p-soft);
+  }
+  .adm-danger-item:active {
+    background-color: var(--admin-p-border-light);
+  }
+  /** Borde discontinuo / zonas de carga (almacén de video, etc.) */
+  .adm-dropzone {
+    border-color: var(--admin-p-border);
+    background-color: color-mix(in srgb, var(--admin-p-soft) 55%, #fff);
+  }
+  .adm-dropzone:hover {
+    border-color: var(--admin-p);
+  }
+  /** Barra de progreso sobre acento admin */
+  .adm-progress-fill {
+    background-color: var(--admin-p);
+    box-shadow: 0 0 12px color-mix(in srgb, var(--admin-p) 35%, transparent);
+  }
+  .adm-tint-20 {
+    background-color: color-mix(in srgb, var(--admin-p) 22%, transparent);
+  }
 }

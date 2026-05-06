@@ -25,6 +25,7 @@ import { TemplateSelector } from './TemplateSelector';
 import { TemplateEditor } from '@/components/templates/TemplateEditor';
 import { WholesaleTierEditor, type WholesaleTier } from '@/components/listings/WholesaleTierEditor';
 import { detectClothingType, DiagramForType, type CustomSizeChart } from '@/components/listings/ClothingSizeChart';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
 
 // Tipos auxiliares para el formulario
 export type ListingFormMode = 'create' | 'edit' | 'clone';
@@ -132,6 +133,16 @@ function formatMoney(value: number) {
 
 function isValidTimeHHmm(v: string) {
   return /^\d{2}:\d{2}$/.test(v);
+}
+
+async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 45000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 async function uploadFile(file: File): Promise<string> {
@@ -337,7 +348,7 @@ export default function ListingForm({ mode, initialData, listingId }: ListingFor
           const { data: session } = await supabase.auth.getSession();
           const token = session.session?.access_token;
 
-          const res = await fetch('/api/estafeta/calculate', {
+          const res = await fetchWithTimeout('/api/estafeta/calculate', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -361,6 +372,7 @@ export default function ListingForm({ mode, initialData, listingId }: ListingFor
           }
         } catch (err) {
           console.error(err);
+          logClientUiIssue({ eventType: 'ui_listing_shipping_calc_error' });
           setShippingCost(null);
         } finally {
           setIsCalculatingShipping(false);
@@ -1058,7 +1070,7 @@ export default function ListingForm({ mode, initialData, listingId }: ListingFor
         };
       }
 
-      const res = await fetch(endpoint, {
+      const res = await fetchWithTimeout(endpoint, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
         body: JSON.stringify(finalBody)
@@ -1080,6 +1092,7 @@ export default function ListingForm({ mode, initialData, listingId }: ListingFor
       }
 
     } catch (err: any) {
+      logClientUiIssue({ eventType: 'ui_listing_save_error' });
       setPageError(err.message || 'Error al guardar');
     } finally {
       setIsSaving(false);

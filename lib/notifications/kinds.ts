@@ -4,6 +4,7 @@
  */
 
 export type NotificationKind =
+    | 'community_join_request'
     | 'social_follow'
     | 'social_post_like'
     | 'social_post_comment'
@@ -19,7 +20,9 @@ export type NotificationKind =
     | 'ads_campaign_engagement'
     | 'ads_campaign_ended'
     | 'dm_new_message'
-    | 'social_thread_activity';
+    | 'social_thread_activity'
+    | 'gomart_listing_question'
+    | 'gomart_listing_answer';
 
 export type NotificationChannel = 'in_app' | 'email' | 'push';
 
@@ -30,6 +33,11 @@ interface KindConfig {
 }
 
 export const NOTIFICATION_KINDS: Record<NotificationKind, KindConfig> = {
+    community_join_request: {
+        label: 'Solicitud de ingreso a comunidad',
+        defaultChannels: ['in_app', 'email'],
+        emailSubject: (d) => `Nueva solicitud: ${d.community_name || 'comunidad'}`,
+    },
     social_follow: {
         label: 'Nuevo seguidor',
         defaultChannels: ['in_app', 'email'],
@@ -109,5 +117,15 @@ export const NOTIFICATION_KINDS: Record<NotificationKind, KindConfig> = {
         label: 'Actividad en hilo',
         defaultChannels: ['in_app', 'email'],
         emailSubject: (d) => `${d.actor_name || 'Alguien'} respondió a tu comentario`,
+    },
+    gomart_listing_question: {
+        label: 'Pregunta en tu anuncio GoMart',
+        defaultChannels: ['in_app'],
+        emailSubject: () => 'Nueva pregunta en uno de tus anuncios',
+    },
+    gomart_listing_answer: {
+        label: 'El vendedor respondió en GoMart',
+        defaultChannels: ['in_app'],
+        emailSubject: () => 'Respuesta a tu pregunta en GoMart',
     },
 };

@@ -1,18 +1,31 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
+import { supabase } from '@/lib/supabase/client';
 import { supabaseLive } from '@/lib/supabase/multi-client';
+import type { PlatformAdminNavGate } from '@/components/admin/adminNavConfig';
+
+export type { PlatformAdminNavGate };
 
 /**
- * Misma lógica que AppShell y requireAdminForLiveData (vista cliente):
- * admin si profiles.is_admin en Live o fila en admin_users (Live).
+ * Perfil admin en Live, administrador global o permisos de empleado (`live_staff_menu_permissions`).
  */
-export function useIsLiveAppAdmin(userId: string | null | undefined): boolean {
-    const [admin, setAdmin] = useState(false);
+export function usePlatformAdminMenuAccess(userId: string | null | undefined) {
+    const [loading, setLoading] = useState(() => Boolean(userId));
+    const [gate, setGate] = useState<PlatformAdminNavGate | null>(null);
+
+    /** Antes del paint: evita un frame con userId ya definido pero loading false (carrera con guards cliente). */
+    useLayoutEffect(() => {
+        if (!userId) {
+            setLoading(false);
+            setGate(null);
+            return;
+        }
+        setLoading(true);
+    }, [userId]);
 
     useEffect(() => {
         if (!userId) {
-            setAdmin(false);
             return;
         }
         let cancelled = false;
@@ -21,8 +34,38 @@ export function useIsLiveAppAdmin(userId: string | null | undefined): boolean {
                 supabaseLive.from('profiles').select('is_admin').eq('id', userId).maybeSingle(),
                 supabaseLive.from('admin_users').select('user_id').eq('user_id', userId).maybeSingle(),
             ]);
+            const legacy = Boolean((prof as { is_admin?: boolean } | null)?.is_admin || adminRow?.user_id);
+
+            const { data: sess } = await supabase.auth.getSession();
+            const tok = sess.session?.access_token;
+            let isGlobalAdmin = false;
+            let staffMenuKeys: string[] = [];
+            let canManageStaff = false;
+            if (tok) {
+                try {
+                    const r = await fetch('/api/admin/my-menu-access', {
+                        headers: { authorization: `Bearer ${tok}` },
+                    });
+                    if (r.ok) {
+                        const j = (await r.json()) as {
+                            isGlobalAdmin?: boolean;
+                            staffMenuKeys?: string[];
+                            canManageStaff?: boolean;
+                        };
+                        isGlobalAdmin = Boolean(j.isGlobalAdmin);
+                        staffMenuKeys = Array.isArray(j.staffMenuKeys) ? j.staffMenuKeys : [];
+                        canManageStaff = Boolean(j.canManageStaff);
+                    }
+                } catch {
+                    /* noop */
+                }
+            }
+
+            const hasFullPlatformAdmin = legacy || isGlobalAdmin;
+
             if (!cancelled) {
-                setAdmin(Boolean((prof as { is_admin?: boolean } | null)?.is_admin || adminRow?.user_id));
+                setGate({ hasFullPlatformAdmin, staffMenuKeys, canManageStaff, isGlobalAdmin });
+                setLoading(false);
             }
         })();
         return () => {
@@ -30,5 +73,15 @@ export function useIsLiveAppAdmin(userId: string | null | undefined): boolean {
         };
     }, [userId]);
 
-    return admin;
+    const showAdminBlock = Boolean(gate && (gate.hasFullPlatformAdmin || gate.staffMenuKeys.length > 0));
+
+    return { loading, gate, showAdminBlock };
+}
+
+/**
+ * @deprecated Preferir `usePlatformAdminMenuAccess` cuando haga falta filtrar el menú.
+ * True si el usuario debe ver el bloque “Admin” en el shell.
+ */
+export function useIsLiveAppAdmin(userId: string | null | undefined): boolean {
+    return usePlatformAdminMenuAccess(userId).showAdminBlock;
 }

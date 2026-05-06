@@ -3,9 +3,20 @@
 import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { Heart } from 'lucide-react';
-import { supabase } from '@/lib/supabase/client';
+import { supabaseLiveBrowser } from '@/lib/supabase/client';
+import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
 
 export type BeneficenciaGoalLiveBarVariant = 'default' | 'overlay';
+
+async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 45000): Promise<Response> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(input, { ...init, signal: controller.signal });
+    } finally {
+        window.clearTimeout(timer);
+    }
+}
 
 export function BeneficenciaGoalLiveBar({
     sessionId,
@@ -26,12 +37,12 @@ export function BeneficenciaGoalLiveBar({
         const load = async () => {
             try {
                 const [{ data: sessionData }, giftsRes] = await Promise.all([
-                    supabase
+                    supabaseLiveBrowser
                         .from('live_sessions')
                         .select('beneficencia_goal_mxn')
                         .eq('id', sessionId)
                         .maybeSingle(),
-                    fetch(`/api/live/gifts?session_id=${sessionId}`)
+                    fetchWithTimeout(`/api/live/gifts?session_id=${encodeURIComponent(sessionId)}`, { cache: 'no-store' })
                         .then((r) => r.json())
                         .catch(() => null),
                 ]);
@@ -43,29 +54,26 @@ export function BeneficenciaGoalLiveBar({
                 const total = gifts.reduce((acc: number, item: { price?: number }) => acc + Number(item?.price || 0), 0);
                 setRaisedMxn(Number.isFinite(total) ? total : 0);
             } catch {
-                /* noop */
+                logClientUiIssue({ eventType: 'ui_beneficencia_goal_load_error' });
             }
         };
         void load();
+        const pollRaised = window.setInterval(() => void load(), 2500);
 
-        const giftsCh = supabase
+        const giftsCh = supabaseLiveBrowser
             .channel(`benef_goal_gifts:${sessionId}`)
             .on(
                 'postgres_changes',
                 { event: 'INSERT', schema: 'public', table: 'live_gift_events', filter: `session_id=eq.${sessionId}` },
-                (payload) => {
-                    const n = payload.new as Record<string, unknown>;
-                    if (n?.status !== 'ok') return;
-                    const delta = Number(n?.coins ?? 0);
-                    if (!Number.isFinite(delta) || delta <= 0) return;
-                    setRaisedMxn((prev) => prev + delta);
+                () => {
+                    void load();
                     setFlash(true);
                     window.setTimeout(() => setFlash(false), 900);
                 }
             )
             .subscribe();
 
-        const sessCh = supabase
+        const sessCh = supabaseLiveBrowser
             .channel(`benef_goal_session:${sessionId}`)
             .on(
                 'postgres_changes',
@@ -80,8 +88,9 @@ export function BeneficenciaGoalLiveBar({
 
         return () => {
             cancelled = true;
-            supabase.removeChannel(giftsCh);
-            supabase.removeChannel(sessCh);
+            window.clearInterval(pollRaised);
+            supabaseLiveBrowser.removeChannel(giftsCh);
+            supabaseLiveBrowser.removeChannel(sessCh);
         };
     }, [sessionId]);
 

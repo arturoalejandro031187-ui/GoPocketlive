@@ -99,12 +99,18 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ channelRef:
               return v !== 'private';
           });
 
+    const asNonNegativeCount = (v: unknown): number => {
+        const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN;
+        if (!Number.isFinite(n) || n < 0) return 0;
+        return Math.trunc(n);
+    };
+
     const filesNormalized = files.map((r) => {
         const o = r as Record<string, unknown>;
         return {
             ...o,
-            view_count: typeof o.view_count === 'number' && Number.isFinite(o.view_count) ? o.view_count : 0,
-            play_count: typeof o.play_count === 'number' && Number.isFinite(o.play_count) ? o.play_count : 0,
+            view_count: asNonNegativeCount(o.view_count),
+            play_count: asNonNegativeCount(o.play_count),
             visibility:
                 typeof o.visibility === 'string' && o.visibility
                     ? o.visibility

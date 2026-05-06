@@ -1,5 +1,7 @@
 'use client';
 
+import type { PromotionSubject } from '@/lib/ads/promotionSubjects';
+import { PROMOTION_SUBJECT_OPTIONS } from '@/lib/ads/promotionSubjects';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from '@/lib/supabase/client';
 import {
@@ -39,6 +41,8 @@ interface Campaign {
     show_in_feed: boolean;
     show_in_live_sidebar: boolean;
     created_at: string;
+    promotion_subject?: string | null;
+    promotion_ref?: string | null;
 }
 
 interface AdsConfig {
@@ -124,25 +128,22 @@ export default function PublicidadPage() {
     const [creating, setCreating]           = useState(false);
     const [error, setError]                 = useState('');
     const [success, setSuccess]             = useState('');
+    const [promotionSubject, setPromotionSubject] = useState<PromotionSubject>('creative');
+    const [promotionRef, setPromotionRef]   = useState('');
 
     const fileInputRef = useRef<HTMLInputElement>(null);
-    const imageObjectUrlRef = useRef<string | null>(null);
-
-    const revokePreviewUrl = useCallback(() => {
-        if (imageObjectUrlRef.current) {
-            URL.revokeObjectURL(imageObjectUrlRef.current);
-            imageObjectUrlRef.current = null;
-        }
-    }, []);
+    const imagePreviewBlobUrlRef = useRef<string | null>(null);
+    const imagePickGenRef = useRef(0);
 
     const clearImageSelection = useCallback(() => {
-        revokePreviewUrl();
+        if (imagePreviewBlobUrlRef.current) {
+            URL.revokeObjectURL(imagePreviewBlobUrlRef.current);
+            imagePreviewBlobUrlRef.current = null;
+        }
         setImageFile(null);
         setImagePreview('');
         if (fileInputRef.current) fileInputRef.current.value = '';
-    }, [revokePreviewUrl]);
-
-    useEffect(() => () => { revokePreviewUrl(); }, [revokePreviewUrl]);
+    }, []);
 
     const getToken = async () => {
         const { data } = await supabase.auth.getSession();
@@ -178,17 +179,72 @@ export default function PublicidadPage() {
 
     useEffect(() => { loadData(); }, [loadData]);
 
+    useEffect(() => {
+        return () => {
+            if (imagePreviewBlobUrlRef.current) {
+                URL.revokeObjectURL(imagePreviewBlobUrlRef.current);
+                imagePreviewBlobUrlRef.current = null;
+            }
+        };
+    }, []);
+
     const handleImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
+        const input = e.target;
         if (!file) return;
-        if (!file.type.startsWith('image/')) { setError('Solo se permiten imágenes'); return; }
-        if (file.size > 10 * 1024 * 1024) { setError('Máximo 10MB'); return; }
-        revokePreviewUrl();
-        const url = URL.createObjectURL(file);
-        imageObjectUrlRef.current = url;
-        setImageFile(file);
-        setImagePreview(url);
+
+        const mime = (file.type || '').toLowerCase();
+        const looksImage =
+            mime.startsWith('image/') ||
+            /\.(jpe?g|jfif|pjpeg|png|gif|webp|bmp|svg|avif)$/i.test(file.name);
+        if (!looksImage) {
+            setError('Solo imágenes (JPG, PNG, WebP, GIF…)');
+            input.value = '';
+            return;
+        }
+        if (mime === 'image/heic' || mime === 'image/heif' || /\.(heic|heif)$/i.test(file.name)) {
+            setError('HEIC/HEIF no se previsualiza aquí. Usa JPG o PNG.');
+            input.value = '';
+            return;
+        }
+        if (mime === 'image/tiff' || /\.(tif|tiff)$/i.test(file.name)) {
+            setError('TIFF no se muestra en la vista previa del navegador. Exporta como JPG o PNG.');
+            input.value = '';
+            return;
+        }
+        if (file.size > 10 * 1024 * 1024) {
+            setError('Máximo 10MB');
+            input.value = '';
+            return;
+        }
+
         setError('');
+        imagePickGenRef.current += 1;
+        const gen = imagePickGenRef.current;
+        const objectUrl = URL.createObjectURL(file);
+        const probe = new window.Image();
+        probe.onload = () => {
+            if (gen !== imagePickGenRef.current) {
+                URL.revokeObjectURL(objectUrl);
+                return;
+            }
+            if (imagePreviewBlobUrlRef.current) {
+                URL.revokeObjectURL(imagePreviewBlobUrlRef.current);
+            }
+            imagePreviewBlobUrlRef.current = objectUrl;
+            setImageFile(file);
+            setImagePreview(objectUrl);
+        };
+        probe.onerror = () => {
+            URL.revokeObjectURL(objectUrl);
+            if (gen !== imagePickGenRef.current) return;
+            setError(
+                'El navegador no puede mostrar esta imagen (p. ej. JPG en modo CMYK, archivo dañado o formato poco habitual). ' +
+                    'Exporta como JPG o PNG en color RGB desde tu editor o app de fotos.'
+            );
+            input.value = '';
+        };
+        probe.src = objectUrl;
     };
 
     const uploadImage = async (): Promise<string> => {
@@ -214,24 +270,51 @@ export default function PublicidadPage() {
     };
 
     const handleCreate = async () => {
-        if (!title.trim()) { setError('Título requerido'); return; }
-        if (!imageFile) { setError('Imagen requerida'); return; }
-        if (budgetMxn < 50) { setError('Presupuesto mínimo: $50 MXN'); return; }
+        if (promotionSubject === 'creative') {
+            if (!title.trim()) {
+                setError('Título requerido');
+                return;
+            }
+            if (!imageFile) {
+                setError('Imagen requerida para anuncio creativo');
+                return;
+            }
+        } else if (!promotionRef.trim()) {
+            setError('Pega el enlace o UUID de lo que quieres promocionar.');
+            return;
+        }
+        if (budgetMxn < 50) {
+            setError('Presupuesto mínimo: $50 MXN');
+            return;
+        }
         setCreating(true);
         setError('');
         try {
-            const contentUrl = await uploadImage();
+            let contentUrl: string | undefined;
+            if (promotionSubject === 'creative') {
+                contentUrl = await uploadImage();
+            }
             const token = await getToken();
             const res = await fetch('/api/ads/manage', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
                 body: JSON.stringify({
-                    action: 'create', title, subtitle, caption,
-                    content_url: contentUrl, target_url: targetUrl || null,
-                    cta_text: ctaText, duration_secs: durationSecs,
-                    frequency_mins: frequencyMins, advertiser_name: advertiserName || null,
-                    priority, objective, budget_mxn: budgetMxn,
-                    show_in_feed: showInFeed, show_in_live_sidebar: showInSidebar,
+                    action: 'create',
+                    promotion_subject: promotionSubject,
+                    promotion_ref: promotionSubject === 'creative' ? null : promotionRef.trim(),
+                    title: title.trim() || undefined,
+                    subtitle, caption,
+                    ...(promotionSubject === 'creative' && contentUrl ? { content_url: contentUrl } : {}),
+                    target_url: targetUrl || null,
+                    cta_text: ctaText,
+                    duration_secs: durationSecs,
+                    frequency_mins: frequencyMins,
+                    advertiser_name: advertiserName || null,
+                    priority,
+                    objective,
+                    budget_mxn: budgetMxn,
+                    show_in_feed: showInFeed,
+                    show_in_live_sidebar: showInSidebar,
                 }),
             });
             const data = (await parseResponseJson(res)) as { error?: string; auto_approved?: boolean };
@@ -241,6 +324,8 @@ export default function PublicidadPage() {
             setCtaText('Ver más'); setAdvertiserName('');
             setDurationSecs(10); setFrequencyMins(5); setPriority(1); setObjective('impressions');
             setShowInFeed(true); setShowInSidebar(true);
+            setPromotionSubject('creative');
+            setPromotionRef('');
             clearImageSelection();
             setBudgetMxn(200);
             setView('manage');
@@ -376,6 +461,12 @@ export default function PublicidadPage() {
                                                             <obj.icon className="w-2.5 h-2.5" /> {obj.label}
                                                         </span>
                                                     )}
+                                                    {c.promotion_subject && c.promotion_subject !== 'creative' ? (
+                                                        <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-pink-50 text-pink-700 border border-pink-100">
+                                                            {PROMOTION_SUBJECT_OPTIONS.find((o) => o.id === c.promotion_subject)?.label.split('(')[0].trim() ||
+                                                                c.promotion_subject}
+                                                        </span>
+                                                    ) : null}
                                                 </div>
                                                 {c.caption && <p className="text-xs text-gray-500 mb-2 line-clamp-1">{c.caption}</p>}
 
@@ -483,6 +574,37 @@ export default function PublicidadPage() {
                         </div>
                     )}
 
+                    <div>
+                        <label className="text-xs font-bold text-gray-700 mb-1 block">¿Qué vas a promocionar?</label>
+                        <select
+                            value={promotionSubject}
+                            onChange={(e) => setPromotionSubject(e.target.value as PromotionSubject)}
+                            className="mt-1 w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm focus:ring-2 focus:ring-pink-500 outline-none bg-white"
+                        >
+                            {PROMOTION_SUBJECT_OPTIONS.map((o) => (
+                                <option key={o.id} value={o.id}>
+                                    {o.label}
+                                </option>
+                            ))}
+                        </select>
+                        <p className="text-[10px] text-gray-500 mt-1">
+                            {PROMOTION_SUBJECT_OPTIONS.find((x) => x.id === promotionSubject)?.hint}
+                        </p>
+                    </div>
+
+                    {promotionSubject !== 'creative' && (
+                        <div>
+                            <label className="text-xs font-bold text-gray-700 mb-1 block">Enlace o UUID *</label>
+                            <textarea
+                                value={promotionRef}
+                                onChange={(e) => setPromotionRef(e.target.value)}
+                                rows={2}
+                                className="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm focus:ring-2 focus:ring-pink-500 outline-none resize-none"
+                                placeholder="Ej. https://live.gopocket.com.mx/canal/… o solo el UUID"
+                            />
+                        </div>
+                    )}
+
                     {/* Caption (como un post) */}
                     <div>
                         <label className="text-xs font-bold text-gray-700 mb-1 block">Comentario del anuncio</label>
@@ -505,13 +627,31 @@ export default function PublicidadPage() {
                     </div>
 
                     {/* Image upload */}
-                    <div>
-                        <label className="text-xs font-bold text-gray-700 mb-2 block">Imagen del anuncio</label>
-                        <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleImageSelect} />
+                    <div className={promotionSubject !== 'creative' ? 'opacity-60' : ''}>
+                        <label className="text-xs font-bold text-gray-700 mb-2 block">
+                            Imagen del anuncio {promotionSubject === 'creative' ? '' : '(solo modo creativo)'}
+                        </label>
+                        <input
+                            ref={fileInputRef}
+                            type="file"
+                            accept="image/png,image/jpeg,image/jpg,image/pjpeg,image/webp,image/gif,image/bmp,image/avif,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.avif"
+                            className="hidden"
+                            onChange={handleImageSelect}
+                        />
                         {imagePreview ? (
                             <div className="flex flex-col items-center gap-2">
                                 <div className="relative w-64 aspect-square rounded-xl overflow-hidden bg-gray-100 shadow-sm">
-                                    <img src={imagePreview} alt="Preview" className="w-full h-full object-cover" />
+                                    <img
+                                        key={imagePreview}
+                                        src={imagePreview}
+                                        alt="Vista previa"
+                                        className="w-full h-full object-cover"
+                                        onError={() =>
+                                            setError(
+                                                'No se pudo mostrar la vista previa. Prueba JPG o PNG en RGB (no CMYK).'
+                                            )
+                                        }
+                                    />
                                     <button type="button" onClick={() => clearImageSelection()}
                                         className="absolute top-2 right-2 bg-red-600 text-white rounded-full w-7 h-7 flex items-center justify-center hover:bg-red-700 shadow">
                                         <X className="w-4 h-4" />
@@ -535,7 +675,9 @@ export default function PublicidadPage() {
                     {/* Título y subtítulo */}
                     <div className="grid grid-cols-2 gap-4">
                         <div>
-                            <label className="text-xs font-bold text-gray-700 mb-1 block">Título del anuncio *</label>
+                            <label className="text-xs font-bold text-gray-700 mb-1 block">
+                                Título del anuncio {promotionSubject === 'creative' ? '*' : '(opcional si promueves canal, post…)'}
+                            </label>
                             <input value={title} onChange={e => setTitle(e.target.value)}
                                 className="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm focus:ring-2 focus:ring-pink-500 outline-none" placeholder="Ej: 50% descuento hoy" />
                         </div>

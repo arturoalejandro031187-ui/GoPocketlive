@@ -2,6 +2,8 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '@/lib/supabase/client';
+import type { PromotionSubject } from '@/lib/ads/promotionSubjects';
+import { PROMOTION_SUBJECT_OPTIONS } from '@/lib/ads/promotionSubjects';
 import {
     Megaphone, Eye, MousePointer, BarChart2, Power, CheckCircle,
     XCircle, AlertTriangle, RefreshCw, DollarSign, TrendingUp,
@@ -33,6 +35,8 @@ interface Campaign {
     show_in_feed: boolean;
     show_in_live_sidebar: boolean;
     created_at: string;
+    promotion_subject?: string | null;
+    promotion_ref?: string | null;
 }
 
 interface AdsConfig {
@@ -68,7 +72,9 @@ export default function AdminPublicidadPage() {
     const [actionLoading, setActionLoading] = useState<string | null>(null);
 
     const promoFileRef = useRef<HTMLInputElement>(null);
-    const promoObjectUrlRef = useRef<string | null>(null);
+    /** Vista previa con blob: — revocar al cambiar archivo o desmontar */
+    const promoPreviewBlobUrlRef = useRef<string | null>(null);
+    const promoImagePickGenRef = useRef(0);
     const [promoCaption, setPromoCaption] = useState('');
     const [promoTitle, setPromoTitle] = useState('');
     const [promoSubtitle, setPromoSubtitle] = useState('');
@@ -87,6 +93,8 @@ export default function AdminPublicidadPage() {
     const [promoCreating, setPromoCreating] = useState(false);
     const [promoError, setPromoError] = useState('');
     const [promoSuccess, setPromoSuccess] = useState('');
+    const [promoPromotionSubject, setPromoPromotionSubject] = useState<PromotionSubject>('creative');
+    const [promoPromotionRef, setPromoPromotionRef] = useState('');
 
     const getToken = async () => {
         const { data } = await supabase.auth.getSession();
@@ -96,7 +104,7 @@ export default function AdminPublicidadPage() {
     const loadData = useCallback(async () => {
         try {
             const token = await getToken();
-            const res = await fetch('/api/ads/manage', { headers: { authorization: `Bearer ${token}` } });
+            const res = await fetch('/api/ads/manage?scope=all', { headers: { authorization: `Bearer ${token}` } });
             const data = await res.json();
             setCampaigns(data.campaigns || []);
             setConfig(data.config ?? { auto_approve: false, billing_model: 'fixed', cpi: 0.05 });
@@ -105,6 +113,15 @@ export default function AdminPublicidadPage() {
     }, []);
 
     useEffect(() => { loadData(); }, [loadData]);
+
+    useEffect(() => {
+        return () => {
+            if (promoPreviewBlobUrlRef.current) {
+                URL.revokeObjectURL(promoPreviewBlobUrlRef.current);
+                promoPreviewBlobUrlRef.current = null;
+            }
+        };
+    }, []);
 
     const postAction = async (body: Record<string, unknown>) => {
         const token = await getToken();
@@ -156,39 +173,73 @@ export default function AdminPublicidadPage() {
         setSaving(false);
     };
 
-    const revokePromoPreview = useCallback(() => {
-        if (promoObjectUrlRef.current) {
-            URL.revokeObjectURL(promoObjectUrlRef.current);
-            promoObjectUrlRef.current = null;
-        }
-    }, []);
-
     const clearPromoImage = useCallback(() => {
-        revokePromoPreview();
+        if (promoPreviewBlobUrlRef.current) {
+            URL.revokeObjectURL(promoPreviewBlobUrlRef.current);
+            promoPreviewBlobUrlRef.current = null;
+        }
         setPromoImageFile(null);
         setPromoImagePreview('');
         if (promoFileRef.current) promoFileRef.current.value = '';
-    }, [revokePromoPreview]);
-
-    useEffect(() => () => revokePromoPreview(), [revokePromoPreview]);
+    }, []);
 
     const handlePromoImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
+        const input = e.target;
         if (!file) return;
-        if (!file.type.startsWith('image/')) {
-            setPromoError('Solo imágenes');
+
+        const mime = (file.type || '').toLowerCase();
+        const looksImage =
+            mime.startsWith('image/') ||
+            /\.(jpe?g|jfif|pjpeg|png|gif|webp|bmp|svg|avif)$/i.test(file.name);
+        if (!looksImage) {
+            setPromoError('Solo imágenes (JPG, PNG, WebP, GIF…)');
+            input.value = '';
+            return;
+        }
+        if (mime === 'image/heic' || mime === 'image/heif' || /\.(heic|heif)$/i.test(file.name)) {
+            setPromoError('HEIC/HEIF no se muestra en el navegador. Exporta como JPG o PNG.');
+            input.value = '';
+            return;
+        }
+        if (mime === 'image/tiff' || /\.(tif|tiff)$/i.test(file.name)) {
+            setPromoError('TIFF no se muestra en la vista previa del navegador. Exporta como JPG o PNG.');
+            input.value = '';
             return;
         }
         if (file.size > 10 * 1024 * 1024) {
             setPromoError('Máximo 10MB');
+            input.value = '';
             return;
         }
-        revokePromoPreview();
-        const url = URL.createObjectURL(file);
-        promoObjectUrlRef.current = url;
-        setPromoImageFile(file);
-        setPromoImagePreview(url);
+
         setPromoError('');
+        promoImagePickGenRef.current += 1;
+        const gen = promoImagePickGenRef.current;
+        const objectUrl = URL.createObjectURL(file);
+        const probe = new window.Image();
+        probe.onload = () => {
+            if (gen !== promoImagePickGenRef.current) {
+                URL.revokeObjectURL(objectUrl);
+                return;
+            }
+            if (promoPreviewBlobUrlRef.current) {
+                URL.revokeObjectURL(promoPreviewBlobUrlRef.current);
+            }
+            promoPreviewBlobUrlRef.current = objectUrl;
+            setPromoImageFile(file);
+            setPromoImagePreview(objectUrl);
+        };
+        probe.onerror = () => {
+            URL.revokeObjectURL(objectUrl);
+            if (gen !== promoImagePickGenRef.current) return;
+            setPromoError(
+                'El navegador no puede mostrar esta imagen (p. ej. JPG en modo CMYK, archivo dañado o formato poco habitual). ' +
+                    'Exporta como JPG o PNG en color RGB desde tu editor o app de fotos.'
+            );
+            input.value = '';
+        };
+        probe.src = objectUrl;
     };
 
     const uploadPromoImage = async (): Promise<string> => {
@@ -215,29 +266,39 @@ export default function AdminPublicidadPage() {
     };
 
     const handleCreatePlatformPromo = async () => {
-        if (!promoTitle.trim()) {
-            setPromoError('Título requerido');
-            return;
-        }
-        if (!promoImageFile) {
-            setPromoError('Imagen requerida');
+        if (promoPromotionSubject === 'creative') {
+            if (!promoTitle.trim()) {
+                setPromoError('Título requerido');
+                return;
+            }
+            if (!promoImageFile) {
+                setPromoError('Imagen requerida para anuncio creativo');
+                return;
+            }
+        } else if (!promoPromotionRef.trim()) {
+            setPromoError('Pega el enlace o UUID de la entidad a promocionar.');
             return;
         }
         setPromoCreating(true);
         setPromoError('');
         setPromoSuccess('');
         try {
-            const contentUrl = await uploadPromoImage();
+            let contentUrl: string | undefined;
+            if (promoPromotionSubject === 'creative') {
+                contentUrl = await uploadPromoImage();
+            }
             const token = await getToken();
             const res = await fetch('/api/ads/manage', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
                 body: JSON.stringify({
                     action: 'create_platform_promo',
-                    title: promoTitle.trim(),
+                    promotion_subject: promoPromotionSubject,
+                    promotion_ref: promoPromotionSubject === 'creative' ? null : promoPromotionRef.trim(),
+                    title: promoTitle.trim() || undefined,
                     subtitle: promoSubtitle.trim() || null,
                     caption: promoCaption.trim() || null,
-                    content_url: contentUrl,
+                    ...(promoPromotionSubject === 'creative' && contentUrl ? { content_url: contentUrl } : {}),
                     target_url: promoTargetUrl.trim() || null,
                     cta_text: promoCtaText.trim() || 'Ver más',
                     duration_secs: promoDurationSecs,
@@ -264,6 +325,8 @@ export default function AdminPublicidadPage() {
             setPromoObjective('impressions');
             setPromoShowFeed(true);
             setPromoShowSidebar(true);
+            setPromoPromotionSubject('creative');
+            setPromoPromotionRef('');
             clearPromoImage();
             await loadData();
             setTimeout(() => setPromoSuccess(''), 6000);
@@ -293,7 +356,7 @@ export default function AdminPublicidadPage() {
             <div className="flex items-center justify-between mb-6">
                 <div>
                     <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
-                        <Megaphone className="w-6 h-6 text-pink-500" /> Admin Publicidad
+                        <Megaphone className="w-6 h-6 adm-icon" /> Admin Publicidad
                     </h1>
                     <p className="text-sm text-gray-500 mt-1">Modera campañas, configura el sistema y visualiza reportes</p>
                 </div>
@@ -305,7 +368,7 @@ export default function AdminPublicidadPage() {
             {/* ── SECCIÓN A: Configuración ──────────────────────────────────── */}
             <div className="bg-white border border-gray-200 rounded-2xl p-5 mb-6">
                 <h2 className="text-sm font-bold text-gray-800 mb-4 flex items-center gap-2">
-                    <BadgeCheck className="w-4 h-4 text-purple-500" /> Configuración del sistema
+                    <BadgeCheck className="w-4 h-4 adm-icon" /> Configuración del sistema
                 </h2>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     {/* Auto-approve toggle */}
@@ -333,7 +396,7 @@ export default function AdminPublicidadPage() {
                             {(['fixed', 'per_impression'] as const).map(m => (
                                 <button key={m} onClick={() => saveConfig({ billing_model: m })}
                                     className={`text-xs font-bold py-2 px-3 rounded-lg transition-all ${config.billing_model === m
-                                        ? 'bg-pink-600 text-white shadow'
+                                        ? 'adm-tab-active shadow'
                                         : 'bg-white border border-gray-200 text-gray-600 hover:bg-gray-100'}`}>
                                     {m === 'fixed' ? '💰 Presupuesto fijo' : '📊 Por impresión'}
                                 </button>
@@ -352,7 +415,7 @@ export default function AdminPublicidadPage() {
                                 onChange={e => setConfig(prev => ({ ...prev, cpi: parseFloat(e.target.value) || 0.05 }))}
                                 onBlur={e => saveConfig({ cpi: parseFloat(e.target.value) || 0.05 })}
                                 disabled={config.billing_model !== 'per_impression'}
-                                className="flex-1 border border-gray-200 rounded-lg px-2 py-1.5 text-sm focus:ring-2 focus:ring-pink-500 outline-none disabled:opacity-40 disabled:bg-gray-100"
+                                className="flex-1 border border-gray-200 rounded-lg px-2 py-1.5 text-sm outline-none disabled:opacity-40 disabled:bg-gray-100 adm-input"
                             />
                             <span className="text-gray-400 text-xs">MXN/imp.</span>
                         </div>
@@ -364,10 +427,10 @@ export default function AdminPublicidadPage() {
             </div>
 
             {/* ── PANEL: Publicidad gratuita (solo admin, sin PocketCash) ───────── */}
-            <div className="bg-gradient-to-br from-emerald-50 to-teal-50 border border-emerald-200/80 rounded-2xl p-5 mb-6 shadow-sm">
+            <div className="bg-gradient-to-br from-[var(--admin-p-softer)] to-white border adm-border rounded-2xl p-5 mb-6 shadow-sm">
                 <div className="flex items-start gap-3 mb-4">
-                    <div className="p-2 rounded-xl bg-white shadow-sm border border-emerald-100">
-                        <Sparkles className="w-5 h-5 text-emerald-600" />
+                    <div className="p-2 rounded-xl bg-white shadow-sm adm-border-light border">
+                        <Sparkles className="w-5 h-5 adm-icon" />
                     </div>
                     <div>
                         <h2 className="text-sm font-bold text-gray-900 flex items-center gap-2">
@@ -391,14 +454,14 @@ export default function AdminPublicidadPage() {
                     </div>
                 )}
 
-                <div className="bg-white/90 border border-emerald-100 rounded-xl p-4 space-y-4">
+                <div className="bg-white/90 adm-border-light border rounded-xl p-4 space-y-4">
                     <div>
                         <label className="text-[11px] font-bold text-gray-700 mb-1 block">Comentario del anuncio</label>
                         <textarea
                             value={promoCaption}
                             onChange={(e) => setPromoCaption(e.target.value)}
                             rows={2}
-                            className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500 outline-none resize-none"
+                            className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm outline-none resize-none adm-input"
                             placeholder="Texto que verán en el feed…"
                         />
                     </div>
@@ -407,25 +470,68 @@ export default function AdminPublicidadPage() {
                         <input
                             value={promoAdvertiserName}
                             onChange={(e) => setPromoAdvertiserName(e.target.value)}
-                            className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                            className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm outline-none adm-input"
                             placeholder="Marca o título del anunciante (ej. GoPocket, evento…)"
                             maxLength={80}
                         />
                     </div>
 
+                    <div>
+                        <label className="text-[11px] font-bold text-gray-700 mb-1 block">Tipo de promoción</label>
+                        <select
+                            value={promoPromotionSubject}
+                            onChange={(e) => setPromoPromotionSubject(e.target.value as PromotionSubject)}
+                            className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm outline-none adm-input bg-white"
+                        >
+                            {PROMOTION_SUBJECT_OPTIONS.map((o) => (
+                                <option key={o.id} value={o.id}>
+                                    {o.label}
+                                </option>
+                            ))}
+                        </select>
+                        <p className="text-[10px] text-gray-500 mt-1">
+                            {PROMOTION_SUBJECT_OPTIONS.find((x) => x.id === promoPromotionSubject)?.hint}
+                        </p>
+                    </div>
+
+                    {promoPromotionSubject !== 'creative' && (
+                        <div>
+                            <label className="text-[11px] font-bold text-gray-700 mb-1 block">Enlace o UUID *</label>
+                            <textarea
+                                value={promoPromotionRef}
+                                onChange={(e) => setPromoPromotionRef(e.target.value)}
+                                rows={2}
+                                className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm outline-none resize-none adm-input"
+                                placeholder="Pega la URL de GoPocket (canal, post, video, negocio) o solo el UUID"
+                            />
+                        </div>
+                    )}
+
                     <input
                         ref={promoFileRef}
                         type="file"
-                        accept="image/*"
+                        accept="image/png,image/jpeg,image/jpg,image/pjpeg,image/webp,image/gif,image/bmp,image/avif,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.avif"
                         className="hidden"
                         onChange={handlePromoImageSelect}
                     />
-                    <div>
-                        <label className="text-[11px] font-bold text-gray-700 mb-1 block">Imagen *</label>
+                    <div className={promoPromotionSubject !== 'creative' ? 'opacity-60' : ''}>
+                        <label className="text-[11px] font-bold text-gray-700 mb-1 block">
+                            Imagen {promoPromotionSubject === 'creative' ? '*' : '(solo creativo)'}
+                        </label>
                         {promoImagePreview ? (
                             <div className="flex items-start gap-3">
                                 <div className="relative w-28 h-28 rounded-xl overflow-hidden bg-gray-100 border border-gray-200">
-                                    <img src={promoImagePreview} alt="" className="w-full h-full object-cover" />
+                                    <img
+                                        key={promoImagePreview}
+                                        src={promoImagePreview}
+                                        alt=""
+                                        className="w-full h-full object-cover"
+                                        onError={() =>
+                                            setPromoError(
+                                                'No se pudo mostrar la vista previa. Prueba JPG o PNG en RGB (no CMYK).'
+                                            )
+                                        }
+                                    />
                                     <button
                                         type="button"
                                         onClick={clearPromoImage}
@@ -438,7 +544,7 @@ export default function AdminPublicidadPage() {
                                 <button
                                     type="button"
                                     onClick={() => promoFileRef.current?.click()}
-                                    className="text-xs text-emerald-700 font-semibold underline"
+                                    className="text-xs adm-text font-semibold underline"
                                 >
                                     Cambiar imagen
                                 </button>
@@ -447,9 +553,9 @@ export default function AdminPublicidadPage() {
                             <button
                                 type="button"
                                 onClick={() => promoFileRef.current?.click()}
-                                className="w-full h-36 border-2 border-dashed border-emerald-200 rounded-xl flex flex-col items-center justify-center gap-1 hover:bg-emerald-50/50"
+                                className="w-full h-36 border-2 border-dashed adm-border rounded-xl flex flex-col items-center justify-center gap-1 adm-hover-softer"
                             >
-                                <ImagePlus className="w-7 h-7 text-emerald-500" />
+                                <ImagePlus className="w-7 h-7 adm-icon" />
                                 <span className="text-xs text-gray-600">Subir imagen (máx. 10MB)</span>
                             </button>
                         )}
@@ -457,11 +563,13 @@ export default function AdminPublicidadPage() {
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                            <label className="text-[11px] font-bold text-gray-700 mb-1 block">Título *</label>
+                            <label className="text-[11px] font-bold text-gray-700 mb-1 block">
+                                Título {promoPromotionSubject === 'creative' ? '*' : '(opcional)'}
+                            </label>
                             <input
                                 value={promoTitle}
                                 onChange={(e) => setPromoTitle(e.target.value)}
-                                className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                                className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm outline-none adm-input"
                                 placeholder="Ej. Nuevo lanzamiento"
                             />
                         </div>
@@ -470,7 +578,7 @@ export default function AdminPublicidadPage() {
                             <input
                                 value={promoSubtitle}
                                 onChange={(e) => setPromoSubtitle(e.target.value)}
-                                className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                                className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm outline-none adm-input"
                             />
                         </div>
                     </div>
@@ -481,7 +589,7 @@ export default function AdminPublicidadPage() {
                             <input
                                 value={promoTargetUrl}
                                 onChange={(e) => setPromoTargetUrl(e.target.value)}
-                                className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                                className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm outline-none adm-input"
                                 placeholder="https://…"
                             />
                         </div>
@@ -490,7 +598,7 @@ export default function AdminPublicidadPage() {
                             <input
                                 value={promoCtaText}
                                 onChange={(e) => setPromoCtaText(e.target.value)}
-                                className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                                className="w-full border border-gray-200 rounded-xl px-3 py-2 text-sm outline-none adm-input"
                             />
                         </div>
                     </div>
@@ -543,8 +651,8 @@ export default function AdminPublicidadPage() {
                                     onClick={() => setPromoObjective(o.id)}
                                     className={`text-[11px] font-bold px-3 py-1.5 rounded-lg border transition-all ${
                                         promoObjective === o.id
-                                            ? 'bg-emerald-600 text-white border-emerald-600'
-                                            : 'bg-white border-gray-200 text-gray-600 hover:border-emerald-300'
+                                            ? 'adm-tab-active border-[var(--admin-p)]'
+                                            : 'bg-white border-gray-200 text-gray-600 hover:border-[var(--admin-p-border)]'
                                     }`}
                                 >
                                     {o.label}
@@ -589,11 +697,48 @@ export default function AdminPublicidadPage() {
                         </div>
                     </div>
 
+                    <div className="rounded-xl border border-dashed adm-border bg-gray-50/90 p-4 space-y-3">
+                        <p className="text-[10px] font-extrabold uppercase tracking-wide text-gray-500 flex items-center gap-1.5">
+                            <Eye className="w-3.5 h-3.5" /> Vista previa (así se verá en menú / franja)
+                        </p>
+                        <div className="rounded-2xl border border-gray-200 bg-white overflow-hidden shadow-sm max-w-sm mx-auto">
+                            <div className="flex items-center justify-between px-2 py-1.5 border-b border-gray-100 bg-gray-50/80">
+                                <span className="text-[9px] font-bold uppercase tracking-wide text-gray-400">Publicidad</span>
+                            </div>
+                            <div className="aspect-square w-full max-h-48 mx-auto bg-gray-100 overflow-hidden">
+                                {promoImagePreview ? (
+                                    <img src={promoImagePreview} alt="" className="w-full h-full object-cover" />
+                                ) : (
+                                    <div className="w-full h-full flex items-center justify-center text-[11px] text-gray-400 font-medium px-4 text-center">
+                                        Sube una imagen para ver la miniatura
+                                    </div>
+                                )}
+                            </div>
+                            <div className="px-3 py-2.5 space-y-1">
+                                <p className="text-[9px] text-gray-400 font-semibold uppercase tracking-wide">
+                                    {(promoAdvertiserName || 'GoPocket').trim() || 'GoPocket'}
+                                </p>
+                                <p className="text-xs font-bold text-gray-900 leading-snug">
+                                    {promoTitle.trim() || 'Título del anuncio'}
+                                </p>
+                                {promoSubtitle.trim() ? (
+                                    <p className="text-[11px] text-gray-600 leading-snug">{promoSubtitle.trim()}</p>
+                                ) : null}
+                                {promoCaption.trim() ? (
+                                    <p className="text-[11px] text-gray-500 line-clamp-2 leading-snug">{promoCaption.trim()}</p>
+                                ) : null}
+                                <div className="mt-2 w-full flex items-center justify-center gap-1.5 bg-pink-600 text-white text-[11px] font-bold py-2 rounded-xl opacity-90 pointer-events-none">
+                                    {(promoCtaText || 'Ver más').trim() || 'Ver más'}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
                     <button
                         type="button"
                         onClick={() => void handleCreatePlatformPromo()}
                         disabled={promoCreating || promoUploading}
-                        className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-50 transition-colors"
+                        className="w-full py-3 rounded-xl adm-bg-solid text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-50 transition-colors"
                     >
                         {promoCreating || promoUploading ? (
                             <>
@@ -616,9 +761,9 @@ export default function AdminPublicidadPage() {
                     { icon: Clock,        label: 'Pendientes',     val: pending.length,                  box: 'bg-amber-50',  iconC: 'text-amber-500',  valC: 'text-amber-700',  sub: 'text-amber-600' },
                     { icon: Eye,          label: 'Impresiones',    val: totalImpressions.toLocaleString(), box: 'bg-blue-50',   iconC: 'text-blue-500',   valC: 'text-blue-700',   sub: 'text-blue-600' },
                     { icon: MousePointer, label: 'Clicks',         val: totalClicks.toLocaleString(),    box: 'bg-green-50',  iconC: 'text-green-500',  valC: 'text-green-700',  sub: 'text-green-600' },
-                    { icon: Heart,        label: 'Reacciones',     val: totalReactions.toLocaleString(),   box: 'bg-pink-50',   iconC: 'text-pink-500',   valC: 'text-pink-700',   sub: 'text-pink-600' },
+                    { icon: Heart,        label: 'Reacciones',     val: totalReactions.toLocaleString(),   box: 'adm-bg-soft', iconC: 'adm-icon',       valC: 'adm-text-ink',   sub: 'adm-text' },
                     { icon: MessageCircle, label: 'Comentarios',   val: totalComments.toLocaleString(),  box: 'bg-cyan-50',   iconC: 'text-cyan-500',   valC: 'text-cyan-700',   sub: 'text-cyan-600' },
-                    { icon: Wallet,       label: 'Presupuesto',    val: `$${totalBudget.toFixed(0)}`,     box: 'bg-purple-50', iconC: 'text-purple-500', valC: 'text-purple-700', sub: 'text-purple-600' },
+                    { icon: Wallet,       label: 'Presupuesto',    val: `$${totalBudget.toFixed(0)}`,     box: 'adm-bg-softer', iconC: 'adm-icon',      valC: 'adm-text-ink',   sub: 'adm-text' },
                     { icon: TrendingUp,   label: 'Gastado',        val: `$${totalSpent.toFixed(0)}`,       box: 'bg-red-50',    iconC: 'text-red-500',    valC: 'text-red-700',    sub: 'text-red-600' },
                 ].map(({ icon: Icon, label, val, box, iconC, valC, sub }) => (
                     <div key={label} className={`${box} rounded-xl p-3 text-center`}>
@@ -672,8 +817,14 @@ export default function AdminPublicidadPage() {
                                             <div className="flex items-center gap-2 flex-wrap">
                                                 <h3 className="text-sm font-bold text-gray-900">{c.title}</h3>
                                                 {c.is_platform_promo ? (
-                                                    <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                                    <span className="text-[9px] font-bold px-2 py-0.5 rounded-full adm-bg-soft adm-text-ink adm-border-light border">
                                                         Gratis · Admin
+                                                    </span>
+                                                ) : null}
+                                                {c.promotion_subject && c.promotion_subject !== 'creative' ? (
+                                                    <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-pink-50 text-pink-700 border border-pink-100">
+                                                        {PROMOTION_SUBJECT_OPTIONS.find((o) => o.id === c.promotion_subject)?.label.split('(')[0].trim() ||
+                                                            c.promotion_subject}
                                                     </span>
                                                 ) : null}
                                             </div>
@@ -709,7 +860,7 @@ export default function AdminPublicidadPage() {
                                                 (c.objective === 'messages' && label === 'Comentarios') ||
                                                 (c.objective === 'reactions' && label === 'Reacciones');
                                             return (
-                                                <div key={label} className={`text-center ${primary ? 'ring-1 ring-pink-300 bg-white rounded-lg py-0.5' : ''}`}>
+                                                <div key={label} className={`text-center ${primary ? 'ring-1 ring-[var(--admin-p-border)] bg-white rounded-lg py-0.5' : ''}`}>
                                                     <Icon className="w-3 h-3 text-gray-400 mx-auto" />
                                                     <div className="text-xs font-bold text-gray-700">{val}</div>
                                                     <div className="text-[9px] text-gray-400">{label}</div>

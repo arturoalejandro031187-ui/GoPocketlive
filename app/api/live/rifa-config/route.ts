@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth/middleware';
 import { supabaseLiveDataAdmin } from '@/lib/supabase/multi-client';
-import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
+import { readRifaConfigFromR2 } from '@/lib/live/rifaConfigRead';
 
 const cleanEnv = (v?: string) => (v || '').replace(/['"\r\n\s]+/g, '');
 
@@ -16,36 +17,12 @@ function getR2Client(): S3Client {
     });
 }
 
-const streamToString = async (stream: any) =>
-    await new Promise<string>((resolve, reject) => {
-        const chunks: Buffer[] = [];
-        stream.on('data', (chunk: Buffer | Uint8Array) => chunks.push(Buffer.from(chunk)));
-        stream.on('error', reject);
-        stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
-    });
-
-async function readRifaConfig(sessionId: string): Promise<Record<string, unknown>> {
-    const bucket = cleanEnv(process.env.R2_BUCKET_NAME);
-    if (!bucket) return {};
-    const key = `live-configs/${sessionId}/rifa.json`;
-    try {
-        const out = await getR2Client().send(new GetObjectCommand({ Bucket: bucket, Key: key }));
-        if (!out.Body) return {};
-        const txt = await streamToString(out.Body);
-        const parsed = JSON.parse(txt);
-        return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch (e: any) {
-        if (e?.name === 'NoSuchKey' || e?.$metadata?.httpStatusCode === 404) return {};
-        return {};
-    }
-}
-
 export async function GET(req: NextRequest) {
     try {
         const { searchParams } = new URL(req.url);
         const sessionId = String(searchParams.get('session_id') || '').trim();
         if (!sessionId) return NextResponse.json({ error: 'session_id requerido' }, { status: 400 });
-        const config = await readRifaConfig(sessionId);
+        const config = await readRifaConfigFromR2(sessionId);
         return NextResponse.json({ ok: true, config });
     } catch (e: any) {
         return NextResponse.json({ error: e?.message || 'Error inesperado' }, { status: 500 });
@@ -74,7 +51,7 @@ export async function PATCH(req: NextRequest) {
         if (session.host_id !== auth.effectiveUserId) return NextResponse.json({ error: 'No autorizado' }, { status: 403 });
 
         const patchConfig = body?.event_config && typeof body.event_config === 'object' ? body.event_config : {};
-        const prevConfig = await readRifaConfig(sessionId);
+        const prevConfig = await readRifaConfigFromR2(sessionId);
         const mergedConfig = { ...prevConfig, ...patchConfig };
 
         const nextPrice = Number.parseFloat(String(body?.price ?? '0'));

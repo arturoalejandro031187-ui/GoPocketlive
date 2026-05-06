@@ -9,6 +9,7 @@ import {
     UserMinus, ShieldAlert, BookOpen, Send, UserX, UserCheck, Trash2, Clock, Flag, ShieldCheck
 } from 'lucide-react';
 import Link from 'next/link';
+import { LiveSidebarAd } from '@/components/live/LiveSidebarAd';
 
 type CommunitySettings = {
     id: string;
@@ -310,7 +311,7 @@ export default function CommunityAdminPage() {
 
             <div className="max-w-5xl mx-auto px-4 py-6 flex flex-col md:flex-row gap-6">
                 {/* Sidebar Navigation */}
-                <aside className="w-full md:w-64 shrink-0">
+                <aside className="w-full md:w-64 shrink-0 flex flex-col gap-3">
                     <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden sticky top-24">
                         <nav className="p-2 space-y-1">
                             <TabButton active={activeTab === 'general'} icon={Settings} label="Configuración General" onClick={() => setActiveTab('general')} />
@@ -322,6 +323,7 @@ export default function CommunityAdminPage() {
                             <TabButton active={activeTab === 'broadcast'} icon={Send} label="Mensaje a Miembros" onClick={() => setActiveTab('broadcast')} />
                         </nav>
                     </div>
+                    <LiveSidebarAd fetchContext="shell" columnSlots={1} className="w-full shrink-0" />
                 </aside>
 
                 {/* Main Content Area */}

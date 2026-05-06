@@ -9,22 +9,19 @@ export function GlobalQuickLinks({ className = '' }: { className?: string }) {
                 Accesos Rápidos
             </p>
             {[
-                { label: 'Perfil', href: '/dashboard/perfil', color: '#e91e63' },
-                { label: 'Crear Comunidad', href: '/dashboard/comunidades/crear', color: '#f44336' },
-                { label: 'Mensajes', href: '/mensajes', color: '#e91e63' },
-                { label: 'Muro Global', href: '/', color: '#4caf50' },
-                { label: 'Feed Social', href: '/dashboard', color: '#2196f3' },
-                { label: 'Publicidad', href: '/dashboard/publicidad', color: '#9c27b0' },
+                { label: 'Perfil', href: '/dashboard/perfil' },
+                { label: 'Crear Comunidad', href: '/dashboard/comunidades/crear' },
+                { label: 'Mensajes', href: '/mensajes' },
+                { label: 'Muro Global', href: '/' },
+                { label: 'Feed Social', href: '/dashboard' },
+                { label: 'Publicidad', href: '/dashboard/publicidad' },
             ].map((lnk) => (
                 <Link
                     key={lnk.href + lnk.label}
                     href={lnk.href}
                     className="flex items-center gap-2 px-2 py-2 rounded-xl text-sm font-medium text-gray-600 hover:bg-gray-50 transition-colors"
                 >
-                    <span
-                        className="w-1.5 h-1.5 rounded-full flex-shrink-0"
-                        style={{ background: lnk.color }}
-                    />
+                    <span className="w-1.5 h-1.5 rounded-full flex-shrink-0 bg-[var(--admin-p)]" />
                     {lnk.label}
                 </Link>
             ))}
