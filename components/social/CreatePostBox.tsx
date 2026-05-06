@@ -9,6 +9,7 @@ import Link from 'next/link';
 import { useMentionAutocomplete, MentionDropdown } from './MentionAutocomplete';
 import { normalizeAvatarRingColor } from '@/lib/social/profileRingColor';
 import { ProfileAvatarRingFrame } from '@/components/social/ProfileAvatarRingFrame';
+import { compressImageInBrowser } from '@/lib/social/compressImageInBrowser';
 import {
     isPostVideoFile,
     markPostVideoPosterUrl,
@@ -242,7 +243,8 @@ export default function CreatePostBox({
                 });
                 continue;
             }
-            accepted.push({ kind: 'file', file, preview: URL.createObjectURL(file) });
+            const compressedImage = await compressImageInBrowser(file);
+            accepted.push({ kind: 'file', file: compressedImage, preview: URL.createObjectURL(compressedImage) });
         }
         if (firstReject) {
             alert(rejectCount > 1 ? `${firstReject} (${rejectCount} archivos rechazados).` : firstReject);
