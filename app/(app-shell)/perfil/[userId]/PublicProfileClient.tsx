@@ -26,6 +26,7 @@ import { LiveSidebarAd } from '@/components/live/LiveSidebarAd';
 import { DEFAULT_AVATAR_IMAGE } from '@/lib/social/defaultProfileImages';
 import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
 import { getPostVideoPosterUrl, isPostVideoPosterUrl, isPostVideoUrl } from '@/lib/social/postAttachmentMedia';
+import { compressImageInBrowser } from '@/lib/social/compressImageInBrowser';
 
 function ProfileDeepLinkPostScroll() {
     useScrollToPostFromQuery();
@@ -471,6 +472,20 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
         router,
     ]);
 
+    /** Sesión: `init()` solo corre al cambiar ruta; sin esto el token queda desfasado tras login en la misma pestaña. */
+    useEffect(() => {
+        const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+            if (session?.user && session.access_token) {
+                setCurrentUser(session.user);
+                setToken(session.access_token);
+            } else {
+                setCurrentUser(null);
+                setToken(null);
+            }
+        });
+        return () => sub.subscription.unsubscribe();
+    }, []);
+
     useEffect(() => {
         if (!resolvedUuid) {
             setFollowersPreview(null);
@@ -532,40 +547,70 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
     }, [currentUser?.id, resolvedUuid]);
 
     const handleFollow = async () => {
-        if (!token || !resolvedUuid) {
-            window.location.href = '/login';
+        if (!resolvedUuid) return;
+        let authToken = token;
+        let user = currentUser;
+        if (!authToken) {
+            const { data: { session } } = await supabase.auth.getSession();
+            authToken = session?.access_token ?? null;
+            user = session?.user ?? null;
+            if (authToken && user) {
+                setToken(authToken);
+                setCurrentUser(user);
+            }
+        }
+        if (!authToken) {
+            const nextPath =
+                typeof window !== 'undefined'
+                    ? `${window.location.pathname}${window.location.search || ''}`
+                    : `/perfil/${resolvedUuid}`;
+            window.location.href = `/login?next=${encodeURIComponent(nextPath)}`;
             return;
         }
         setFollowLoading(true);
-        const res = await fetchWithTimeout('/api/social/follows', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
-            body: JSON.stringify({ target_id: resolvedUuid }),
-        });
-        const data = await res.json();
-        setFollowData((p) => ({
-            ...p,
-            am_i_following: data.following,
-            followers: p.followers + (data.following ? 1 : -1),
-        }));
-        const q = new URLSearchParams({ target_id: resolvedUuid, include_preview: 'followers', preview_limit: '18' });
-        if (currentUser?.id) q.set('viewer_id', currentUser.id);
         try {
-            const r2 = await fetchWithTimeout(`/api/social/follows?${q.toString()}`, { headers: { authorization: `Bearer ${token}` } });
-            const j2 = await r2.json();
-            if (r2.ok) {
-                setFollowData({
-                    followers: j2.followers ?? 0,
-                    following: j2.following ?? 0,
-                    am_i_following: !!j2.am_i_following,
-                });
-                setFollowersPreview(Array.isArray(j2.followers_preview) ? j2.followers_preview : []);
+            const res = await fetchWithTimeout('/api/social/follows', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', authorization: `Bearer ${authToken}` },
+                body: JSON.stringify({ target_id: resolvedUuid }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                alert(typeof data.error === 'string' ? data.error : 'No se pudo actualizar el seguimiento.');
+                return;
             }
-        } catch {
-            logClientUiIssue({ eventType: 'ui_public_profile_follow_refresh_error' });
-            /* keep optimistic counts */
+            if (typeof data.following !== 'boolean') {
+                alert('Respuesta inválida del servidor.');
+                return;
+            }
+            setFollowData((p) => ({
+                ...p,
+                am_i_following: data.following,
+                followers: Math.max(0, p.followers + (data.following ? 1 : -1)),
+            }));
+            const q = new URLSearchParams({ target_id: resolvedUuid, include_preview: 'followers', preview_limit: '18' });
+            if (user?.id) q.set('viewer_id', user.id);
+            try {
+                const r2 = await fetchWithTimeout(`/api/social/follows?${q.toString()}`, {
+                    headers: { authorization: `Bearer ${authToken}` },
+                });
+                const j2 = await r2.json();
+                if (r2.ok) {
+                    setFollowData({
+                        followers: j2.followers ?? 0,
+                        following: j2.following ?? 0,
+                        am_i_following: !!j2.am_i_following,
+                    });
+                    setFollowersPreview(Array.isArray(j2.followers_preview) ? j2.followers_preview : []);
+                }
+            } catch {
+                logClientUiIssue({ eventType: 'ui_public_profile_follow_refresh_error' });
+            }
+        } catch (e: unknown) {
+            alert(e instanceof Error ? e.message : 'Error de red');
+        } finally {
+            setFollowLoading(false);
         }
-        setFollowLoading(false);
     };
 
     const handleNewPost = (post: any) => {
@@ -659,8 +704,9 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
             const { data: sessionData } = await supabase.auth.getSession();
             const currentToken = sessionData?.session?.access_token || token;
 
+            const compressed = await compressImageInBrowser(file, 3.5, 3000);
             const form = new FormData();
-            form.append('files', file);
+            form.append('files', compressed);
             form.append('purpose', 'cover');
             const res = await fetchWithTimeout('/api/social/upload', {
                 method: 'POST',
@@ -1044,7 +1090,8 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
                         </div>
                         {!isOwnProfile && (
                             <button
-                                onClick={handleFollow}
+                                type="button"
+                                onClick={() => void handleFollow()}
                                 disabled={followLoading}
                                 className={`mt-3 w-full py-2 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition-all ${followData.am_i_following ? 'bg-gray-100 hover:bg-gray-200 text-gray-700' : 'bg-red-600 hover:bg-red-700 text-white'}`}
                             >
@@ -1395,7 +1442,8 @@ export default function PublicProfileClient({ initialProfile = null }: PublicPro
                                     </Link>
                                 )}
                                 <button
-                                    onClick={isOwnProfile ? undefined : handleFollow}
+                                    type="button"
+                                    onClick={isOwnProfile ? undefined : () => void handleFollow()}
                                     disabled={followLoading || isOwnProfile}
                                     title={isOwnProfile ? 'No puedes seguir tu propio perfil' : undefined}
                                     className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap ${

@@ -44,7 +44,12 @@ export function BingoHostPanel({
   layoutMode = 'sidebar', onLayoutModeChange,
   bingoWinOrder = [], bingoPrizes = [], onBingoPrizesChange,
 }: BingoHostPanelProps) {
-  const effectiveMaxPlayers = Math.max(1, Math.min(24, Number(maxPlayers) > 0 ? Number(maxPlayers) : 10));
+  /** Modo "1 bola / supervivencia": mínimo 2 jugadores en mesa además del host (mismo criterio que Lotería "A 1 carta"). */
+  const minMaxPlayersCap = gameMode === 'single' ? 2 : 1;
+  const effectiveMaxPlayers = Math.max(
+    minMaxPlayersCap,
+    Math.min(24, Number(maxPlayers) > 0 ? Number(maxPlayers) : 10),
+  );
 
   const usedBallIds = useMemo(() => {
     const s = new Set<number>();
@@ -70,21 +75,6 @@ export function BingoHostPanel({
     (userId: string, displayName?: string | null) => getDonorTotalMxn(gifts, userId, displayName),
     [gifts]
   );
-
-  const handleDrawBall = () => {
-    if (deck.length === 0) return;
-    const randomIndex = Math.floor(Math.random() * deck.length);
-    const drawnId = deck[randomIndex];
-
-    let nextHistory = historyProp;
-    if (currentBall) {
-      if (!historyProp.includes(currentBall)) {
-        nextHistory = [currentBall, ...historyProp];
-      }
-    }
-
-    onUpdateState(drawnId, true, nextHistory);
-  };
 
   const handleReset = () => {
     onRegistrationOpenChange?.(false);
@@ -149,6 +139,25 @@ export function BingoHostPanel({
   // Contar cuántos jugadores aceptados en la mesa no han elegido bola (para modo Supervivencia)
   const pendingChoicesCount = gameMode === 'single' ? approvedPlayers.filter(p => !bingoPlayerMarks[p.id] || bingoPlayerMarks[p.id].length === 0).length : 0;
   const preventDrawDueToMissingChoices = historyProp.length === 0 && pendingChoicesCount > 0;
+  /** Supervivencia: la primera bola exige al menos 2 jugadores aprobados en mesa. */
+  const preventDrawDueToMinPlayersSurvival = gameMode === 'single' && !gameStarted && approvedPlayers.length < 2;
+  const preventFirstBallDraw = preventDrawDueToMinPlayersSurvival || preventDrawDueToMissingChoices;
+
+  const handleDrawBall = () => {
+    if (preventFirstBallDraw) return;
+    if (deck.length === 0) return;
+    const randomIndex = Math.floor(Math.random() * deck.length);
+    const drawnId = deck[randomIndex];
+
+    let nextHistory = historyProp;
+    if (currentBall) {
+      if (!historyProp.includes(currentBall)) {
+        nextHistory = [currentBall, ...historyProp];
+      }
+    }
+
+    onUpdateState(drawnId, true, nextHistory);
+  };
 
   return (
     <>
@@ -192,7 +201,7 @@ export function BingoHostPanel({
         <AnimatePresence mode="wait">
           {activeTab === 'tombola' && (
             <motion.div key="mazo" initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, scale: 0.95 }} className="p-4 space-y-6">
-              {/* Antes de la 1.ª bola: modo + inscripciones (igual que lotería: no bloquea la tómbola) */}
+              {/* Antes de la 1.ª bola: modo + inscripciones (supervivencia bloquea primera extracción hasta 2 aprobados) */}
               {!gameStarted && (
                  <div className="flex flex-col gap-3 p-4 bg-white/5 rounded-2xl border border-white/10">
                     <h3 className="text-xs font-bold text-white uppercase tracking-wider">Mesa de Juego</h3>
@@ -219,7 +228,9 @@ export function BingoHostPanel({
                       {registrationOpen ? <><DoorClosed className="w-4 h-4" /> Cerrar Mesa</> : <><Users className="w-4 h-4" /> Anunciar Mesa <span className="text-[9px] font-bold bg-black/30 px-1.5 py-0.5 rounded-full ml-1">{approvedPlayers.length}/{effectiveMaxPlayers}</span></>}
                     </button>
                     <p className="text-[9px] text-white/40 text-center leading-snug">
-                      Podés abrir la mesa para que pidan lugar y, cuando quieras, sacar la primera bola abajo (no hace falta esperar).
+                      {gameMode === 'single'
+                        ? 'Supervivencia: aprobá al menos 2 jugadores antes de la primera bola. Podés abrir la mesa para que pidan lugar.'
+                        : 'Podés abrir la mesa para que pidan lugar y, cuando quieras, sacar la primera bola abajo (no hace falta esperar).'}
                     </p>
                  </div>
               )}
@@ -240,13 +251,18 @@ export function BingoHostPanel({
                         </div>
                    </div>
 
-                   <button type="button" onClick={handleDrawBall} disabled={isDeckEmpty || preventDrawDueToMissingChoices} className={`w-full max-w-[240px] flex items-center justify-center gap-2 py-4 rounded-full font-black text-sm uppercase tracking-widest transition-all shadow-xl active:scale-95 ${!isDeckEmpty && !preventDrawDueToMissingChoices ? 'bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-white shadow-emerald-500/30 ring-2 ring-emerald-400/50' : 'bg-gray-800 text-gray-500 cursor-not-allowed'}`}>
-                     {!isDeckEmpty ? (preventDrawDueToMissingChoices ? 'Esperando...' : <><Play className="w-5 h-5 fill-current" /> Extraer Bola</>) : 'Tómbola Vacía'}
+                   <button type="button" onClick={handleDrawBall} disabled={isDeckEmpty || preventFirstBallDraw} className={`w-full max-w-[240px] flex items-center justify-center gap-2 py-4 rounded-full font-black text-sm uppercase tracking-widest transition-all shadow-xl active:scale-95 ${!isDeckEmpty && !preventFirstBallDraw ? 'bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-white shadow-emerald-500/30 ring-2 ring-emerald-400/50' : 'bg-gray-800 text-gray-500 cursor-not-allowed'}`}>
+                     {!isDeckEmpty ? (preventDrawDueToMinPlayersSurvival ? 'Mín. 2 jugadores' : preventDrawDueToMissingChoices ? 'Esperando...' : <><Play className="w-5 h-5 fill-current" /> Extraer Bola</>) : 'Tómbola Vacía'}
                    </button>
-                   {!gameStarted && !preventDrawDueToMissingChoices && (
+                   {!gameStarted && !preventFirstBallDraw && (
                      <p className="mt-2 text-[9px] text-white/35 text-center max-w-[260px]">La partida comienza al sacar la primera bola.</p>
                    )}
-                   {preventDrawDueToMissingChoices && (
+                   {preventDrawDueToMinPlayersSurvival && (
+                     <p className="mt-2 text-[10px] text-red-400 text-center font-bold px-4 leading-tight">
+                       En Supervivencia hacen falta al menos 2 jugadores aprobados en mesa para sacar la primera bola.
+                     </p>
+                   )}
+                   {preventDrawDueToMissingChoices && !preventDrawDueToMinPlayersSurvival && (
                      <p className="mt-2 text-[10px] text-red-400 text-center font-bold px-4 leading-tight">
                        Falta que {pendingChoicesCount} {pendingChoicesCount === 1 ? 'jugador elija' : 'jugadores elijan'} su bola de Supervivencia (tienen 60 segundos).
                      </p>
@@ -299,12 +315,12 @@ export function BingoHostPanel({
                   <div className="flex items-center gap-2 bg-white/5 px-2 py-1 rounded-lg border border-white/10">
                      <span className="text-[10px] text-white/50 uppercase font-bold">Límite:</span>
                      <select
-                        value={Math.min(24, Math.max(1, Number(maxPlayers) || 10))}
+                        value={effectiveMaxPlayers}
                         onChange={(e) => onUpdateMaxPlayers?.(Number(e.target.value))}
                         className="bg-black/50 border border-white/15 rounded-lg px-2 py-1 text-emerald-400 text-xs font-black outline-none cursor-pointer min-w-[4.5rem]"
                         aria-label="Cupo máximo de jugadores"
                      >
-                        {Array.from({ length: 24 }, (_, i) => i + 1).map((n) => (
+                        {Array.from({ length: 25 - minMaxPlayersCap }, (_, i) => i + minMaxPlayersCap).map((n) => (
                            <option key={n} value={n}>{n}</option>
                         ))}
                      </select>

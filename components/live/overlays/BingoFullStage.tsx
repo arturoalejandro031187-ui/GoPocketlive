@@ -2,7 +2,7 @@
 
 import React, { useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Users, Trophy } from 'lucide-react';
+import { Users } from 'lucide-react';
 import { getBingoBoardFromSeed, calculateBingoMissingCards, bingoPlaceLabel } from './bingoBoardSeed';
 import { BingoBall, BINGO_BALLS } from './BingoBallsData';
 import { GamePrizesMarquee } from './GamePrizesMarquee';
@@ -122,7 +122,76 @@ function MiniBingoCard({
        const chosenId = marks.length > 0 ? marks[0] : null;
        const ballData = chosenId ? BINGO_BALLS.find(b => b.id === chosenId) : null;
        const isEliminated = chosenId != null && !hasWon;
-       
+       const isSurvivalWinner = finishPlace >= 1 && !isEliminated;
+
+       /** Misma línea visual que `BingoTablaViewer` (modal ¡GANADOR!): trofeo, confeti, nombre en oro, 1er lugar. */
+       if (isSurvivalWinner) {
+           return (
+             <motion.div
+               initial={{ opacity: 0, y: 18, scale: 0.92 }}
+               animate={{ opacity: 1, y: 0, scale: 1 }}
+               className={`relative flex flex-col items-center justify-center min-h-[248px] sm:min-h-[268px] w-full rounded-xl overflow-hidden border-4 shadow-2xl bg-black/92 backdrop-blur-md px-2.5 py-4 text-center ${
+                 isMyCard
+                   ? 'border-yellow-400 shadow-[0_0_44px_rgba(250,204,21,0.5)] ring-2 ring-yellow-300/35 sm:scale-[1.03]'
+                   : 'border-yellow-500/85 shadow-[0_0_28px_rgba(234,179,8,0.38)]'
+               }`}
+             >
+               <div className="absolute inset-0 pointer-events-none overflow-hidden rounded-lg">
+                 {[...Array(12)].map((_, i) => (
+                   <motion.div
+                     key={i}
+                     initial={{ opacity: 0.85, scale: 0 }}
+                     animate={{
+                       opacity: [1, 1, 0],
+                       y: ['75%', `${15 + (i * 13) % 55}%`],
+                       x: [`${(i * 17) % 85}%`, `${(i * 23 + 30) % 90}%`],
+                       scale: [0, 0.7 + (i % 4) * 0.12, 0.25],
+                       rotate: [0, (i % 5) * 72],
+                     }}
+                     transition={{
+                       duration: 1.35 + (i % 5) * 0.12,
+                       repeat: Infinity,
+                       repeatDelay: 0.25 + (i % 4) * 0.15,
+                       ease: 'easeInOut',
+                     }}
+                     className="absolute w-1.5 h-1.5 rounded-full"
+                     style={{
+                       backgroundColor: ['#ef4444', '#f59e0b', '#10b981', '#3b82f6', '#8b5cf6', '#ec4899'][i % 6],
+                     }}
+                   />
+                 ))}
+               </div>
+
+               <motion.div
+                 animate={{ y: [0, -8, 0], scale: [1, 1.07, 1], rotate: [0, -5, 5, -4, 0] }}
+                 transition={{ repeat: Infinity, duration: 2.1, repeatDelay: 0.35, ease: 'easeInOut' }}
+                 className="relative z-10 text-5xl sm:text-6xl drop-shadow-[0_0_16px_rgba(250,204,21,0.9)] mb-1"
+                 aria-hidden
+               >
+                 🏆
+               </motion.div>
+
+               <h3 className="relative z-10 text-[11px] sm:text-xs font-black uppercase tracking-[0.22em] text-white/90 drop-shadow-sm mb-1">
+                 ¡GANADOR!
+               </h3>
+               <h2 className="relative z-10 text-base sm:text-lg font-black uppercase italic tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-yellow-200 via-amber-300 to-amber-500 drop-shadow-[0_2px_10px_rgba(0,0,0,0.65)] px-1 leading-snug break-words max-w-full">
+                 {playerName}
+               </h2>
+
+               <div className="relative z-10 mt-2 mb-0.5 px-3 py-1 rounded-full border-2 font-black uppercase text-[9px] sm:text-[10px] tracking-widest bg-yellow-500/20 text-yellow-200 border-yellow-400/55 shadow-[0_0_14px_rgba(250,204,21,0.38)]">
+                 1ER LUGAR
+               </div>
+
+               <p className="relative z-10 text-[8px] sm:text-[9px] font-medium text-white/55 mt-1.5 uppercase tracking-[0.18em] leading-tight">
+                 Sobreviviste a la tómbola
+               </p>
+               <p className="relative z-10 mt-2.5 text-[8px] sm:text-[9px] font-bold text-yellow-100/65 leading-snug px-2 py-1.5 border border-white/10 bg-black/45 rounded-lg max-w-[95%]">
+                 Mantente aquí. En breve el anfitrión reiniciará el juego.
+               </p>
+             </motion.div>
+           );
+       }
+
        return (
          <div className={`relative flex flex-col items-center min-h-[200px] sm:min-h-[220px] p-4 pt-10 pb-14 bg-white rounded-xl shadow-lg border-2 overflow-hidden transition-all ${isMyCard ? 'border-blue-500 scale-105 shadow-blue-200' : 'border-slate-200'} ${isEliminated ? 'ring-2 ring-red-500/40 bg-slate-50' : ''}`}>
              <div className={`absolute top-0 left-0 right-0 px-2 py-1.5 text-center text-[10px] font-black uppercase tracking-widest text-white shadow-sm shrink-0 z-20 ${isMyCard ? 'bg-blue-600' : isEliminated ? 'bg-red-700' : 'bg-slate-800'}`}>
@@ -267,7 +336,11 @@ export function BingoFullStage({
             <h1 className="text-2xl font-black text-slate-800 tracking-tighter uppercase leading-none mb-1">Bingo<span className="text-rose-500">Party</span></h1>
             <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest bg-slate-100 px-2 py-1 rounded-md">
                {gameMode === 'full' ? 'Cartón Lleno' : gameMode === 'lines' ? '5 Líneas' : 'Supervivencia'}
-               {gameStarted ? ' · En curso' : ''}
+               {gameStarted
+                  ? gameMode === 'single' && winOrder.length === 1
+                     ? ` · Finalizó — ${approvedPlayers.find((p) => p.id === winOrder[0])?.name ?? 'Ganador'}`
+                     : ' · En curso'
+                  : ''}
             </span>
          </div>
 

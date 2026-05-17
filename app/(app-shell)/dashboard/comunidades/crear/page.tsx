@@ -12,6 +12,7 @@ import {
     COMMUNITY_ENGINE_TERMS_POINTS,
     COMMUNITY_ENGINE_TERMS_VERSION,
 } from '@/lib/communities/engineTerms';
+import { compressImageInBrowser } from '@/lib/social/compressImageInBrowser';
 
 export const dynamic = 'force-dynamic';
 
@@ -57,8 +58,9 @@ export default function CrearComunidadPage() {
         const localPreview = URL.createObjectURL(file);
         setCoverPreview(localPreview);
         try {
+            const compressed = await compressImageInBrowser(file, 3.5, 3000);
             const form = new FormData();
-            form.append('files', file);
+            form.append('files', compressed);
             const res = await fetch('/api/social/upload', {
                 method: 'POST',
                 headers: { authorization: `Bearer ${token}` },

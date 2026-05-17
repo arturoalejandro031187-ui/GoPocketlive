@@ -238,24 +238,44 @@ export function BusinessPublicProfileClient({ profile }: Props) {
 
     // ── Toggle Follow ────────────────────────────────────────────────────
     const handleToggleFollow = useCallback(async () => {
-        if (!token || !profile.id || followLoading) return;
+        if (!profile.id || followLoading) return;
+        let tok = token;
+        if (!tok) {
+            const { data: { session } } = await supabase.auth.getSession();
+            tok = session?.access_token ?? null;
+            if (session?.user) {
+                setCurrentUser(session.user);
+                setToken(tok);
+            }
+        }
+        if (!tok) {
+            window.location.href = `/login?next=${encodeURIComponent(negocioHref)}`;
+            return;
+        }
         setFollowLoading(true);
         try {
             const res = await fetch(`/api/business-profiles/${encodeURIComponent(profile.id)}/follow`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
+                headers: { 'Content-Type': 'application/json', authorization: `Bearer ${tok}` },
                 body: JSON.stringify({}),
             });
-            if (res.ok) {
-                const data = await res.json();
-                setIsFollowing(data.following);
-                setFollowersCount((prev) => (data.following ? prev + 1 : Math.max(0, prev - 1)));
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                alert(typeof data.error === 'string' ? data.error : 'No se pudo actualizar el seguimiento.');
+                return;
             }
+            if (typeof data.following !== 'boolean') {
+                alert('Respuesta inválida del servidor.');
+                return;
+            }
+            setIsFollowing(data.following);
+            setFollowersCount((prev) => (data.following ? prev + 1 : Math.max(0, prev - 1)));
         } catch {
+            alert('Error de red al seguir la empresa.');
         } finally {
             setFollowLoading(false);
         }
-    }, [token, profile.id, followLoading]);
+    }, [token, profile.id, followLoading, negocioHref]);
 
     useEffect(() => {
         let cancelled = false;
@@ -273,6 +293,20 @@ export function BusinessPublicProfileClient({ profile }: Props) {
         return () => {
             cancelled = true;
         };
+    }, []);
+
+    /** Sin esto, tras iniciar sesión en la misma pestaña `token` sigue null y «Seguir» no hace nada. */
+    useEffect(() => {
+        const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+            if (session?.user && session.access_token) {
+                setCurrentUser(session.user);
+                setToken(session.access_token);
+            } else {
+                setCurrentUser(null);
+                setToken(null);
+            }
+        });
+        return () => sub.subscription.unsubscribe();
     }, []);
 
     const reloadBusinessPosts = useCallback(() => {
@@ -495,7 +529,8 @@ export function BusinessPublicProfileClient({ profile }: Props) {
                         ) : !isOwner && currentUser ? (
                             <div className="mt-3 flex flex-col gap-2">
                                 <button
-                                    onClick={handleToggleFollow}
+                                    type="button"
+                                    onClick={() => void handleToggleFollow()}
                                     disabled={followLoading}
                                     className={`w-full py-2.5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all active:scale-95 disabled:opacity-50 ${
                                         isFollowing
@@ -588,15 +623,59 @@ export function BusinessPublicProfileClient({ profile }: Props) {
                         </div>
                     </div>
 
-                    {!isOwner && currentUser && token ? (
-                        <div className="lg:hidden -mt-1">
-                            <Link
-                                href={`/mensajes?scope=business&businessProfileId=${encodeURIComponent(profile.id)}&peer=${encodeURIComponent(profile.owner_id)}`}
-                                className="flex w-full items-center justify-center gap-2 rounded-xl border border-teal-200 bg-white py-2.5 text-sm font-semibold text-teal-900 shadow-sm hover:bg-teal-50/80 transition-colors"
-                            >
-                                <MessageCircle className="h-4 w-4 shrink-0 text-teal-600" />
-                                Mensaje a la empresa
-                            </Link>
+                    {!isOwner ? (
+                        <div className="lg:hidden -mt-1 space-y-2">
+                            <div className="rounded-2xl border border-gray-100 bg-white p-4 shadow-sm">
+                                <div className="flex items-center justify-around border-b border-gray-100 pb-3 text-center">
+                                    <div>
+                                        <p className="font-bold text-gray-900">{posts.length}</p>
+                                        <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400">Publicaciones</p>
+                                    </div>
+                                    <div className="h-8 w-px bg-gray-100" />
+                                    <div>
+                                        <p className="font-bold text-gray-900">{followersCount}</p>
+                                        <p className="text-[10px] font-bold uppercase tracking-wide text-gray-400">Seguidores</p>
+                                    </div>
+                                </div>
+                                <div className="mt-3 flex flex-col gap-2">
+                                    {currentUser && token ? (
+                                        <>
+                                            <button
+                                                type="button"
+                                                onClick={() => void handleToggleFollow()}
+                                                disabled={followLoading}
+                                                className={`w-full py-2.5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all active:scale-95 disabled:opacity-50 ${
+                                                    isFollowing
+                                                        ? 'bg-gray-100 hover:bg-gray-200 text-gray-700'
+                                                        : 'bg-[#E91E63] hover:bg-[#d81756] text-white shadow-md shadow-pink-200'
+                                                }`}
+                                            >
+                                                {followLoading ? (
+                                                    <Loader2 className="w-4 h-4 animate-spin" />
+                                                ) : isFollowing ? (
+                                                    <><UserCheck className="w-4 h-4" /> Siguiendo</>
+                                                ) : (
+                                                    <><UserPlus className="w-4 h-4" /> Seguir</>
+                                                )}
+                                            </button>
+                                            <Link
+                                                href={`/mensajes?scope=business&businessProfileId=${encodeURIComponent(profile.id)}&peer=${encodeURIComponent(profile.owner_id)}`}
+                                                className="flex w-full items-center justify-center gap-2 rounded-xl border border-teal-200 bg-white py-2.5 text-sm font-semibold text-teal-900 shadow-sm hover:bg-teal-50/80 transition-colors"
+                                            >
+                                                <MessageCircle className="h-4 w-4 shrink-0 text-teal-600" />
+                                                Mensaje a la empresa
+                                            </Link>
+                                        </>
+                                    ) : (
+                                        <Link
+                                            href={`/login?next=${encodeURIComponent(negocioHref)}`}
+                                            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#E91E63] py-2.5 text-sm font-bold text-white shadow-md shadow-pink-200 hover:bg-[#d81756] transition-colors"
+                                        >
+                                            Inicia sesión para seguir
+                                        </Link>
+                                    )}
+                                </div>
+                            </div>
                         </div>
                     ) : null}
 

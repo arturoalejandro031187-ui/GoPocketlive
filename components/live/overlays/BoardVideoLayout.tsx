@@ -104,19 +104,33 @@ export function BoardVideoLayout({
                 {mainContent}
             </div>
 
-            {/* PiP Overlay */}
+            {/* PiP Overlay — minimizado: sin drag global (evita robar el toque en móvil); tap expande; barra siempre visible en táctil/minimizado */}
             <div
                 ref={pipRef}
-                onPointerDown={onPointerDown}
-                onPointerMove={onPointerMove}
-                onPointerUp={onPointerUp}
-                className={`absolute z-[100] ${pipMinimized ? 'w-16 h-16' : 'w-[260px] h-[195px] lg:w-[320px] lg:h-[240px]'} rounded-2xl overflow-hidden shadow-2xl shadow-black/80 ring-2 ring-white/10 hover:ring-white/30 group select-none touch-none transition-shadow`}
+                onPointerDown={pipMinimized ? undefined : onPointerDown}
+                onPointerMove={pipMinimized ? undefined : onPointerMove}
+                onPointerUp={pipMinimized ? undefined : onPointerUp}
+                onClick={pipMinimized ? () => setPipMinimized(false) : undefined}
+                role={pipMinimized ? 'button' : undefined}
+                tabIndex={pipMinimized ? 0 : undefined}
+                aria-label={pipMinimized ? 'Expandir ventana flotante' : undefined}
+                onKeyDown={
+                    pipMinimized
+                        ? (e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setPipMinimized(false);
+                            }
+                        }
+                        : undefined
+                }
+                className={`absolute z-[100] ${pipMinimized ? 'w-16 h-16' : 'w-[260px] h-[195px] lg:w-[320px] lg:h-[240px]'} rounded-2xl overflow-hidden shadow-2xl shadow-black/80 ring-2 ring-white/10 hover:ring-white/30 group select-none ${pipMinimized ? '' : 'touch-none'} transition-shadow`}
                 style={{
                     left: pipPos ? `${pipPos.x}px` : 'auto',
                     top: pipPos ? `${pipPos.y}px` : 'auto',
                     right: pipPos ? 'auto' : '16px',
                     bottom: pipPos ? 'auto' : '16px',
-                    cursor: 'grab',
+                    cursor: pipMinimized ? 'pointer' : 'grab',
                     backdropFilter: 'blur(8px)',
                     backgroundColor: 'rgba(0,0,0,0.85)',
                 }}
@@ -131,14 +145,19 @@ export function BoardVideoLayout({
                     </div>
                 )}
 
-                {/* PiP Controls */}
-                <div className="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/80 via-black/40 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none flex items-end p-2">
+                {/* PiP Controls — sin depender solo de hover (móvil/tablet no tienen hover) */}
+                <div
+                    className={`absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/80 via-black/40 to-transparent transition-opacity duration-200 pointer-events-none flex items-end p-2 ${
+                        pipMinimized ? 'opacity-100' : 'opacity-100 max-md:opacity-100 md:opacity-0 md:group-hover:opacity-100'
+                    }`}
+                >
                     <div className="flex items-center justify-between w-full pointer-events-auto">
                         <div className="flex items-center gap-1.5 opacity-60">
                             <Move className="w-3.5 h-3.5 text-white" />
                             <span className="text-[9px] font-bold text-white uppercase tracking-wider">Arrastra</span>
                         </div>
                         <button
+                            type="button"
                             onClick={(e) => { e.stopPropagation(); setPipMinimized(!pipMinimized); }}
                             onPointerDown={(e) => e.stopPropagation()}
                             className="p-1.5 bg-black/60 hover:bg-black/80 rounded-lg text-white/80 hover:text-white transition-all shadow border border-white/10"

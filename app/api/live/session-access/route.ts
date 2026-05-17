@@ -126,7 +126,7 @@ export async function GET(req: NextRequest) {
         }));
 
         return NextResponse.json({
-            access_type: session.access_type || 'public',
+            access_type: normalizeAccessType(session.access_type),
             access_code: session.access_code ?? null,
             requests,
         });

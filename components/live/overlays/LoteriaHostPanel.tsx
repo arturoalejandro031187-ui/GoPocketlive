@@ -49,7 +49,12 @@ export function LoteriaHostPanel({
   gameMode = 'full', onGameModeChange,
   layoutMode = 'sidebar', onLayoutModeChange,
 }: LoteriaHostPanelProps) {
-  const effectiveMaxPlayers = Math.max(1, Math.min(24, Number(maxPlayers) > 0 ? Number(maxPlayers) : 10));
+  /** Modo "A 1 carta" (relámpago): mínimo 2 jugadores en mesa además del host. */
+  const minMaxPlayersCap = gameMode === 'single' ? 2 : 1;
+  const effectiveMaxPlayers = Math.max(
+    minMaxPlayersCap,
+    Math.min(24, Number(maxPlayers) > 0 ? Number(maxPlayers) : 10),
+  );
 
   /** Mazo derivado del estado del padre: si el panel se desmonta (cambio de pestaña) no se pierde el progreso. */
   const usedCardIds = useMemo(() => {
@@ -415,11 +420,16 @@ export function LoteriaHostPanel({
                 </div>
             </div>
 
-            {/* LIMIT SETTINGS — 1 a 24 jugadores (igual que bingo / estado del host) */}
+            {/* LIMIT SETTINGS — 1–24 (2–24 en modo "A 1 carta") */}
             <div className="flex items-center justify-between gap-3 p-3 bg-white/5 border border-white/10 rounded-xl">
                 <div className="min-w-0">
                    <h3 className="text-xs font-bold text-white mb-0.5">Límite de Jugadores</h3>
-                   <p className="text-[9px] text-gray-400">Cupo: {approvedCount} de {effectiveMaxPlayers} (elige de 1 a 24)</p>
+                   <p className="text-[9px] text-gray-400">
+                    Cupo: {approvedCount} de {effectiveMaxPlayers}{' '}
+                    {gameMode === 'single'
+                      ? '(relámpago: mín. 2, elige de 2 a 24)'
+                      : '(elige de 1 a 24)'}
+                   </p>
                 </div>
                 <select
                     value={effectiveMaxPlayers}
@@ -428,7 +438,7 @@ export function LoteriaHostPanel({
                     className="shrink-0 bg-black/50 border border-white/15 rounded-lg px-2.5 py-1.5 text-indigo-300 text-xs font-black outline-none cursor-pointer disabled:opacity-50"
                     aria-label="Cupo máximo de jugadores"
                 >
-                    {Array.from({ length: 24 }, (_, i) => i + 1).map((n) => (
+                    {Array.from({ length: 25 - minMaxPlayersCap }, (_, i) => i + minMaxPlayersCap).map((n) => (
                         <option key={n} value={n}>{n}</option>
                     ))}
                 </select>

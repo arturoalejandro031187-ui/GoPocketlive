@@ -4,8 +4,8 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase, supabaseLiveBrowser } from '@/lib/supabase/client';
 import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
 import {
-    Target, Gift, Zap, Star, Shield, Users, Camera, Mic,
-    Crown, Rocket, TrendingUp, Trophy, Heart, Wallet, ShoppingBag, Palette, Sparkles, Check,
+    Gift, Zap, Star, Shield, Users, Camera, Mic,
+    Crown, TrendingUp, Trophy, Heart, Wallet, ShoppingBag, Palette, Sparkles, Check,
     Eye, ThumbsUp, Headphones
 } from 'lucide-react';
 import Link from 'next/link';
@@ -146,9 +146,8 @@ export function StreamerToolbar({
         else setLocalTab(t);
     };
 
-    // Recent Gifts Feed & Mission Data
+    // Recent gifts feed & sidebar state
     const [recentGifts, setRecentGifts] = useState<{id: string, user: string, gift: string, emoji: string, time: string, price: number, message?: string | null}[]>([]);
-    const [missionProgress, setMissionProgress] = useState(0);
     const [userBalance, setUserBalance] = useState<number | null>(null);
     const [selectedGift, setSelectedGift] = useState<any>(null);
     const [giftMessage, setGiftMessage] = useState('');
@@ -163,13 +162,6 @@ export function StreamerToolbar({
     const [viewerCount, setViewerCount] = useState(0);
     const [peakViewers, setPeakViewers] = useState(0);
     const [reactionCount, setReactionCount] = useState(0);
-    const [missionText, setMissionText] = useState('Si llegamos a la meta → ¡Sorteo entre los participantes!');
-    const [missionGoalValue, setMissionGoalValue] = useState(5000);
-    const [missionReward, setMissionReward] = useState('5 suscripciones Pro');
-    const [editingMission, setEditingMission] = useState(false);
-    const [missionActive, setMissionActive] = useState(true);
-    const missionGoal = missionGoalValue;
-
     const fetchBalance = useCallback(async () => {
         const { data: { user } } = await supabase.auth.getUser();
         if (user) {
@@ -177,22 +169,6 @@ export function StreamerToolbar({
             if (data) setUserBalance(data.balance);
         }
     }, []);
-
-    // Load mission config from DB
-    useEffect(() => {
-        if (!sessionId) return;
-        (async () => {
-            try {
-                const { data } = await supabaseLiveBrowser.from('live_sessions').select('mission_text, mission_goal, mission_reward, mission_active').eq('id', sessionId).single();
-                if (data) {
-                    if (data.mission_text) setMissionText(data.mission_text);
-                    if (data.mission_goal) setMissionGoalValue(data.mission_goal);
-                    if (data.mission_reward) setMissionReward(data.mission_reward);
-                    if (data.mission_active !== null && data.mission_active !== undefined) setMissionActive(data.mission_active);
-                }
-            } catch { }
-        })();
-    }, [sessionId]);
 
     // Listen for balance changes (after any purchase)
     useEffect(() => {
@@ -211,8 +187,6 @@ export function StreamerToolbar({
             const data = await res.json();
             if (data.ok) {
                 setRecentGifts(data.gifts);
-                const total = data.gifts.reduce((acc: number, g: any) => acc + g.price, 0);
-                setMissionProgress(total);
             }
         };
 
@@ -404,7 +378,7 @@ export function StreamerToolbar({
     ];
 
     const tabs = [
-        { id: 'mision' as const, l: '🎯 Misión', icon: <Target className="w-3.5 h-3.5" /> },
+        { id: 'mision' as const, l: '🏆 Ranking', icon: <Trophy className="w-3.5 h-3.5" /> },
         { id: 'gifts' as const, l: '🎁 Regalos', icon: <Gift className="w-3.5 h-3.5" /> },
         ...(isHost ? [{ id: 'acceso' as const, l: '🔐 Acceso', icon: <Shield className="w-3.5 h-3.5" /> }] : []),
         ...(isHost ? [{ id: 'studio' as const, l: '🎬 Estudio', icon: <Camera className="w-3.5 h-3.5" /> }] : []),
@@ -471,96 +445,6 @@ export function StreamerToolbar({
             <div className="flex-1 overflow-y-auto p-4 space-y-4 live-scroll">
                 {tab === 'mision' ? (
                     <div className="space-y-4">
-                        <div className="bg-gradient-to-br from-purple-600/20 to-cyan-600/10 border border-purple-500/30 rounded-2xl p-4 shadow-xl">
-                            <div className="flex items-center justify-between mb-3">
-                                <h4 className="text-white text-xs font-black uppercase tracking-widest flex items-center gap-2">
-                                    <Trophy className="w-4 h-4 text-yellow-500" /> Misión Global
-                                </h4>
-                                <div className="flex items-center gap-2">
-                                    {isHost && !editingMission && (
-                                        <button onClick={() => setEditingMission(true)}
-                                            className="text-[9px] font-bold text-cyan-400 bg-cyan-500/10 px-2 py-0.5 rounded-full border border-cyan-500/20 hover:bg-cyan-500/20 transition-all">✏️ Editar</button>
-                                    )}
-                                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${missionActive ? 'text-purple-400 bg-purple-500/10 border-purple-500/20' : 'text-gray-500 bg-gray-500/10 border-gray-500/20'}`}>
-                                        {missionActive ? 'Activa' : 'Inactiva'}
-                                    </span>
-                                </div>
-                            </div>
-
-                            {editingMission && isHost ? (
-                                <div className="space-y-3">
-                                    <div>
-                                        <label className="text-[9px] text-gray-500 font-bold uppercase tracking-widest">Descripción de la misión</label>
-                                        <textarea value={missionText} onChange={e => setMissionText(e.target.value)}
-                                            className="w-full mt-1 bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white text-[11px] focus:outline-none focus:border-purple-500/50 resize-none"
-                                            rows={2} placeholder="Ej: Si llegamos a la meta..."
-                                        />
-                                    </div>
-                                    <div className="grid grid-cols-2 gap-2">
-                                        <div>
-                                            <label className="text-[9px] text-gray-500 font-bold uppercase tracking-widest">Meta ($)</label>
-                                            <input type="number" value={missionGoalValue} onChange={e => setMissionGoalValue(Number(e.target.value) || 0)}
-                                                className="w-full mt-1 bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white text-[11px] focus:outline-none focus:border-purple-500/50"
-                                            />
-                                        </div>
-                                        <div>
-                                            <label className="text-[9px] text-gray-500 font-bold uppercase tracking-widest">Recompensa</label>
-                                            <input type="text" value={missionReward} onChange={e => setMissionReward(e.target.value)}
-                                                className="w-full mt-1 bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white text-[11px] focus:outline-none focus:border-purple-500/50"
-                                                placeholder="Ej: 5 suscripciones Pro"
-                                            />
-                                        </div>
-                                    </div>
-                                    <div className="flex items-center justify-between">
-                                        <label className="flex items-center gap-2 cursor-pointer">
-                                            <input type="checkbox" checked={missionActive} onChange={e => setMissionActive(e.target.checked)}
-                                                className="w-4 h-4 rounded border-white/20 bg-black/40 text-purple-500 focus:ring-purple-500" />
-                                            <span className="text-[10px] text-gray-400 font-bold">Misión activa</span>
-                                        </label>
-                                        <div className="flex gap-2">
-                                            <button onClick={() => setEditingMission(false)}
-                                                className="text-[10px] font-bold text-gray-400 bg-white/5 px-3 py-1.5 rounded-lg hover:bg-white/10 transition-all">Cancelar</button>
-                                            <button onClick={async () => {
-                                                await supabaseLiveBrowser.from('live_sessions').update({
-                                                    mission_text: missionText,
-                                                    mission_goal: missionGoalValue,
-                                                    mission_reward: missionReward,
-                                                    mission_active: missionActive,
-                                                }).eq('id', sessionId);
-                                                setEditingMission(false);
-                                            }}
-                                                className="text-[10px] font-bold text-white bg-purple-500 px-3 py-1.5 rounded-lg hover:bg-purple-600 transition-all flex items-center gap-1">
-                                                <Check className="w-3 h-3" /> Guardar
-                                            </button>
-                                        </div>
-                                    </div>
-                                </div>
-                            ) : (
-                                <p className="text-gray-300 text-[11px] mb-3 leading-relaxed">
-                                    {missionText} {missionGoalValue > 0 && <>→ Meta: <span className="text-white font-bold">${missionGoalValue.toLocaleString()}</span></>}
-                                    {missionReward && <> 🎁 <span className="text-yellow-400 font-bold">{missionReward}</span></>}
-                                </p>
-                            )}
-
-                            {!editingMission && (
-                                <div className="space-y-2">
-                                    <div className="flex justify-between text-[10px] font-bold">
-                                        <span className="text-purple-300">${missionProgress.toLocaleString()}</span>
-                                        <span className="text-gray-500">Objetivo: ${missionGoal.toLocaleString()}</span>
-                                    </div>
-                                    <div className="w-full h-3 bg-black/40 rounded-full overflow-hidden border border-white/5 shadow-inner p-0.5">
-                                        <div
-                                            className="h-full bg-gradient-to-r from-purple-500 via-cyan-500 to-emerald-500 rounded-full transition-all duration-1000 relative"
-                                            style={{ width: `${Math.min((missionProgress / (missionGoal || 1)) * 100, 100)}%` }}
-                                        >
-                                            <div className="absolute top-0 right-0 bottom-0 w-2 bg-white/30 animate-pulse" />
-                                        </div>
-                                    </div>
-                                    <p className="text-center text-[9px] text-gray-500 font-medium italic">Faltan ${Math.max(0, missionGoal - missionProgress).toLocaleString()} para la meta</p>
-                                </div>
-                            )}
-                        </div>
-
                         {/* Top 5 Donors Leaderboard — Animated */}
                         {(() => {
                             const donorMap = new Map<string, { user: string; total: number; lastGift: string; lastEmoji: string }>();
@@ -1117,15 +1001,6 @@ export function StreamerToolbar({
                     </div>
                 ) : null}
             </div>
-            
-            {/* Host Quick Actions Footer */}
-            {isHost && (
-                <div className="p-4 border-t border-white/5 bg-black/40 backdrop-blur-md">
-                    <button className="w-full bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-black text-xs py-3 rounded-xl transition-all active:scale-[0.98] shadow-lg shadow-purple-600/20 uppercase tracking-widest flex items-center justify-center gap-2">
-                        <Rocket className="w-4 h-4" /> Lanzar Alerta de Suscripción
-                    </button>
-                </div>
-            )}
         </div>
     );
 }

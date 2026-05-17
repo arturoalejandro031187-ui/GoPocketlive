@@ -29,6 +29,8 @@ const MERGE_KEYS = [
     'last_name',
     'nickname',
     'full_name',
+    'canal_name',
+    'canal_avatar_url',
     'ine_front_url',
     'ine_back_url',
     'store_name',

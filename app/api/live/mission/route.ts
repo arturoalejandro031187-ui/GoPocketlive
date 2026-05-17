@@ -5,7 +5,7 @@ import { supabaseLiveDataAdmin } from '@/lib/supabase/multi-client';
 export const dynamic = 'force-dynamic';
 
 function normalizeMissionActive(v: unknown): boolean {
-    if (v === null || v === undefined) return true;
+    if (v === null || v === undefined) return false;
     if (typeof v === 'boolean') return v;
     if (typeof v === 'string') return v === 'true' || v === 't' || v === '1';
     return Boolean(v);

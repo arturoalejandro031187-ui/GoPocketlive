@@ -117,14 +117,15 @@ export function FollowButton({ sellerId, compact = false, className = '', onLogi
 
             if (loading) return;
 
-            // Check auth quickly
-            if (!currentUserId) {
-                // Fallback if state is not ready (rare)
-                const { data: { session } } = await supabase.auth.getSession();
-                if (!session) {
-                    onLoginRequired?.();
-                    return;
-                }
+            const { data: { session } } = await supabase.auth.getSession();
+            const uid = session?.user?.id ?? currentUserId;
+            if (!session || !uid) {
+                onLoginRequired?.();
+                return;
+            }
+            if (uid === sellerId) return;
+            if (session.access_token && uid !== currentUserId) {
+                setCurrentUserId(uid);
             }
 
             setLoading(true);
@@ -146,8 +147,7 @@ export function FollowButton({ sellerId, compact = false, className = '', onLogi
             }));
 
             try {
-                const { data: { session } } = await supabase.auth.getSession();
-                const token = session?.access_token;
+                const token = session.access_token;
 
                 if (!token) throw new Error('No token');
 
@@ -177,12 +177,12 @@ export function FollowButton({ sellerId, compact = false, className = '', onLogi
 
             } catch (e) {
                 console.error('[FollowButton] Reverting optimistic update due to error:', e);
-                // Revert on error
                 setFollowing(prevFollowing);
                 setFollowerCount(prevCount);
                 window.dispatchEvent(new CustomEvent('follow-sync', {
                     detail: { sellerId, following: prevFollowing, followerCount: prevCount }
                 }));
+                alert(e instanceof Error ? e.message : 'No se pudo actualizar el seguimiento.');
             } finally {
                 setLoading(false);
             }
@@ -198,7 +198,7 @@ export function FollowButton({ sellerId, compact = false, className = '', onLogi
         return (
             <button
                 type="button"
-                onClick={handleToggle}
+                onClick={(ev) => void handleToggle(ev)}
                 disabled={loading} // Prevent double clicks
                 className={`group/follow relative z-30 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all duration-200 shadow-sm ${following
                     ? 'bg-pink-50 text-pink-600 ring-1 ring-pink-200 hover:bg-pink-100'

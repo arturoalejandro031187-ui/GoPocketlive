@@ -3,14 +3,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useParticipants } from '@livekit/components-react';
 import { Mic, MicOff } from 'lucide-react';
-import { supabase } from '@/lib/supabase/client';
 import { extractProfileUserIdFromLiveKitIdentity } from '@/lib/live/livekitIdentity';
+import { fetchParticipantProfilesForLiveSession } from '@/lib/live/fetchParticipantProfilesForLiveSession';
 
 interface VoiceParticipantsGridProps {
     hostId?: string;
+    sessionId?: string;
 }
 
-export function VoiceParticipantsGrid({ hostId }: VoiceParticipantsGridProps) {
+export function VoiceParticipantsGrid({ hostId, sessionId }: VoiceParticipantsGridProps) {
     let participants: any[] = [];
     try {
         participants = useParticipants();
@@ -49,16 +50,13 @@ export function VoiceParticipantsGrid({ hostId }: VoiceParticipantsGridProps) {
     const [nameMap, setNameMap] = useState<Record<string, { name: string; avatar?: string }>>({});
 
     useEffect(() => {
-        if (profileIds.length === 0) return;
+        if (profileIds.length === 0 || !sessionId) return;
         let cancelled = false;
         (async () => {
-            const { data } = await supabase
-                .from('profiles')
-                .select('id, full_name, nickname, avatar_url')
-                .in('id', profileIds);
+            const rows = await fetchParticipantProfilesForLiveSession(sessionId, profileIds);
             if (cancelled) return;
             const next: Record<string, { name: string; avatar?: string }> = {};
-            (data || []).forEach((row: { id: string; full_name?: string | null; nickname?: string | null; avatar_url?: string | null }) => {
+            rows.forEach((row) => {
                 const name = (row.nickname || row.full_name || 'Invitado').trim() || 'Invitado';
                 next[row.id] = { name, avatar: row.avatar_url || undefined };
             });
@@ -67,7 +65,7 @@ export function VoiceParticipantsGrid({ hostId }: VoiceParticipantsGridProps) {
         return () => {
             cancelled = true;
         };
-    }, [profileIds.join(',')]);
+    }, [sessionId, profileIds.join(',')]);
 
     if (speakerParticipants.length === 0) return null;
 

@@ -53,8 +53,12 @@ export function LoteriaSpectatorPanel({
   prizes = [],
 }: LoteriaSpectatorPanelProps) {
   const capPlayers = useMemo(
-    () => Math.max(1, Math.min(24, Number(maxPlayers) > 0 ? Number(maxPlayers) : 10)),
-    [maxPlayers]
+    () =>
+      Math.max(
+        gameMode === 'single' ? 2 : 1,
+        Math.min(24, Number(maxPlayers) > 0 ? Number(maxPlayers) : 10),
+      ),
+    [maxPlayers, gameMode],
   );
   const [failedCardImages, setFailedCardImages] = useState<Set<number>>(new Set());
   const [requestStatus, setRequestStatus] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');

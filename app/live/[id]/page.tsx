@@ -17,7 +17,7 @@ import {
     FileText, Upload, Lock, Timer, Plus, Award, BookOpen, ChevronRight, ChevronLeft, ChevronDown,
     ShoppingCart, AlertTriangle, Target, Headphones, MessageCircle, ThumbsUp, CalendarPlus,
     Presentation, ScreenShare, Hand, Smartphone, User, Maximize2, Monitor, GripVertical, Settings, History, Sparkles, AppWindow,
-    Briefcase, Megaphone,     BarChart3, AlertCircle, SlidersHorizontal
+    Briefcase, Megaphone, BarChart3, AlertCircle, SlidersHorizontal, PanelRightOpen, CircleDot,
 } from 'lucide-react';
 import {
     LiveKitRoom,
@@ -65,6 +65,7 @@ import { WallpaperUploader } from '@/components/studio/WallpaperUploader';
 import { PodcastOverlayUploader } from '@/components/studio/PodcastOverlayUploader';
 import { VideoOverlayLayer } from '@/components/live/VideoOverlayLayer';
 import type { VideoOverlayItem } from '@/lib/video-overlay-types';
+import { parsePodcastVideoOverlays } from '@/lib/video-overlay-types';
 import { AccessGateOverlay } from '@/components/live/AccessGateOverlay';
 import { HostAccessControlBar } from '@/components/live/HostAccessControlBar';
 import { HostAccessPanel } from '@/components/meeting/HostAccessPanel';
@@ -83,8 +84,14 @@ import { BingoSpectatorPanel } from '@/components/live/overlays/BingoSpectatorPa
 import { BingoFullStage } from '@/components/live/overlays/BingoFullStage';
 import { LoteriaFullStage } from '@/components/live/overlays/LoteriaFullStage';
 import { BoardVideoLayout } from '@/components/live/overlays/BoardVideoLayout';
+import {
+    RifaSorteoFullStage,
+    type RifaSorteoOverlay,
+    type RifaSorteoTicket,
+    type RifaSorteoWinRule,
+} from '@/components/live/overlays/RifaSorteoFullStage';
 import { cartonBoardKeyFromSeed, pickUniqueCartonSeed, simpleHash, isLoteriaPlayerFinished } from '@/components/live/overlays/loteriaBoardSeed';
-import { bingoBoardKeyFromSeed, pickUniqueBingoSeed, isBingoPlayerFinished } from '@/components/live/overlays/bingoBoardSeed';
+import { bingoBoardKeyFromSeed, pickUniqueBingoSeed, isBingoPlayerFinished, buildBingoRankedRows } from '@/components/live/overlays/bingoBoardSeed';
 import { formatMoney } from '@/lib/utils/format';
 import { redirectToLivePreviewAfterEnd } from '@/lib/live/postEndRedirect';
 import { resolveHlsPlaybackUrl } from '@/lib/hls/resolveHlsPlaybackUrl';
@@ -185,6 +192,8 @@ interface LiveSession {
     beneficencia_goal_mxn?: number | string | null;
     /** Barra de meta en overlay de video (host la controla) */
     beneficencia_show_goal_bar?: boolean | null;
+    /** Estudio podcast/beneficencia: logo visible para espectadores (persistido + realtime) */
+    studio_logo_url?: string | null;
 }
 interface Product { id: string; title: string; price: number; images: string[] }
 interface FloatEmoji { id: number; emoji: string; x: number }
@@ -2908,7 +2917,14 @@ function ViewerRifaTools({
 }
 
 // ── Streamer: Rifa Tools ─────────────────────────────────────────────────────
-function StreamerRifaTools({ sessionId }: { sessionId: string }) {
+function StreamerRifaTools({
+    sessionId,
+    onOpenSorteoTab,
+}: {
+    sessionId: string;
+    /** Abre herramientas → pestaña Sorteo (panel blanco con bolas / reglas / logos). */
+    onOpenSorteoTab?: () => void;
+}) {
     const FeriaBulbs = ({ count = 24 }: { count?: number }) => (
         <div className="pointer-events-none absolute inset-0 z-0 rounded-2xl overflow-hidden">
             {Array.from({ length: count }).map((_, i) => {
@@ -3709,6 +3725,20 @@ function StreamerRifaTools({ sessionId }: { sessionId: string }) {
                         </button>
                     </div>
                 </div>
+                <p className="text-[10px] text-slate-400 leading-relaxed rounded-xl border border-cyan-500/20 bg-cyan-950/20 px-3 py-2.5">
+                    <span className="font-black uppercase tracking-wide text-cyan-200/95">Sorteo al público (bolas, lista y logos):</span>{' '}
+                    arriba abre el menú desplegable <strong className="text-white">Panel de rifa</strong> (o &quot;Elegir herramienta&quot; en móvil), elige{' '}
+                    <strong className="text-white">Sorteo</strong> y luego la vista para los espectadores. El botón de abajo te lleva directo a esa pestaña.
+                </p>
+                {onOpenSorteoTab && (
+                    <button
+                        type="button"
+                        onClick={onOpenSorteoTab}
+                        className="w-full py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest border-2 border-cyan-400/50 bg-cyan-600/25 text-cyan-100 hover:bg-cyan-500/30 hover:border-cyan-300/60 transition-colors active:scale-[0.99]"
+                    >
+                        Ir a pestaña Sorteo
+                    </button>
+                )}
                 {rifaTicketsError && (
                     <div className="rounded-lg border border-amber-500/35 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-100/95 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                         <span className="min-w-0">{rifaTicketsError}</span>
@@ -3807,11 +3837,193 @@ function maxViewerGiftQtyLive(unitPrice: number, balance: number | null): number
     return Math.max(1, Math.min(cap, Math.floor(balance / u)));
 }
 
+/** Misión global (`live_sessions`): lectura pública vía `/api/live/mission` + Realtime (mismo origen que StreamerToolbar). */
+type ViewerGlobalMissionState = {
+    missionText: string | null;
+    missionGoal: number | null;
+    missionReward: string | null;
+    missionActive: boolean;
+    progress: number;
+    goal: number;
+};
+
+/** Alineado con `/api/live/mission`: no usar `=== true` (Postgres/JSON puede mandar 1 o "t"). */
+function parseMissionActivePayload(v: unknown): boolean {
+    if (v === null || v === undefined) return false;
+    if (typeof v === 'boolean') return v;
+    if (typeof v === 'number') return v === 1;
+    if (typeof v === 'string') {
+        const s = v.trim().toLowerCase();
+        return s === 'true' || s === 't' || s === '1' || s === 'yes';
+    }
+    return Boolean(v);
+}
+
+function useViewerGlobalMission(sessionId: string | undefined, enabled: boolean): ViewerGlobalMissionState {
+    const [missionText, setMissionText] = useState<string | null>(null);
+    const [missionGoal, setMissionGoal] = useState<number | null>(null);
+    const [missionReward, setMissionReward] = useState<string | null>(null);
+    const [missionActive, setMissionActive] = useState(false);
+    const [progress, setProgress] = useState(0);
+
+    useEffect(() => {
+        if (!sessionId || !enabled) return;
+        let cancelled = false;
+
+        const applyMissionJson = (j: Record<string, unknown>) => {
+            if (j.ok === false || (typeof j.error === 'string' && j.error.length > 0)) return;
+            if (j.ok !== true && !Object.prototype.hasOwnProperty.call(j, 'mission_active') && !Object.prototype.hasOwnProperty.call(j, 'mission_text')) return;
+            setMissionText(typeof j.mission_text === 'string' ? j.mission_text : null);
+            const g = j.mission_goal;
+            if (typeof g === 'number' && Number.isFinite(g)) setMissionGoal(g);
+            else if (typeof g === 'string' && Number.isFinite(Number(g))) setMissionGoal(Number(g));
+            else setMissionGoal(null);
+            setMissionReward(typeof j.mission_reward === 'string' ? j.mission_reward : null);
+            setMissionActive(parseMissionActivePayload(j.mission_active));
+        };
+
+        const loadMission = async () => {
+            try {
+                const res = await fetch(`/api/live/mission?session_id=${encodeURIComponent(sessionId)}`, { cache: 'no-store' });
+                const j = (await res.json()) as Record<string, unknown>;
+                if (!res.ok || cancelled) return;
+                applyMissionJson(j);
+            } catch {
+                /* noop */
+            }
+        };
+
+        const loadGiftsTotal = async () => {
+            try {
+                const res = await fetch(`/api/live/gifts?session_id=${encodeURIComponent(sessionId)}`, { cache: 'no-store' });
+                const d = (await res.json()) as { ok?: boolean; gifts?: { price?: number }[] };
+                if (!res.ok || cancelled || !d?.ok || !Array.isArray(d.gifts)) return;
+                const total = d.gifts.reduce((acc, g) => acc + (Number(g?.price) || 0), 0);
+                setProgress(total);
+            } catch {
+                /* noop */
+            }
+        };
+
+        void loadMission();
+        void loadGiftsTotal();
+
+        const chSession = supabaseLiveBrowser
+            .channel(`viewer-global-mission:${sessionId}`)
+            .on(
+                'postgres_changes',
+                { event: 'UPDATE', schema: 'public', table: 'live_sessions', filter: `id=eq.${sessionId}` },
+                (payload) => {
+                    const n = payload.new as Record<string, unknown>;
+                    if (typeof n.mission_text === 'string') setMissionText(n.mission_text);
+                    else if (n.mission_text === null) setMissionText(null);
+                    if (typeof n.mission_goal === 'number' && Number.isFinite(n.mission_goal)) setMissionGoal(n.mission_goal);
+                    else if (n.mission_goal === null) setMissionGoal(null);
+                    if (typeof n.mission_reward === 'string') setMissionReward(n.mission_reward);
+                    else if (n.mission_reward === null) setMissionReward(null);
+                    if (Object.prototype.hasOwnProperty.call(n, 'mission_active')) {
+                        setMissionActive(parseMissionActivePayload(n.mission_active));
+                    }
+                },
+            )
+            .subscribe();
+
+        const chGifts = supabaseLiveBrowser
+            .channel(`viewer-global-mission-gifts:${sessionId}`)
+            .on(
+                'postgres_changes',
+                {
+                    event: 'INSERT',
+                    schema: 'public',
+                    table: 'live_gift_events',
+                    filter: `session_id=eq.${sessionId}`,
+                },
+                (payload) => {
+                    const tx = payload.new as { status?: string; coins?: number };
+                    if (tx?.status === 'ok') {
+                        setProgress((p) => p + (tx.coins || 0));
+                    }
+                },
+            )
+            .subscribe();
+
+        const pollMs = 8000;
+        const pollId = window.setInterval(() => {
+            void loadMission();
+            void loadGiftsTotal();
+        }, pollMs);
+
+        return () => {
+            cancelled = true;
+            supabaseLiveBrowser.removeChannel(chSession);
+            supabaseLiveBrowser.removeChannel(chGifts);
+            window.clearInterval(pollId);
+        };
+    }, [sessionId, enabled]);
+
+    const goal = Math.max(1, missionGoal != null && missionGoal > 0 ? missionGoal : 5000);
+    return { missionText, missionGoal, missionReward, missionActive, progress, goal };
+}
+
+function ViewerMissionVideoOverlay({
+    enabled,
+    mission,
+}: {
+    enabled: boolean;
+    mission: ViewerGlobalMissionState;
+}) {
+    if (!enabled || !mission.missionActive) return null;
+    const pct = Math.min(100, (mission.progress / mission.goal) * 100);
+    const remaining = Math.max(0, mission.goal - mission.progress);
+    const desc =
+        [mission.missionText?.trim(), mission.missionReward?.trim() ? `🎁 ${mission.missionReward.trim()}` : '']
+            .filter(Boolean)
+            .join(' ') || 'Misión comunitaria — apoya con GoCoins';
+
+    return (
+        <div
+            className="pointer-events-none absolute left-2 right-2 top-[4.75rem] z-[85] mx-auto max-w-[min(100%,520px)] rounded-xl border border-white/15 bg-gradient-to-br from-purple-950/95 via-black/80 to-cyan-950/90 px-3 py-2 shadow-[0_8px_32px_rgba(0,0,0,0.45)] backdrop-blur-md sm:left-3 sm:right-3 sm:top-4 sm:mx-0 sm:max-w-none"
+            role="status"
+            aria-live="polite"
+        >
+            <div className="flex items-start gap-2">
+                <Trophy className="mt-0.5 h-4 w-4 shrink-0 text-yellow-400" aria-hidden />
+                <div className="min-w-0 flex-1">
+                    <p className="text-[10px] font-black uppercase tracking-widest text-white/90">Misión global</p>
+                    <p className="mt-0.5 line-clamp-3 text-[10px] leading-snug text-gray-200">{desc}</p>
+                    <div className="mt-2 h-2 w-full overflow-hidden rounded-full border border-white/10 bg-black/50">
+                        <div
+                            className="h-full rounded-full bg-gradient-to-r from-purple-500 via-cyan-500 to-emerald-500 transition-[width] duration-500"
+                            style={{ width: `${pct}%` }}
+                        />
+                    </div>
+                    <div className="mt-1 flex items-center justify-between gap-2 text-[9px] font-bold tabular-nums text-white/85">
+                        <span className="text-cyan-300">{mission.progress.toLocaleString('es-MX')} GC</span>
+                        <span className="text-white/50">/ {mission.goal.toLocaleString('es-MX')} GC</span>
+                    </div>
+                    <p className="mt-0.5 text-center text-[8px] font-medium italic text-gray-500">
+                        Faltan {remaining.toLocaleString('es-MX')} GC para la meta
+                    </p>
+                </div>
+            </div>
+        </div>
+    );
+}
+
 // ── Viewer: Venta Live / Streamer Tools ──────────────────────────────────────
-function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }: {
+function ViewerVentaStreamerTools({
+    products,
+    sessionId,
+    eventType,
+    onCheckout,
+    globalMission,
+}: {
     products: { id: string; title: string; price: number; images: string[] }[];
-    sessionId: string; eventType: string;
+    sessionId: string;
+    eventType: string;
     onCheckout: (item: { id?: string; giftId?: string; name: string; price: number; description?: string; link?: string; emoji?: string; isGift?: boolean }) => void;
+    /** Cuando el padre sincroniza misión (streamer/podcast espectador), respeta activación y textos de BD. */
+    globalMission?: ViewerGlobalMissionState | null;
 }) {
     const [cartCount, setCartCount] = useState(0);
     const [missionProgress, setMissionProgress] = useState(0);
@@ -3825,9 +4037,20 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
     const [giftMessage, setGiftMessage] = useState('');
     const [giftCatalog, setGiftCatalog] = useState<{ id: string; name: string; emoji: string; price_coins: number }[]>([]);
     const [giftCatalogLoading, setGiftCatalogLoading] = useState(true);
-    const missionGoal = eventType === 'beneficencia'
-        ? (beneficenciaGoalMxn && beneficenciaGoalMxn > 0 ? beneficenciaGoalMxn : 5000)
-        : 5000;
+    const usesSyncedMission =
+        (eventType === 'streamer' || eventType === 'podcast') && globalMission != null;
+    const showGiftMissionCard =
+        eventType === 'beneficencia' || !usesSyncedMission || Boolean(globalMission?.missionActive);
+    const displayMissionProgress =
+        usesSyncedMission && globalMission ? globalMission.progress : missionProgress;
+    const resolvedMissionGoal =
+        eventType === 'beneficencia'
+            ? beneficenciaGoalMxn && beneficenciaGoalMxn > 0
+                ? beneficenciaGoalMxn
+                : 5000
+            : usesSyncedMission && globalMission
+              ? globalMission.goal
+              : 5000;
     const isGiftLiveMode = eventType === 'streamer' || eventType === 'podcast' || eventType === 'beneficencia' || eventType === 'rifa';
 
     const fetchBalance = useCallback(async () => {
@@ -3862,28 +4085,53 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
 
     useEffect(() => {
         if (!sessionId) return;
-        
+
+        let cancelled = false;
+
+        const applyGiftsPayload = (data: unknown) => {
+            const d = data as { ok?: boolean; gifts?: { price?: number }[] } | null;
+            if (!d?.ok || !Array.isArray(d.gifts)) return;
+            const total = d.gifts.reduce((acc, g) => acc + (Number(g?.price) || 0), 0);
+            setMissionProgress(total);
+        };
+
+        const loadGiftsTotal = async () => {
+            try {
+                const res = await fetch(`/api/live/gifts?session_id=${encodeURIComponent(sessionId)}`, { cache: 'no-store' });
+                if (!res.ok || cancelled) return;
+                applyGiftsPayload(await res.json());
+            } catch {
+                /* noop */
+            }
+        };
+
+        const loadBeneficenciaGoal = async () => {
+            if (eventType !== 'beneficencia') return;
+            try {
+                const r = await fetch(
+                    `/api/live/beneficencia-session?session_id=${encodeURIComponent(sessionId)}`,
+                    { cache: 'no-store' }
+                );
+                if (!r.ok || cancelled) return;
+                const data = (await r.json()) as { beneficencia_goal_mxn?: unknown };
+                if (cancelled) return;
+                const raw = data.beneficencia_goal_mxn;
+                const g = raw != null && raw !== '' ? Number(raw) : NaN;
+                if (Number.isFinite(g) && g > 0) setBeneficenciaGoalMxn(g);
+            } catch {
+                /* noop */
+            }
+        };
+
         if (isGiftLiveMode) {
-            Promise.all([
-                fetch(`/api/live/gifts?session_id=${sessionId}`).then(res => res.json()).catch(() => null),
-                eventType === 'beneficencia'
-                    ? supabaseLive.from('live_sessions').select('beneficencia_goal_mxn').eq('id', sessionId).maybeSingle()
-                    : Promise.resolve({ data: null } as any),
-            ]).then(([data, sessionData]) => {
-                if (data?.ok) {
-                    const total = data.gifts.reduce((acc: number, g: any) => acc + g.price, 0);
-                    setMissionProgress(total);
-                }
-                if (eventType === 'beneficencia') {
-                    const g = Number(sessionData?.data?.beneficencia_goal_mxn ?? NaN);
-                    if (Number.isFinite(g) && g > 0) setBeneficenciaGoalMxn(g);
-                }
-            });
+            void loadGiftsTotal();
+            if (eventType === 'beneficencia') void loadBeneficenciaGoal();
         }
 
         fetchBalance();
 
-        const channel = supabaseLive
+        /** Mismo cliente que CAUSA / proyecto Live con JWT en navegador (supabaseLive sin sesión fallaba en móvil). */
+        const channel = supabaseLiveBrowser
             .channel(`viewer-gifts-${sessionId}`)
             .on('postgres_changes', {
                 event: 'INSERT',
@@ -3891,7 +4139,7 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
                 table: 'live_gift_events',
                 filter: `session_id=eq.${sessionId}`
             }, (payload) => {
-                const tx = payload.new as any;
+                const tx = payload.new as { status?: string; coins?: number };
                 if (tx?.status === 'ok' && isGiftLiveMode) {
                     setMissionProgress(prev => prev + (tx.coins || 0));
                     setMetaFlash(true);
@@ -3901,19 +4149,35 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
             .subscribe();
 
         const goalChannel = eventType === 'beneficencia'
-            ? supabaseLive
+            ? supabaseLiveBrowser
                 .channel(`benef-goal-viewer:${sessionId}`)
                 .on(
                     'postgres_changes',
                     { event: 'UPDATE', schema: 'public', table: 'live_sessions', filter: `id=eq.${sessionId}` },
                     (payload) => {
-                        const n = payload.new as any;
+                        const n = payload.new as { beneficencia_goal_mxn?: unknown };
                         const g = Number(n?.beneficencia_goal_mxn ?? NaN);
                         if (Number.isFinite(g) && g > 0) setBeneficenciaGoalMxn(g);
                     }
                 )
                 .subscribe()
             : null;
+
+        const pollMs = 6500;
+        const pollId =
+            isGiftLiveMode
+                ? window.setInterval(() => {
+                      void loadGiftsTotal();
+                      if (eventType === 'beneficencia') void loadBeneficenciaGoal();
+                  }, pollMs)
+                : 0;
+
+        const onVisibility = () => {
+            if (document.visibilityState !== 'visible' || !isGiftLiveMode) return;
+            void loadGiftsTotal();
+            if (eventType === 'beneficencia') void loadBeneficenciaGoal();
+        };
+        document.addEventListener('visibilitychange', onVisibility);
 
         setGiftCatalogLoading(true);
         fetch('/api/live/gift-catalog', { cache: 'no-store' })
@@ -3926,8 +4190,11 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
             .finally(() => setGiftCatalogLoading(false));
 
         return () => {
-            supabaseLive.removeChannel(channel);
-            if (goalChannel) supabaseLive.removeChannel(goalChannel);
+            cancelled = true;
+            supabaseLiveBrowser.removeChannel(channel);
+            if (goalChannel) supabaseLiveBrowser.removeChannel(goalChannel);
+            if (pollId) window.clearInterval(pollId);
+            document.removeEventListener('visibilitychange', onVisibility);
         };
     }, [sessionId, eventType, isGiftLiveMode]);
 
@@ -3950,17 +4217,18 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
             {/* Mission Bar (Streamer / Podcast radio) o CTA de apoyo (resto de lives) */}
             {eventType !== 'rifa' && (
                 isGiftLiveMode ? (
+                    showGiftMissionCard ? (
                     <motion.div 
                         initial={false}
                         animate={{ 
                             boxShadow: metaFlash 
-                                ? (eventType === 'beneficencia' ? '0 0 36px rgba(255,60,60,0.45), 0 0 60px rgba(100,200,255,0.15)' : '0 0 40px rgba(244,63,94,0.45)')
-                                : (eventType === 'beneficencia' ? ['0 0 12px rgba(255,40,40,0.12)', '0 0 22px rgba(80,200,255,0.12)', '0 0 12px rgba(255,40,40,0.12)'] : '0 0 0px rgba(0,0,0,0)'),
-                            borderColor: metaFlash ? (eventType === 'beneficencia' ? 'rgba(255,255,255,0.35)' : 'rgba(244,63,94,0.8)') : (eventType === 'beneficencia' ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.05)')
+                                ? (eventType === 'beneficencia' ? '0 0 22px rgba(251,113,133,0.28), 0 0 36px rgba(45,212,191,0.08)' : '0 0 40px rgba(244,63,94,0.45)')
+                                : (eventType === 'beneficencia' ? ['0 0 10px rgba(244,63,94,0.10)', '0 0 18px rgba(45,212,191,0.08)', '0 0 10px rgba(244,63,94,0.10)'] : '0 0 0px rgba(0,0,0,0)'),
+                            borderColor: metaFlash ? (eventType === 'beneficencia' ? 'rgba(255,255,255,0.22)' : 'rgba(244,63,94,0.8)') : (eventType === 'beneficencia' ? 'rgba(255,255,255,0.09)' : 'rgba(255,255,255,0.05)')
                         }}
                         transition={{ 
-                            boxShadow: { duration: metaFlash ? 0.2 : 3.2, repeat: metaFlash ? 0 : Infinity, ease: "easeInOut" },
-                            borderColor: { duration: 0.5 }
+                            boxShadow: { duration: metaFlash ? 0.26 : 5.5, repeat: metaFlash ? 0 : Infinity, ease: 'easeInOut' },
+                            borderColor: { duration: 0.4 }
                         }}
                         className={`rounded-xl relative overflow-hidden group shadow-2xl ${eventType === 'beneficencia' ? '' : 'p-3 border bg-gradient-to-br from-rose-900/90 to-rose-950/95 backdrop-blur-md'}`}
                     >
@@ -3968,43 +4236,51 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
                             <>
                                 <motion.div
                                     aria-hidden
-                                    className="absolute inset-0 scale-[1.25] origin-center"
+                                    className="absolute inset-0 rounded-xl"
                                     style={{
                                         background:
-                                            'conic-gradient(from 0deg, #ff1a1a, #fffc00, #00ff66, #00e5ff, #7c3bff, #ff00aa, #ff1a1a)',
+                                            'linear-gradient(118deg, rgba(251,113,133,0.42), rgba(192,132,252,0.32), rgba(45,212,191,0.34), rgba(251,113,133,0.42))',
+                                        backgroundSize: '240% 240%',
                                     }}
-                                    animate={{ rotate: 360 }}
-                                    transition={{ duration: metaFlash ? 2 : 5.5, repeat: Infinity, ease: 'linear' }}
+                                    animate={{
+                                        backgroundPosition: metaFlash ? ['38% 42%', '62% 58%', '38% 42%'] : ['0% 48%', '100% 52%', '0% 48%'],
+                                    }}
+                                    transition={{
+                                        duration: metaFlash ? 1.1 : 14,
+                                        repeat: Infinity,
+                                        ease: 'easeInOut',
+                                    }}
                                 />
                                 <div className="absolute inset-[2px] rounded-[10px] bg-gradient-to-br from-red-950/98 via-red-900/96 to-zinc-950/98 backdrop-blur-md z-[1] border border-white/10" />
                             </>
                         )}
-                        {/* Background Ambient Glow */}
                         {eventType === 'beneficencia' && (
                             <motion.div 
-                                animate={{ opacity: [0.2, 0.42, 0.2] }}
-                                transition={{ duration: 3.5, repeat: Infinity }}
-                                className="absolute -inset-2 z-[1] bg-gradient-to-r from-red-600/15 via-white/5 to-cyan-500/10 blur-3xl pointer-events-none" 
+                                animate={{ opacity: [0.08, 0.18, 0.08] }}
+                                transition={{ duration: 6, repeat: Infinity, ease: 'easeInOut' }}
+                                className="absolute inset-0 z-[1] bg-gradient-to-r from-rose-500/10 via-transparent to-teal-400/8 blur-2xl pointer-events-none" 
                             />
                         )}
 
                         <div className={`relative z-10 ${eventType === 'beneficencia' ? 'p-3' : ''}`}>
                         <h4 className="text-white text-xs font-bold flex items-center gap-2 mb-2 relative z-10 drop-shadow-sm">
                             <motion.div
-                                animate={eventType === 'beneficencia' ? { scale: [1, 1.15, 1], filter: ['drop-shadow(0 0 2px rgba(255,255,255,0.35))', 'drop-shadow(0 0 10px rgba(255,80,80,0.65))', 'drop-shadow(0 0 2px rgba(255,255,255,0.35))'] } : {}}
-                                transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
+                                animate={eventType === 'beneficencia' ? { scale: [1, 1.05, 1], filter: ['drop-shadow(0 0 2px rgba(255,255,255,0.2))', 'drop-shadow(0 0 6px rgba(251,113,133,0.35))', 'drop-shadow(0 0 2px rgba(255,255,255,0.2))'] } : {}}
+                                transition={{ duration: 3.2, repeat: Infinity, ease: 'easeInOut' }}
                             >
                                 <Heart className={`w-3.5 h-3.5 ${eventType === 'beneficencia' ? 'text-white fill-white/90' : 'text-cyan-400'}`} />
                             </motion.div>
                             <span className={eventType === 'beneficencia' ? 'text-white tracking-wide' : ''}>
-                                {eventType === 'beneficencia' ? 'META BENÉFICA EN VIVO' : 'Misión Comunitaria'}
+                                {eventType === 'beneficencia' ? 'META BENÉFICA EN VIVO' : usesSyncedMission ? 'Misión Global' : 'Misión Comunitaria'}
                             </span>
                         </h4>
 
                         <p className={`text-[10px] mb-2 leading-tight relative z-10 ${eventType === 'beneficencia' ? 'text-white/65' : 'text-gray-400'}`}>
                             {eventType === 'beneficencia'
                                 ? 'Tu apoyo transforma vidas. ¡Cada donación nos acerca más!'
-                                : 'Si llegamos a $5,000 → ¡Sorteo exclusivo!'}
+                                : usesSyncedMission && globalMission?.missionText?.trim()
+                                  ? `${globalMission.missionText.trim()}${globalMission.missionReward?.trim() ? ` 🎁 ${globalMission.missionReward.trim()}` : ''}`
+                                  : 'Si llegamos a $5,000 → ¡Sorteo exclusivo!'}
                         </p>
 
                         <div className={`relative w-full h-4 rounded-full overflow-hidden shadow-inner ${eventType === 'beneficencia' ? 'bg-black/55 border border-white/15' : 'bg-black/50 border border-white/10'}`}>
@@ -4012,21 +4288,21 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
                             <motion.div
                                 className={`h-full rounded-full relative overflow-hidden ${eventType === 'beneficencia' ? '' : 'bg-gradient-to-r from-cyan-500 to-emerald-500'}`}
                                 initial={{ width: 0 }}
-                                animate={{ width: `${Math.min(100, (missionProgress / missionGoal) * 100)}%` }}
-                                transition={{ type: 'spring', stiffness: 50, damping: 15 }}
+                                animate={{ width: `${Math.min(100, (displayMissionProgress / resolvedMissionGoal) * 100)}%` }}
+                                transition={{ type: 'spring', stiffness: 42, damping: 18 }}
                             >
                                 {eventType === 'beneficencia' ? (
                                     <>
-                                        <div className="absolute inset-0 bg-gradient-to-r from-red-800 via-red-500 to-white" />
+                                        <div className="absolute inset-0 bg-gradient-to-r from-rose-900 via-rose-500 to-amber-50/95" />
                                         <motion.div
-                                            className="absolute inset-0 opacity-90"
+                                            className="absolute inset-0 opacity-[0.5]"
                                             style={{
                                                 background:
-                                                    'linear-gradient(90deg, transparent, rgba(255,0,80,0.85), rgba(0,255,180,0.65), rgba(100,150,255,0.75), transparent)',
-                                                backgroundSize: '220% 100%',
+                                                    'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.2) 50%, transparent 100%)',
+                                                backgroundSize: '170% 100%',
                                             }}
-                                            animate={{ backgroundPosition: ['0% 0%', '200% 0%'] }}
-                                            transition={{ duration: 2.4, repeat: Infinity, ease: 'linear' }}
+                                            animate={{ backgroundPosition: ['0% 0%', '100% 0%'] }}
+                                            transition={{ duration: 4.5, repeat: Infinity, ease: 'linear' }}
                                         />
                                     </>
                                 ) : null}
@@ -4040,14 +4316,14 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
                                         backgroundSize: '200% 100%'
                                     }}
                                     animate={{ backgroundPosition: ['200% 0%', '-200% 0%'] }}
-                                    transition={{ duration: 2.5, repeat: Infinity, ease: "linear" }}
+                                    transition={{ duration: 4.5, repeat: Infinity, ease: 'linear' }}
                                 />
                                 
                                 {/* Sparkle effect on progress head */}
                                 <motion.div 
-                                    className="absolute right-0 top-1/2 -translate-y-1/2 w-4 h-full bg-white/40 blur-md rounded-full"
-                                    animate={{ opacity: [0.2, 0.6, 0.2] }}
-                                    transition={{ duration: 1.5, repeat: Infinity }}
+                                    className="absolute right-0 top-1/2 -translate-y-1/2 w-3 h-full bg-white/28 blur-md rounded-full"
+                                    animate={{ opacity: [0.12, 0.38, 0.12], scaleY: [0.88, 1, 0.88] }}
+                                    transition={{ duration: 2.8, repeat: Infinity, ease: 'easeInOut' }}
                                 />
                             </motion.div>
                         </div>
@@ -4057,15 +4333,15 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
                             <p className="text-[11px] text-white font-black tabular-nums tracking-tight">
                                 {eventType === 'beneficencia' ? (
                                     <>
-                                        <span className="text-red-200">${missionProgress.toLocaleString('es-MX')}</span>
+                                        <span className="text-red-200">${displayMissionProgress.toLocaleString('es-MX')}</span>
                                         <span className="text-white/35 mx-1">/</span>
-                                        <span className="text-white/75">${missionGoal.toLocaleString('es-MX')}</span>
+                                        <span className="text-white/75">${resolvedMissionGoal.toLocaleString('es-MX')}</span>
                                     </>
                                 ) : (
                                     <>
-                                        <span className="text-cyan-300">{missionProgress.toLocaleString('es-MX')} GC</span>
+                                        <span className="text-cyan-300">{displayMissionProgress.toLocaleString('es-MX')} GC</span>
                                         <span className="text-gray-600 mx-1">/</span>
-                                        <span className="text-gray-400">{missionGoal.toLocaleString('es-MX')} GC</span>
+                                        <span className="text-gray-400">{resolvedMissionGoal.toLocaleString('es-MX')} GC</span>
                                     </>
                                 )}
                             </p>
@@ -4077,10 +4353,25 @@ function ViewerVentaStreamerTools({ products, sessionId, eventType, onCheckout }
                             <motion.div 
                                 className="absolute inset-0 z-[2] bg-white/[0.03] opacity-0 pointer-events-none group-hover:opacity-100 transition-opacity"
                                 animate={{ opacity: [0, 0.04, 0] }}
-                                transition={{ duration: 2.2, repeat: Infinity }}
+                                transition={{ duration: 4, repeat: Infinity, ease: 'easeInOut' }}
                             />
                         )}
                     </motion.div>
+                    ) : (
+                    <div className="bg-gradient-to-r from-pink-600/20 to-rose-600/10 border border-pink-500/30 rounded-xl p-3">
+                        <p className="text-pink-200 text-[11px] font-bold flex items-center gap-2">
+                            <Heart className="w-3.5 h-3.5 text-pink-400" />
+                            {eventType === 'beneficencia'
+                                ? '¡Apoya la causa! Tu donación con GoCoins marca la diferencia 💝'
+                                : '¡Apoya al creador! Envía un regalo con GoCoins 💝'}
+                        </p>
+                        <p className="text-gray-400 text-[9px] mt-0.5">
+                            {eventType === 'beneficencia'
+                                ? 'Tu donación puede mostrarse en pantalla en vivo'
+                                : 'Tu apoyo aparecerá en pantalla en vivo'}
+                        </p>
+                    </div>
+                    )
                 ) : (
                     <div className="bg-gradient-to-r from-pink-600/20 to-rose-600/10 border border-pink-500/30 rounded-xl p-3">
                         <p className="text-pink-200 text-[11px] font-bold flex items-center gap-2">
@@ -4447,7 +4738,7 @@ function ViewerBeneficenciaCausaCard({ sessionId }: { sessionId: string }) {
 }
 
 // ── Event-Specific Viewer Sidebar ────────────────────────────────────────────
-function ViewerEventSidebar({ eventType, sessionId, products, cwData, onCheckout, omitBeneficenciaCausaCard, rifaLiveSession, loteria, bingo, currentUserId, currentUserName, surfaceTone = 'dark' }: {
+function ViewerEventSidebar({ eventType, sessionId, products, cwData, onCheckout, omitBeneficenciaCausaCard, rifaLiveSession, loteria, bingo, currentUserId, currentUserName, surfaceTone = 'dark', viewerGlobalMission }: {
     eventType: string; sessionId: string;
     products: { id: string; title: string; price: number; images: string[] }[];
     cwData: { visible: boolean; name: string; price: number; description: string; link: string };
@@ -4464,6 +4755,8 @@ function ViewerEventSidebar({ eventType, sessionId, products, cwData, onCheckout
     bingo?: { showBoard: boolean; currentBall: number | null; history?: number[]; maxPlayers?: number; players?: { id: string; name: string; status: 'pending'|'approved'}[]; hostIdentity?: string; registrationOpen?: boolean; cartonSeeds?: Record<string, number>; playerMarks?: Record<string, number[]>; gameMode?: 'full' | 'lines' | 'single'; layoutMode?: HostUIState['bingoLayoutMode']; winOrder?: string[]; prizes?: GamePrize[] } | null;
     currentUserId?: string;
     currentUserName?: string;
+    /** Misión global sincronizada (solo aplica en UI para streamer/podcast espectador). */
+    viewerGlobalMission?: ViewerGlobalMissionState | null;
 }) {
     const [rifaViewerTab, setRifaViewerTab] = useState<'boletera' | 'regalos'>('boletera');
     const et = normalizeLiveEventType(eventType) || eventType;
@@ -4605,7 +4898,7 @@ function ViewerEventSidebar({ eventType, sessionId, products, cwData, onCheckout
             {/* Donaciones / tienda regalos. En rifa: montar siempre (oculto en boletera) para que /api/live/gift-catalog cargue antes de abrir la pestaña. */}
             {(et === 'podcast' || et === 'beneficencia' || et === 'streamer' || et === 'rifa') && (
                 <div className={et === 'rifa' && rifaViewerTab !== 'regalos' ? 'hidden' : undefined}>
-                    <ViewerVentaStreamerTools products={products} sessionId={sessionId} eventType={et} onCheckout={onCheckout} />
+                    <ViewerVentaStreamerTools products={products} sessionId={sessionId} eventType={et} onCheckout={onCheckout} globalMission={viewerGlobalMission ?? null} />
                 </div>
             )}
         </div>
@@ -5063,13 +5356,15 @@ function LiveViewerPage() {
     const [rifaHostToolMenuOpen, setRifaHostToolMenuOpen] = useState(false);
     /** Host móvil (no rifa o rifa con controles extra): menú tipo barra web, desplegable con texto. */
     const [hostMobileLiveControlsMenuOpen, setHostMobileLiveControlsMenuOpen] = useState(false);
-    const [activeToolTab, setActiveToolTab] = useState<'chat' | 'estudio' | 'llamadas' | 'saludos' | 'causa' | 'podio' | 'donores' | 'participants' | 'qa' | 'polls' | 'setlist' | 'cameras' | 'acceso' | 'mision' | 'gifts' | 'stats' | 'rifa' | 'loteria' | 'bingo' | 'tienda' | 'marketing' | 'masterclass_tools' | 'concert_tools' | 'streamer_tools' | null>(null);
-    const [basicLiveTab, setBasicLiveTab] = useState<'chat' | 'gifts'>('chat');
+    const [activeToolTab, setActiveToolTab] = useState<'chat' | 'estudio' | 'llamadas' | 'saludos' | 'causa' | 'podio' | 'donores' | 'participants' | 'qa' | 'polls' | 'setlist' | 'cameras' | 'acceso' | 'mision' | 'gifts' | 'stats' | 'rifa' | 'loteria' | 'bingo' | 'sorteo' | 'tienda' | 'marketing' | 'masterclass_tools' | 'concert_tools' | 'streamer_tools' | null>(null);
     /** Host rifa: menú superior para elegir Rifa / Acceso / Lotería / Bingo / Estudio (sustituye barra inferior). */
     const [showWhiteboard, setShowWhiteboard] = useState(false);
     const [showPDFReader, setShowPDFReader] = useState(false);
     const [subtitlesActive, setSubtitlesActive] = useState(false);
     const [slideModeOn, setSlideModeOn] = useState(false);
+    /** Pantallas menores a lg: panel derecho (Chat / Masterclass…) plegable para no tapar el vídeo en horizontal. */
+    const [meetingNarrowSidebarOpen, setMeetingNarrowSidebarOpen] = useState(false);
+    const [isMeetingNarrowViewport, setIsMeetingNarrowViewport] = useState(false);
     const [annotationsActive, setAnnotationsActive] = useState(false);
     const [currentSlideImageUrl, setCurrentSlideImageUrl] = useState<string | null>(null);
     const [activeCameraId, setActiveCameraId] = useState<string | null>(null);
@@ -5101,6 +5396,7 @@ function LiveViewerPage() {
     const [hlsReady, setHlsReady] = useState(false);
     const [hlsPlaybackReady, setHlsPlaybackReady] = useState(false);
     const ytConfigSyncTimerRef = useRef<NodeJS.Timeout | null>(null);
+    const radioStudioSyncTimerRef = useRef<NodeJS.Timeout | null>(null);
 
     // PDF State for sync
     const [pdfUrl, setPdfUrl] = useState<string | null>(null);
@@ -5166,6 +5462,11 @@ function LiveViewerPage() {
         bingoLayoutMode: 'sidebar',
         bingoWinOrder: [],
         bingoPrizes: [],
+        rifaSorteoWinRule: 'last',
+        rifaSorteoHistory: [],
+        rifaSorteoCurrentBall: null,
+        rifaSorteoLayoutMode: 'sidebar',
+        rifaSorteoOverlays: [],
         podcastVideoOverlays: [],
         hostCameraOn: true,
         cameraWallpaperEnabled: true,
@@ -5201,6 +5502,17 @@ function LiveViewerPage() {
     const [bingoWinOrder, setBingoWinOrder] = useState<string[]>([]);
     const [bingoPrizes, setBingoPrizes] = useState<GamePrize[]>([]);
     const isBingoTabActive = activeToolTab === 'bingo';
+
+    /** Rifa: sorteo con boletos vendidos (panel blanco tipo bingo) */
+    const [rifaSorteoWinRule, setRifaSorteoWinRule] = useState<RifaSorteoWinRule>('last');
+    const [rifaSorteoHistory, setRifaSorteoHistory] = useState<number[]>([]);
+    const [rifaSorteoLayoutMode, setRifaSorteoLayoutMode] = useState<
+        'sidebar' | 'board-fullscreen-video-pip' | 'video-fullscreen-board-pip' | 'board-only' | 'video-only'
+    >('sidebar');
+    const [rifaSorteoOverlays, setRifaSorteoOverlays] = useState<RifaSorteoOverlay[]>([]);
+    const [rifaSorteoTickets, setRifaSorteoTickets] = useState<RifaSorteoTicket[]>([]);
+    const rifaSorteoCurrentBall =
+        rifaSorteoHistory.length > 0 ? rifaSorteoHistory[rifaSorteoHistory.length - 1]! : null;
 
     /** Espectador pide otro cartón: solo si está aprobado y la partida aún no ha empezado (sin carta ni historial). */
     const handleLoteriaRerollCarton = useCallback((userId: string) => {
@@ -5243,6 +5555,9 @@ function LiveViewerPage() {
                 (loteriaHistory?.length ?? 0) > 0;
             if (!gameStarted && (mode === 'single' || loteriaGameMode === 'single')) {
                 setLoteriaPlayerMarks({});
+            }
+            if (mode === 'single') {
+                setLoteriaMaxPlayers((prev) => Math.max(2, prev));
             }
             setLoteriaGameMode(mode);
         },
@@ -5329,6 +5644,9 @@ function LiveViewerPage() {
             if (!gameStarted && (mode === 'single' || bingoGameMode === 'single')) {
                 setBingoPlayerMarks({});
             }
+            if (mode === 'single') {
+                setBingoMaxPlayers((prev) => Math.max(2, prev));
+            }
             setBingoGameMode(mode);
         },
         [bingoCurrentBall, bingoHistory, bingoGameMode]
@@ -5372,6 +5690,53 @@ function LiveViewerPage() {
         }, 6500);
     }, []);
 
+    const handleRifaSorteoDrawBall = useCallback(() => {
+        setRifaSorteoHistory((hist) => {
+            const drawn = new Set(hist);
+            const pool = rifaSorteoTickets.filter((t) => t.ticket_number > 0 && !drawn.has(t.ticket_number));
+            if (pool.length === 0) return hist;
+            const pick = pool[Math.floor(Math.random() * pool.length)]!.ticket_number;
+            return [...hist, pick];
+        });
+    }, [rifaSorteoTickets]);
+
+    const handleRifaSorteoReset = useCallback(() => {
+        setRifaSorteoHistory([]);
+    }, []);
+
+    const handleRifaSorteoAddOverlayFromFile = useCallback(
+        async (file: File) => {
+            const { data: authData } = await supabase.auth.getSession();
+            const token = authData?.session?.access_token;
+            if (!token) {
+                alert('Inicia sesión para subir imágenes.');
+                return;
+            }
+            const formData = new FormData();
+            formData.append('file', file);
+            formData.append('sessionId', sessionId);
+            const res = await fetch('/api/live/upload-resource', {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${token}` },
+                body: formData,
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                alert(typeof data?.error === 'string' ? data.error : 'No se pudo subir la imagen');
+                return;
+            }
+            const u = String(data.url || '').trim();
+            if (!u) {
+                alert('La subida no devolvió URL.');
+                return;
+            }
+            setRifaSorteoOverlays((prev) =>
+                [...prev, { id: `rifa-overlay-${Date.now()}`, url: u, xPct: 4, yPct: 6, wPct: 20 }].slice(-8),
+            );
+        },
+        [sessionId],
+    );
+
     // Mostrar cartas / inscripciones solo cuando el host está en la pestaña Lotería.
     useEffect(() => {
         const hostOwnsStream = currentUserId === session?.host_id;
@@ -5384,7 +5749,19 @@ function LiveViewerPage() {
             if (bingoShowBoard) setBingoShowBoard(false);
             if (bingoRegistrationOpen) setBingoRegistrationOpen(false);
         }
-    }, [currentUserId, session?.host_id, activeToolTab, loteriaShowBoard, loteriaRegistrationOpen, bingoShowBoard, bingoRegistrationOpen]);
+        if (activeToolTab !== 'sorteo') {
+            if (rifaSorteoLayoutMode !== 'sidebar') setRifaSorteoLayoutMode('sidebar');
+        }
+    }, [
+        currentUserId,
+        session?.host_id,
+        activeToolTab,
+        loteriaShowBoard,
+        loteriaRegistrationOpen,
+        bingoShowBoard,
+        bingoRegistrationOpen,
+        rifaSorteoLayoutMode,
+    ]);
 
     // Helper: if not logged in, show login modal instead of proceeding
     const requireAuthAction = (action: () => void) => {
@@ -5470,6 +5847,10 @@ function LiveViewerPage() {
     const isPureMasterclass = isMasterclass && !isRadioStudioType;
     /** Misma lógica que `normalizeLiveEventType` (evita fallar si el API devuelve mayúsculas o guiones). */
     const isRifaSession = normalizedEventType === 'rifa';
+    /** Misma lista que la barra lateral derecha en escritorio (MasterclassToolbar, Podcast, rifa…). */
+    const hasSpecializedRightToolbar = ['masterclass', 'curso', 'concierto', 'podcast', 'streamer', 'beneficencia', 'rifa'].includes(
+        normalizedEventType || '',
+    );
     const radioToolbarVariant: PodcastToolbarVariant =
         isBeneficenciaSession ? 'beneficencia' : 'podcast';
     /** Podcast/streamer voz: menos procesamiento del navegador (evita audio “ahogado” / como silenciado en iOS) */
@@ -5479,18 +5860,105 @@ function LiveViewerPage() {
         !!session?.host_id &&
         String(currentUserId).toLowerCase() === String(session.host_id).toLowerCase();
 
-    // Live Basico (streamer): abrir siempre en Chat por defecto.
+    const viewerGlobalMissionEnabled =
+        !isOwnStream &&
+        !isMeetingType &&
+        (normalizedEventType === 'streamer' || normalizedEventType === 'podcast');
+    const viewerGlobalMission = useViewerGlobalMission(sessionId, viewerGlobalMissionEnabled);
+
+    /** "A 1 carta" exige cupo mínimo 2 jugadores (sin contar al host). Debe ir después de `isOwnStream`. */
     useEffect(() => {
-        if (isStreamer) setBasicLiveTab('chat');
-    }, [isStreamer, sessionId]);
+        if (!isOwnStream || loteriaGameMode !== 'single') return;
+        if (loteriaMaxPlayers < 2) setLoteriaMaxPlayers(2);
+    }, [isOwnStream, loteriaGameMode, loteriaMaxPlayers]);
+
+    /** Bingo "1 bola / supervivencia": mismo cupo mínimo 2 (sin contar al host). */
+    useEffect(() => {
+        if (!isOwnStream || bingoGameMode !== 'single') return;
+        if (bingoMaxPlayers < 2) setBingoMaxPlayers(2);
+    }, [isOwnStream, bingoGameMode, bingoMaxPlayers]);
 
     useEffect(() => {
-    }, [isRifaSession, isOwnStream]);
+        if (typeof window === 'undefined') return;
+        const mq = window.matchMedia('(max-width: 1023px)');
+        const apply = () => setIsMeetingNarrowViewport(mq.matches);
+        apply();
+        mq.addEventListener('change', apply);
+        return () => mq.removeEventListener('change', apply);
+    }, []);
 
-    // Bingo (full / líneas): registrar orden de llegada al objetivo para podio, tablas y vista gigante
+    useEffect(() => {
+        if (!isMeetingNarrowViewport) return;
+        if (isOwnStream) setMeetingNarrowSidebarOpen(true);
+    }, [isMeetingNarrowViewport, isOwnStream]);
+
+    useEffect(() => {
+        if (!isMeetingNarrowViewport || !meetingNarrowSidebarOpen) return;
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') setMeetingNarrowSidebarOpen(false);
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [isMeetingNarrowViewport, meetingNarrowSidebarOpen]);
+
+    useEffect(() => {
+        if (!isRifaSession || !isOwnStream || !sessionId) return;
+        let cancelled = false;
+        const load = async () => {
+            try {
+                const tRes = await fetch(`/api/live/rifa-tickets?session_id=${encodeURIComponent(sessionId)}`);
+                const tPayload = await tRes.json().catch(() => ({}));
+                if (cancelled || !tRes.ok || !Array.isArray(tPayload?.tickets)) return;
+                setRifaSorteoTickets(
+                    tPayload.tickets.map((t: { ticket_number?: unknown; buyer_name?: unknown }) => ({
+                        ticket_number: Number(t.ticket_number || 0),
+                        buyer_name: String(t.buyer_name || 'Sin nombre'),
+                    })),
+                );
+            } catch {
+                /* noop */
+            }
+        };
+        void load();
+        const id = window.setInterval(load, 4000);
+        return () => {
+            cancelled = true;
+            window.clearInterval(id);
+        };
+    }, [isRifaSession, isOwnStream, sessionId]);
+
+    // Bingo: orden de llegada (full/líneas) o ganador único en supervivencia → podio, `BingoFullStage` y broadcast
     useEffect(() => {
         if (!isOwnStream) return;
-        if (bingoGameMode === 'single') return;
+
+        if (bingoGameMode === 'single') {
+            const gameStarted = bingoCurrentBall != null || (bingoHistory?.length ?? 0) > 0;
+            if (!gameStarted) {
+                setBingoWinOrder([]);
+                return;
+            }
+            const approved = bingoPlayers
+                .filter((p) => p.status === 'approved')
+                .map((p) => ({ id: p.id, name: p.name }));
+            const drawn = [...(bingoCurrentBall != null ? [bingoCurrentBall] : []), ...(bingoHistory ?? [])];
+            const rows = buildBingoRankedRows(
+                approved,
+                bingoCartonSeeds,
+                bingoPlayerMarks,
+                'single',
+                drawn,
+                [],
+            );
+            const survivors = rows.filter((r) => !r.eliminated);
+            if (survivors.length !== 1) {
+                setBingoWinOrder((prev) => (prev.length === 0 ? prev : []));
+                return;
+            }
+            const winnerId = survivors[0].playerId;
+            setBingoWinOrder((prev) => (prev.length === 1 && prev[0] === winnerId ? prev : [winnerId]));
+            return;
+        }
+
         setBingoWinOrder((prev) => {
             const seen = new Set(prev);
             const toAdd: string[] = [];
@@ -5505,7 +5973,15 @@ function LiveViewerPage() {
             if (toAdd.length === 0) return prev;
             return [...prev, ...toAdd];
         });
-    }, [isOwnStream, bingoGameMode, bingoPlayers, bingoCartonSeeds, bingoPlayerMarks]);
+    }, [
+        isOwnStream,
+        bingoGameMode,
+        bingoPlayers,
+        bingoCartonSeeds,
+        bingoPlayerMarks,
+        bingoCurrentBall,
+        bingoHistory,
+    ]);
 
     // Lotería (full / líneas): registrar orden de llegada al objetivo para podio único
     useEffect(() => {
@@ -5699,6 +6175,64 @@ function LiveViewerPage() {
             }
         };
     }, [isOwnStream, session?.id, session?.event_type, session?.event_config, youtubeVideoId]);
+
+    // Host: recuperar logo/PNG guardados en sesión (evita estado vacío antes del primer guardado y al recargar).
+    useEffect(() => {
+        if (!isOwnStream || !isRadioStudioType || !session?.id) return;
+        setStudioLogoUrl((prev) => {
+            if (prev) return prev;
+            const sl = session.studio_logo_url;
+            return typeof sl === 'string' && sl.trim() ? sl.trim() : prev;
+        });
+        setPodcastVideoOverlays((prev) => {
+            if (prev.length) return prev;
+            const raw =
+                session.event_config && typeof session.event_config === 'object' && !Array.isArray(session.event_config)
+                    ? (session.event_config as Record<string, unknown>).podcast_video_overlays
+                    : undefined;
+            const ovp = parsePodcastVideoOverlays(raw);
+            return ovp.length ? ovp : prev;
+        });
+    }, [isOwnStream, isRadioStudioType, session?.id, session?.studio_logo_url, session?.event_config]);
+
+    // Podcast/beneficencia: persistir logo + PNG en live_sessions → realtime para espectadores (p. ej. HLS).
+    useEffect(() => {
+        if (!isOwnStream || !isRadioStudioType || !session?.id) return;
+        if (radioStudioSyncTimerRef.current) clearTimeout(radioStudioSyncTimerRef.current);
+        radioStudioSyncTimerRef.current = setTimeout(async () => {
+            const prevEc =
+                session?.event_config && typeof session.event_config === 'object' && !Array.isArray(session.event_config)
+                    ? { ...(session.event_config as Record<string, unknown>) }
+                    : {};
+            prevEc.podcast_video_overlays = podcastVideoOverlays;
+            try {
+                await supabase
+                    .from('live_sessions')
+                    .update({
+                        studio_logo_url: studioLogoUrl || null,
+                        event_config: prevEc,
+                    })
+                    .eq('id', session.id);
+                setSession((prev) =>
+                    prev
+                        ? {
+                              ...prev,
+                              studio_logo_url: studioLogoUrl || null,
+                              event_config: prevEc,
+                          }
+                        : prev,
+                );
+            } catch (e) {
+                console.warn('[Studio][Radio] No se pudo guardar logo/PNG en sesión:', e);
+            }
+        }, 450);
+        return () => {
+            if (radioStudioSyncTimerRef.current) {
+                clearTimeout(radioStudioSyncTimerRef.current);
+                radioStudioSyncTimerRef.current = null;
+            }
+        };
+    }, [isOwnStream, isRadioStudioType, session?.id, session?.event_config, studioLogoUrl, podcastVideoOverlays]);
 
     // ── Mobile viewport height fix (--app-height) ──
     // Prevents iOS 100vh clipping when URL bar appears/disappears or keyboard opens
@@ -7180,7 +7714,7 @@ function LiveViewerPage() {
 
     const isBusinessSession = !!session?.business_profile_id;
     const rifaHostModeTabIds = [
-        'rifa', 'acceso', 'loteria', 'bingo', 'estudio',
+        'rifa', 'acceso', 'loteria', 'bingo', 'sorteo', 'estudio',
         ...(isBusinessSession ? ['tienda' as const, 'marketing' as const] : [])
     ];
     type RifaHostModeTabId = typeof rifaHostModeTabIds[number];
@@ -7189,6 +7723,7 @@ function LiveViewerPage() {
         acceso: 'Acceso',
         loteria: 'Lotería',
         bingo: 'Bingo',
+        sorteo: 'Sorteo',
         estudio: 'Estudio',
         tienda: 'Mi Tienda',
         marketing: 'Marketing'
@@ -7225,37 +7760,25 @@ function LiveViewerPage() {
                     )}
                 </button>
 
-                {/* Speaker Request / Hand Raise Button */}
-                {!isOwnStream && (
+                {/* Micrófono solo si ya fue aprobado como speaker (oculta mano / pedir voz en chat — no funcional para la mayoría de espectadores) */}
+                {!isOwnStream && isSpeaker && (
                     <button 
                         type="button"
                         onClick={() => {
-                            if (isSpeaker) setIsMicOn((m) => !m);
-                            else void handleVoiceRequest();
+                            setIsMicOn((m) => !m);
                         }}
-                        disabled={requestingVoice || speakerStatus === 'requested'}
+                        disabled={false}
                         className={`flex-shrink-0 p-2.5 rounded-xl transition-all active:scale-95 touch-manipulation relative
-                            ${isSpeaker
-                                ? isMicOn
-                                    ? 'bg-green-500 text-white shadow-[0_0_15px_rgba(34,197,94,0.4)]'
-                                    : 'bg-red-600 text-white shadow-[0_0_12px_rgba(239,68,68,0.35)]'
-                                : speakerStatus === 'requested'
-                                  ? 'bg-blue-500 text-white animate-pulse'
-                                  : 'bg-gray-700 text-gray-400 hover:text-white'}`}
+                            ${isMicOn
+                                ? 'bg-green-500 text-white shadow-[0_0_15px_rgba(34,197,94,0.4)]'
+                                : 'bg-red-600 text-white shadow-[0_0_12px_rgba(239,68,68,0.35)]'}`}
                         title={
-                            isSpeaker
-                                ? isMicOn
-                                    ? 'Silenciar tu micrófono (el live deja de escucharte)'
-                                    : 'Activar tu micrófono'
-                                : speakerStatus === 'requested'
-                                  ? 'Solicitud pendiente'
-                                  : 'Pedir hablar (voz)'
+                            isMicOn
+                                ? 'Silenciar tu micrófono (el live deja de escucharte)'
+                                : 'Activar tu micrófono'
                         }
                     >
-                        {isSpeaker ? (isMicOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />) : <Hand className="w-4 h-4" />}
-                        {speakerStatus === 'requested' && !isSpeaker && (
-                            <div className="absolute -top-1 -right-1 h-3 w-3 rounded-full border-2 border-gray-800 bg-blue-500" />
-                        )}
+                        {isMicOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
                     </button>
                 )}
 
@@ -7401,9 +7924,6 @@ function LiveViewerPage() {
         );
     });
 
-    // Overlay compacto para que el host vea chat sobre el video (como antes).
-    const videoChatOverlayMessages = messages.slice(-4);
-
     const isSubastasLive = session?.event_type === 'curso';
     const resolvedEventType = normalizedEventType || (session?.event_type || '');
     const floatEmojisEl = floatEmojis.map(r => (
@@ -7480,9 +8000,30 @@ function LiveViewerPage() {
         ? cameraDisplayModeOverride
         : (remoteHostState.cameraDisplayMode ?? null);
     const mainVideoObjectFit = liveMainVideoObjectFit(effectiveCameraDisplayMode, isMobile);
+    /** WebRTC: capa PNG en LiveVideo. HLS: `podcastPngLayerOnHls`. Si publishData falla, usar `event_config` en sesión (realtime). */
+    const overlaysPersistedInSession = parsePodcastVideoOverlays(
+        session?.event_config && typeof session.event_config === 'object' && !Array.isArray(session.event_config)
+            ? (session.event_config as Record<string, unknown>).podcast_video_overlays
+            : undefined,
+    );
+    const remoteOv = remoteHostState.podcastVideoOverlays ?? [];
+    const podcastOverlaysSynced = isOwnStream
+        ? podcastVideoOverlays
+        : remoteOv.length > 0
+          ? remoteOv
+          : overlaysPersistedInSession;
+    const podcastPngLayerOnHls =
+        isRadioStudioType && podcastOverlaysSynced.length > 0 ? (
+            <VideoOverlayLayer overlays={podcastOverlaysSynced} editable={false} />
+        ) : null;
+    const effectiveViewerStudioLogo =
+        remoteHostState.studioLogoUrl ??
+        (typeof session?.studio_logo_url === 'string' && session.studio_logo_url.trim()
+            ? session.studio_logo_url.trim()
+            : null);
     const liveVideo = useDirectHLS ? (
         // HLS Player — estilo YouTube, con buffer y sin freezes
-        <div className="absolute inset-0 min-h-0 min-w-0">
+        <div className="absolute inset-0 min-h-0 min-w-0 relative">
             <HLSPlayer
                 src={hlsUrl!}
                 className="w-full h-full"
@@ -7492,6 +8033,7 @@ function LiveViewerPage() {
                 hideUnmuteButton={hlsHideUnmuteForRadioViewer}
                 onPlaying={() => setHlsPlaybackReady(true)}
             />
+            {podcastPngLayerOnHls}
             {!hlsPlaybackReady && (
                 <div className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-black gap-4 pointer-events-none">
                     <div className="flex items-center gap-2">
@@ -7506,7 +8048,7 @@ function LiveViewerPage() {
         </div>
     ) : useCDN ? (
         // Egress HLS — auto-activated at 30+ viewers, served via Cloudflare CDN
-        <div className="absolute inset-0 min-h-0 min-w-0">
+        <div className="absolute inset-0 min-h-0 min-w-0 relative">
             <HLSPlayer
                 src={egressHlsUrl!}
                 className="w-full h-full"
@@ -7516,6 +8058,7 @@ function LiveViewerPage() {
                 hideUnmuteButton={hlsHideUnmuteForRadioViewer}
                 onPlaying={() => setHlsPlaybackReady(true)}
             />
+            {podcastPngLayerOnHls}
             {!hlsPlaybackReady && (
                 <div className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-black gap-4 pointer-events-none">
                     <div className="flex items-center gap-2">
@@ -7527,7 +8070,7 @@ function LiveViewerPage() {
                     </div>
                 </div>
             )}
-            <div className="absolute top-2 right-2 z-20 bg-black/60 backdrop-blur-sm text-green-400 text-[10px] font-mono px-2 py-0.5 rounded-full">
+            <div className="absolute top-2 right-2 z-[35] bg-black/60 backdrop-blur-sm text-green-400 text-[10px] font-mono px-2 py-0.5 rounded-full">
                 CDN
             </div>
         </div>
@@ -7565,9 +8108,7 @@ function LiveViewerPage() {
             isMobile={isMobile ?? undefined}
             activeCameraIdentity={isOwnStream ? activeCameraId : (remoteHostState.activeCameraIdentity ?? null)}
             hostProfileUserId={session?.host_id ?? null}
-            podcastVideoOverlays={
-                isOwnStream ? podcastVideoOverlays : (remoteHostState.podcastVideoOverlays ?? [])
-            }
+            podcastVideoOverlays={podcastOverlaysSynced}
             onPodcastVideoOverlaysChange={isOwnStream ? setPodcastVideoOverlays : undefined}
         />
     );
@@ -7579,7 +8120,7 @@ function LiveViewerPage() {
             isOwnStream={isOwnStream}
             viewerCount={session?.viewer_count || 0}
             audioStream={localAudioStream}
-            studioLogoUrl={isOwnStream ? studioLogoUrl : remoteHostState.studioLogoUrl ?? null}
+            studioLogoUrl={isOwnStream ? studioLogoUrl : effectiveViewerStudioLogo}
             studioVariant={isBeneficenciaSession ? 'beneficencia' : 'podcast'}
             sessionId={isBeneficenciaSession ? sessionId : undefined}
             showBeneficenciaGoalBar={
@@ -7656,7 +8197,57 @@ function LiveViewerPage() {
         ? (activeToolTab === 'bingo' && bingoEffectiveLayoutMode !== 'sidebar') 
         : (bingoEffectiveLayoutMode !== 'sidebar');
 
-    const finalLiveVideo = (session?.event_type === 'rifa' && isBingoStageActive) ? (
+    const rifaSorteoEffectiveLayoutMode = isOwnStream
+        ? rifaSorteoLayoutMode
+        : (remoteHostState.rifaSorteoLayoutMode || 'sidebar');
+    const rifaSorteoEffectiveHistory = isOwnStream
+        ? rifaSorteoHistory
+        : (remoteHostState.rifaSorteoHistory ?? []);
+    const rifaSorteoEffectiveWinRule: RifaSorteoWinRule =
+        isOwnStream
+            ? rifaSorteoWinRule
+            : remoteHostState.rifaSorteoWinRule === 'first' ||
+                remoteHostState.rifaSorteoWinRule === 'third' ||
+                remoteHostState.rifaSorteoWinRule === 'last'
+              ? remoteHostState.rifaSorteoWinRule
+              : 'last';
+    const rifaSorteoEffectiveOverlays = isOwnStream ? rifaSorteoOverlays : (remoteHostState.rifaSorteoOverlays ?? []);
+    const rifaSorteoEffectiveCurrentBall =
+        rifaSorteoEffectiveHistory.length > 0
+            ? rifaSorteoEffectiveHistory[rifaSorteoEffectiveHistory.length - 1]!
+            : null;
+
+    const rifaSorteoStageContent =
+        rifaSorteoEffectiveLayoutMode !== 'sidebar' && rifaSorteoEffectiveLayoutMode !== 'video-only' ? (
+            <RifaSorteoFullStage
+                sessionId={sessionId}
+                isHost={isOwnStream}
+                ticketsProp={isOwnStream ? rifaSorteoTickets : undefined}
+                winRule={rifaSorteoEffectiveWinRule}
+                onWinRuleChange={isOwnStream ? setRifaSorteoWinRule : undefined}
+                history={rifaSorteoEffectiveHistory}
+                currentBall={rifaSorteoEffectiveCurrentBall}
+                onDrawBall={isOwnStream ? handleRifaSorteoDrawBall : undefined}
+                onResetSorteo={isOwnStream ? handleRifaSorteoReset : undefined}
+                overlays={rifaSorteoEffectiveOverlays}
+                onOverlaysChange={isOwnStream ? setRifaSorteoOverlays : undefined}
+                onAddOverlayFromFile={isOwnStream ? handleRifaSorteoAddOverlayFromFile : undefined}
+            />
+        ) : null;
+
+    const isSorteoStageActive = isOwnStream
+        ? activeToolTab === 'sorteo' && rifaSorteoEffectiveLayoutMode !== 'sidebar'
+        : rifaSorteoEffectiveLayoutMode !== 'sidebar';
+
+    const finalLiveVideo =
+        session?.event_type === 'rifa' && isSorteoStageActive ? (
+            <BoardVideoLayout
+                cameraContent={radioLiveVideo}
+                boardContent={rifaSorteoStageContent}
+                layoutMode={rifaSorteoEffectiveLayoutMode}
+                videoFilter={videoFilter}
+            />
+        ) : session?.event_type === 'rifa' && isBingoStageActive ? (
         <BoardVideoLayout
             cameraContent={radioLiveVideo}
             boardContent={bingoStageContent}
@@ -7726,8 +8317,8 @@ function LiveViewerPage() {
                 </div>
             )}
 
-            {/* ══ MÓVIL ══ */}
-            {isMobile ? (
+            {/* ══ Layout: escritorio en todos los anchos (iOS/Android = mismas barras/herramientas que PC). La rama “MÓVIL” legacy queda desactivada. `isMobile` por viewport sigue usándose para vídeo, chat y rifa. ══ */}
+            {false ? (
                 <div className="fixed inset-0 z-[9999] bg-[#f0f2f5] flex flex-col" style={{ height: '100dvh', minHeight: '-webkit-fill-available' }}>
                     {/* Header (+ menú deslizable host rifa en móvil) */}
                     <div className="z-30 flex-shrink-0 border-b border-gray-200 bg-white shadow-sm">
@@ -7784,7 +8375,7 @@ function LiveViewerPage() {
                             Toca el botón rojo de nuevo para terminar (6 s)
                         </div>
                     )}
-                    {/* Rifa host móvil: mismo panel de herramientas que escritorio (Rifa, Acceso, Lotería, Bingo, Estudio, tienda…) */}
+                    {/* Rifa host móvil: mismo panel de herramientas que escritorio (Rifa, Acceso, Lotería, Bingo, Sorteo, Estudio, tienda…) */}
                     {isRifaSession && isOwnStream && (
                         <div className="z-20 flex min-h-0 w-full flex-shrink-0 flex-col border-b border-gray-200 bg-[#141516] px-2 py-2">
                             <button
@@ -7822,6 +8413,8 @@ function LiveViewerPage() {
                                                 <Sparkles className="h-4 w-4 shrink-0 text-emerald-300" />
                                             ) : tabId === 'bingo' ? (
                                                 <Sparkles className="h-4 w-4 shrink-0 text-sky-300" />
+                                            ) : tabId === 'sorteo' ? (
+                                                <CircleDot className="h-4 w-4 shrink-0 text-cyan-300" />
                                             ) : tabId === 'estudio' ? (
                                                 <AppWindow className="h-4 w-4 shrink-0 text-fuchsia-300" />
                                             ) : tabId === 'tienda' ? (
@@ -7857,7 +8450,7 @@ function LiveViewerPage() {
                             )}
                             {!rifaHostToolMenuOpen && (
                                 <p className="mt-2 px-1 text-[10px] leading-relaxed text-white/35">
-                                    Toca el menú para abrir Rifa, Acceso, Lotería, Bingo y Estudio (igual que en computadora).
+                                    Toca el menú para abrir Rifa, Acceso, Lotería, Bingo, Sorteo y Estudio (igual que en computadora).
                                 </p>
                             )}
                         </div>
@@ -7876,7 +8469,7 @@ function LiveViewerPage() {
                                 isYouTubeOn={!!youtubeVideoId}
                                 slideImageUrl={currentSlideImageUrl || undefined}
                                 cameraContent={finalLiveVideo}
-                                whiteboardContent={<div className="w-full h-full min-h-[400px] flex flex-col"><WhiteboardPanel sessionId={sessionId} isHost={isOwnStream} onClose={() => setShowWhiteboard(false)} /></div>}
+                                whiteboardContent={<div className="flex h-full min-h-0 w-full min-w-0 flex-col"><WhiteboardPanel sessionId={sessionId} isHost={isOwnStream} onClose={() => setShowWhiteboard(false)} /></div>}
                                 youtubeContent={meetingSyncedYoutube}
                                 pdfReaderContent={
                                     <PDFReaderPanel 
@@ -8427,6 +9020,7 @@ function LiveViewerPage() {
                                                                             : activeToolTab === 'rifa' ? 'Gestión de Rifa'
                                                                             : activeToolTab === 'loteria' ? 'Panel de Lotería'
                                                                             : activeToolTab === 'bingo' ? 'Panel de Bingo'
+                                                                            : activeToolTab === 'sorteo' ? 'Panel de Sorteo'
                                                                             : activeToolTab === 'tienda' ? 'Mi Tienda'
                                                                             : activeToolTab === 'marketing' ? 'Marketing Pro'
                                                                             : activeToolTab === 'masterclass_tools' ? (session?.event_type === 'curso' ? 'Subastas / clase' : 'Panel de clase')
@@ -8475,7 +9069,7 @@ function LiveViewerPage() {
                                             onProcessedAudioStream={setProcessedAudioStream}
                                             localAudioStream={localAudioStream}
                                             onVideoFilterChange={setVideoFilter}
-                                            videoOverlays={isOwnStream ? podcastVideoOverlays : (remoteHostState.podcastVideoOverlays ?? [])}
+                                            videoOverlays={podcastOverlaysSynced}
                                             onVideoOverlaysChange={isOwnStream ? setPodcastVideoOverlays : undefined}
                                             studioLogoUrl={studioLogoUrl}
                                             onStudioLogoChange={setStudioLogoUrl}
@@ -8651,6 +9245,7 @@ function LiveViewerPage() {
                                                     <ToolGridItem icon={<Ticket className="w-6 h-6 text-indigo-400" />} label="Rifa" onClick={() => { setActiveToolTab('rifa'); }} />
                                                     <ToolGridItem icon={<Sparkles className="w-6 h-6 text-emerald-400" />} label="Lotería" onClick={() => { setActiveToolTab('loteria'); }} />
                                                     <ToolGridItem icon={<Sparkles className="w-6 h-6 text-sky-400" />} label="Bingo" onClick={() => { setActiveToolTab('bingo'); }} />
+                                                    <ToolGridItem icon={<CircleDot className="w-6 h-6 text-cyan-400" />} label="Sorteo" onClick={() => { setActiveToolTab('sorteo'); }} />
                                                     <ToolGridItem icon={<AppWindow className="w-6 h-6 text-fuchsia-400" />} label="Estudio" onClick={() => { setActiveToolTab('estudio'); }} />
                                                     {isBusinessSession && (
                                                         <>
@@ -8759,7 +9354,7 @@ function LiveViewerPage() {
                                             {activeToolTab === 'gifts' && isRadioStudioType && (
                                                 <div className="space-y-3 pb-10">
                                                     {!isOwnStream && (
-                                                        <ViewerVentaStreamerTools products={products} sessionId={sessionId} eventType={session?.event_type ?? 'podcast'} onCheckout={handleViewerCheckout} />
+                                                        <ViewerVentaStreamerTools products={products} sessionId={sessionId} eventType={session?.event_type ?? 'podcast'} onCheckout={handleViewerCheckout} globalMission={viewerGlobalMission} />
                                                     )}
                                                     <GiftHistoryPanel sessionId={sessionId} hideAmounts={!isOwnStream} />
                                                 </div>
@@ -8784,7 +9379,14 @@ function LiveViewerPage() {
                                             )}
                                             {activeToolTab === 'rifa' && isOwnStream && session?.event_type === 'rifa' && (
                                                 <div className="h-[60vh] overflow-y-auto pb-6 live-scroll">
-                                                    <StreamerRifaTools sessionId={sessionId} />
+                                                    <StreamerRifaTools
+                                                        sessionId={sessionId}
+                                                        onOpenSorteoTab={() => {
+                                                            setActiveToolTab('sorteo');
+                                                            setShowMeetingTools(true);
+                                                            setRifaHostToolMenuOpen(false);
+                                                        }}
+                                                    />
                                                 </div>
                                             )}
                                             {activeToolTab === 'loteria' && isOwnStream && (
@@ -8855,6 +9457,68 @@ function LiveViewerPage() {
                                                         }}
                                                         bingoWinOrder={bingoWinOrder}
                                                     />
+                                                </div>
+                                            )}
+                                            {activeToolTab === 'sorteo' && isOwnStream && session?.event_type === 'rifa' && (
+                                                <div className="max-h-[75vh] min-h-0 flex-1 overflow-y-auto overflow-x-hidden live-scroll px-0.5 pb-6">
+                                                    <div className="rounded-2xl border border-cyan-500/25 bg-slate-900/90 p-4 space-y-3">
+                                                        <h3 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-2">
+                                                            <Eye className="w-4 h-4 text-cyan-400" /> Vista del público (Sorteo)
+                                                        </h3>
+                                                        <p className="text-[9px] text-slate-400 leading-relaxed">
+                                                            Elige una vista con panel para mostrar boletos, bolas y logos. «Sacar bola», regla de ganador e imágenes se controlan en el panel blanco.
+                                                        </p>
+                                                        <div className="grid grid-cols-2 gap-2">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setRifaSorteoLayoutMode('sidebar')}
+                                                                className={`p-2 rounded-xl text-[9px] font-black tracking-widest uppercase transition-all flex flex-col items-center justify-center gap-0.5 border-2 ${rifaSorteoLayoutMode === 'sidebar' ? 'bg-emerald-500/20 border-emerald-500 text-emerald-200' : 'bg-transparent border-white/10 text-white/50 hover:bg-white/5'}`}
+                                                            >
+                                                                <span className="text-base mb-0.5">▶️</span>
+                                                                Estándar
+                                                                <br />
+                                                                (solo vídeo)
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setRifaSorteoLayoutMode('board-fullscreen-video-pip')}
+                                                                className={`p-2 rounded-xl text-[9px] font-black tracking-widest uppercase transition-all flex flex-col items-center justify-center gap-0.5 border-2 ${rifaSorteoLayoutMode === 'board-fullscreen-video-pip' ? 'bg-purple-500/20 border-purple-400 text-purple-100' : 'bg-transparent border-white/10 text-white/50 hover:bg-white/5'}`}
+                                                            >
+                                                                <span className="text-base mb-0.5">✨</span>
+                                                                Sorteo
+                                                                <br />
+                                                                gigante
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setRifaSorteoLayoutMode('video-fullscreen-board-pip')}
+                                                                className={`p-2 rounded-xl text-[9px] font-black tracking-widest uppercase transition-all flex flex-col items-center justify-center gap-0.5 border-2 ${rifaSorteoLayoutMode === 'video-fullscreen-board-pip' ? 'bg-sky-500/20 border-sky-400 text-sky-100' : 'bg-transparent border-white/10 text-white/50 hover:bg-white/5'}`}
+                                                            >
+                                                                <span className="text-base mb-0.5">🎥</span>
+                                                                Vídeo
+                                                                <br />
+                                                                grande
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setRifaSorteoLayoutMode('board-only')}
+                                                                className={`p-2 rounded-xl text-[9px] font-black tracking-widest uppercase transition-all flex flex-col items-center justify-center gap-0.5 border-2 ${rifaSorteoLayoutMode === 'board-only' ? 'bg-amber-500/20 border-amber-400 text-amber-100' : 'bg-transparent border-white/10 text-white/50 hover:bg-white/5'}`}
+                                                            >
+                                                                <span className="text-base mb-0.5">📋</span>
+                                                                Solo
+                                                                <br />
+                                                                sorteo
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setRifaSorteoLayoutMode('video-only')}
+                                                                className={`p-2 rounded-xl text-[9px] font-black tracking-widest uppercase transition-all flex flex-col items-center justify-center gap-0.5 border-2 col-span-2 ${rifaSorteoLayoutMode === 'video-only' ? 'bg-rose-500/20 border-rose-400 text-rose-100' : 'bg-transparent border-white/10 text-white/50 hover:bg-white/5'}`}
+                                                            >
+                                                                <span className="text-base mb-0.5">📹</span>
+                                                                Solo cámara (sin panel de sorteo)
+                                                            </button>
+                                                        </div>
+                                                    </div>
                                                 </div>
                                             )}
                                             {activeToolTab === 'estudio' && isOwnStream && session?.event_type === 'rifa' && (
@@ -8963,6 +9627,7 @@ function LiveViewerPage() {
                                                             </div>
                                                         </div>
                                                     </div>
+                                                    {!isRifaSession && (
                                                     <div className="rounded-2xl border border-fuchsia-500/25 bg-white/5 p-4 space-y-3">
                                                         <p className="text-[10px] font-black uppercase tracking-widest text-fuchsia-200/90">
                                                             Música / audio al público
@@ -8998,6 +9663,7 @@ function LiveViewerPage() {
                                                             )}
                                                         </div>
                                                     </div>
+                                                    )}
                                                     <div className="rounded-2xl border border-sky-500/25 bg-white/5 p-4 space-y-2">
                                                         <p className="text-[10px] font-black uppercase tracking-widest text-sky-200/90">
                                                             Cámaras QR (flotantes)
@@ -9356,6 +10022,7 @@ function LiveViewerPage() {
                                             }
                                             currentUserId={currentUserId}
                                             currentUserName={currentUserName || session?.user_name || 'Espectador'}
+                                            viewerGlobalMission={viewerGlobalMission}
                                         />
                                     </div>
                                 ) : (
@@ -9504,7 +10171,11 @@ function LiveViewerPage() {
                         )}
 
                         {/* Video Content — min-h-0 para redimensionado correcto en todos los dispositivos */}
-                        <div ref={videoPanelRef} className={`live-video-panel relative min-h-0 min-w-0 flex-1 overflow-hidden ${isMeetingType ? (isRadioStudioType ? (isEmbedded ? 'bg-[#1a1b1e]' : 'm-4 rounded-3xl bg-[#1a1b1e] shadow-2xl transition-all') : (isEmbedded ? 'bg-[#1a1b1e]' : 'mx-4 mb-14 mt-4 rounded-3xl bg-[#1a1b1e] shadow-2xl transition-all')) : 'bg-black'}`}>
+                        <div
+                            ref={videoPanelRef}
+                            className={`live-video-panel relative min-h-0 min-w-0 flex-1 overflow-hidden ${isMeetingType ? (isRadioStudioType ? (isEmbedded ? 'bg-[#1a1b1e]' : 'm-4 rounded-3xl bg-[#1a1b1e] shadow-2xl transition-all') : (isEmbedded ? 'bg-[#1a1b1e]' : 'mx-4 mb-2 mt-4 rounded-3xl bg-[#1a1b1e] shadow-2xl transition-all pb-[calc(env(safe-area-inset-bottom,0px)+3.5rem)]')) : 'bg-black'}`}
+                        >
+                            <ViewerMissionVideoOverlay enabled={viewerGlobalMissionEnabled} mission={viewerGlobalMission} />
                             {isMeetingType && livekitToken ? (
                                 <MeetingVideoLayout
                                     isHLSActive={useCDN || useDirectHLS}
@@ -9515,7 +10186,7 @@ function LiveViewerPage() {
                                     isPDFReaderOn={effectivePDFReader}
                                     slideImageUrl={currentSlideImageUrl || undefined}
                                     cameraContent={finalLiveVideo}
-                                    whiteboardContent={<div className="w-full h-full min-h-[500px] flex flex-col"><WhiteboardPanel sessionId={sessionId} isHost={isOwnStream} onClose={() => setShowWhiteboard(false)} /></div>}
+                                    whiteboardContent={<div className="flex h-full min-h-0 w-full min-w-0 flex-col"><WhiteboardPanel sessionId={sessionId} isHost={isOwnStream} onClose={() => setShowWhiteboard(false)} /></div>}
                                     youtubeContent={meetingSyncedYoutube}
                                     pdfReaderContent={
                                         <PDFReaderPanel 
@@ -9543,7 +10214,7 @@ function LiveViewerPage() {
                                     {floatEmojisEl}
                                     {/* Voice Participants Grid Over Top Video or Below */}
                                     <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-40 max-w-2xl w-full">
-                                        <VoiceParticipantsGrid hostId={session?.host_id} />
+                                        <VoiceParticipantsGrid hostId={session?.host_id} sessionId={sessionId} />
                                     </div>
                                 </MeetingVideoLayout>
                             ) : (
@@ -9574,33 +10245,6 @@ function LiveViewerPage() {
                                     <LiveAdManager sessionId={sessionId} />
                                     {floatEmojisEl}
                                 </>
-                            )}
-
-                            {/* Host Chat Overlay — nombre + avatar sobre video */}
-                            {isOwnStream && isLive && videoChatOverlayMessages.length > 0 && (
-                                <div className="pointer-events-none absolute inset-x-3 bottom-3 z-[95] max-w-md space-y-1.5">
-                                    {videoChatOverlayMessages.map((msg) => {
-                                        const sender = msg.profiles;
-                                        const senderName = liveChatDisplayName(sender);
-                                        const avatarUrl = liveChatAvatarSrc(sender);
-                                        const text = (msg.message || (msg as { content?: string }).content || '').trim();
-                                        return (
-                                            <div key={`overlay-${msg.id}`} className="flex items-start gap-2 rounded-xl bg-black/55 px-2.5 py-2 backdrop-blur-sm border border-white/10">
-                                                {avatarUrl ? (
-                                                    <img src={avatarUrl} alt="" className="h-6 w-6 flex-shrink-0 rounded-full object-cover ring-1 ring-white/20" />
-                                                ) : (
-                                                    <div className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full bg-gray-700 text-[10px] font-bold text-white">
-                                                        {senderName.charAt(0).toUpperCase()}
-                                                    </div>
-                                                )}
-                                                <div className="min-w-0">
-                                                    <p className="truncate text-[10px] font-bold text-white/90">{senderName}</p>
-                                                    <p className="line-clamp-2 break-words text-xs text-white/85">{text}</p>
-                                                </div>
-                                            </div>
-                                        );
-                                    })}
-                                </div>
                             )}
 
                             {/* Floating Conversion Widget (Desktop) */}
@@ -9682,17 +10326,63 @@ function LiveViewerPage() {
                         )}
                     </div>
 
-                    {/* Desktop Sidebar */}
-                    <div className={`${
-                        // Specialized toolbars always visible
-                        ['masterclass', 'curso', 'concierto', 'podcast', 'streamer', 'beneficencia', 'rifa'].includes(normalizedEventType)
-                            ? 'w-[320px]'
-                            // Generic meeting panel toggles with showMeetingTools
-                            : isMeetingType
-                                ? (showMeetingTools ? 'w-[320px]' : 'w-0')
-                                // E-commerce / other types
-                                : 'w-[400px]'
-                        } relative z-[90] flex h-full min-h-0 flex-col border-l border-white/5 bg-[#1a1b1e] transition-all duration-300`}>
+                    {isMeetingNarrowViewport && hasSpecializedRightToolbar && meetingNarrowSidebarOpen && (
+                        <button
+                            type="button"
+                            className="fixed inset-0 z-[10000] bg-black/45"
+                            aria-label="Cerrar panel lateral"
+                            onClick={() => setMeetingNarrowSidebarOpen(false)}
+                        />
+                    )}
+                    {isMeetingNarrowViewport && hasSpecializedRightToolbar && !meetingNarrowSidebarOpen && (
+                        <button
+                            type="button"
+                            id="meeting-right-rail-open"
+                            className="fixed right-0 top-[max(6rem,26svh)] z-[10001] flex max-w-[3.35rem] flex-col items-center gap-1 rounded-l-xl border border-white/20 border-r-0 bg-[#25262b] py-2.5 pl-2.5 pr-1.5 text-white shadow-[0_4px_24px_rgba(0,0,0,0.45)] touch-manipulation active:scale-[0.98]"
+                            onClick={() => setMeetingNarrowSidebarOpen(true)}
+                            aria-expanded={false}
+                            aria-controls="meeting-right-toolbar"
+                        >
+                            <PanelRightOpen className="h-4 w-4 shrink-0 text-violet-300" aria-hidden />
+                            <span className="max-w-[2.4rem] text-center text-[8px] font-bold leading-tight text-white/90">
+                                Chat y paneles
+                            </span>
+                            <ChevronLeft className="h-3.5 w-3.5 shrink-0 text-white/45" aria-hidden />
+                        </button>
+                    )}
+
+                    {/* Desktop Sidebar — en pantallas estrechas el panel especializado es plegable (vídeo a ancho completo). */}
+                    <div
+                        id="meeting-right-toolbar"
+                        className={
+                            isMeetingNarrowViewport && hasSpecializedRightToolbar
+                                ? meetingNarrowSidebarOpen
+                                    ? 'fixed right-0 top-0 z-[10001] flex h-[100dvh] max-h-[100dvh] w-[min(320px,88vw)] max-w-[320px] flex-col border-l border-white/5 bg-[#1a1b1e] shadow-2xl transition-all duration-300'
+                                    : 'hidden'
+                                : `relative z-[90] flex h-full min-h-0 flex-col border-l border-white/5 bg-[#1a1b1e] transition-all duration-300 ${
+                                      hasSpecializedRightToolbar
+                                          ? 'w-[320px]'
+                                          : isMeetingType
+                                              ? showMeetingTools
+                                                  ? 'w-[320px]'
+                                                  : 'w-0 min-w-0 overflow-hidden'
+                                              : 'w-[400px]'
+                                  }`
+                        }
+                    >
+                        {isMeetingNarrowViewport && hasSpecializedRightToolbar && meetingNarrowSidebarOpen && (
+                            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-[#25262b] px-2 py-2">
+                                <span className="truncate pl-1 text-xs font-bold text-white">Chat, slides y herramientas</span>
+                                <button
+                                    type="button"
+                                    onClick={() => setMeetingNarrowSidebarOpen(false)}
+                                    className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg text-white/85 hover:bg-white/10"
+                                    aria-label="Ocultar panel lateral"
+                                >
+                                    <X className="h-5 w-5" />
+                                </button>
+                            </div>
+                        )}
                         {/* ── Sidebar especializada por tipo de evento ─── */}
                         {session?.event_type === 'masterclass' ? (
                             <div className="flex flex-col h-full min-h-0">
@@ -9767,9 +10457,9 @@ function LiveViewerPage() {
                                 onProcessedAudioStream={setProcessedAudioStream}
                                 localAudioStream={localAudioStream}
                                 onVideoFilterChange={setVideoFilter}
-                                videoOverlays={isOwnStream ? podcastVideoOverlays : (remoteHostState.podcastVideoOverlays ?? [])}
+                                videoOverlays={podcastOverlaysSynced}
                                 onVideoOverlaysChange={isOwnStream ? setPodcastVideoOverlays : undefined}
-                                studioLogoUrl={isOwnStream ? studioLogoUrl : remoteHostState.studioLogoUrl ?? null}
+                                studioLogoUrl={isOwnStream ? studioLogoUrl : effectiveViewerStudioLogo}
                                 onStudioLogoChange={setStudioLogoUrl}
                                 soundboardAudios={isOwnStream ? soundboardAudios : (remoteHostState.soundboardAudios ?? [])}
                                 onSoundboardAudiosChange={setSoundboardAudios}
@@ -9795,7 +10485,7 @@ function LiveViewerPage() {
                                 viewerGiftsSlot={
                                     !isOwnStream ? (
                                         <div className="space-y-3">
-                                            <ViewerVentaStreamerTools products={products} sessionId={sessionId} eventType={session?.event_type ?? 'podcast'} onCheckout={handleViewerCheckout} />
+                                            <ViewerVentaStreamerTools products={products} sessionId={sessionId} eventType={session?.event_type ?? 'podcast'} onCheckout={handleViewerCheckout} globalMission={viewerGlobalMission} />
                                             <GiftHistoryPanel sessionId={sessionId} hideAmounts={!isOwnStream} />
                                         </div>
                                     ) : undefined
@@ -9841,54 +10531,62 @@ function LiveViewerPage() {
                             </div>
                         ) : session?.event_type === 'streamer' ? (
                             <div className="flex h-full min-h-0 flex-col bg-[#0f1012]">
-                                <div className="flex items-center gap-2 border-b border-white/10 px-3 py-2.5">
-                                    <button
-                                        type="button"
-                                        onClick={() => setBasicLiveTab('chat')}
-                                        className={`rounded-xl px-3 py-2 text-[11px] font-black uppercase tracking-wider transition-colors ${
-                                            basicLiveTab === 'chat'
-                                                ? 'bg-pink-600 text-white'
-                                                : 'bg-white/10 text-white/70 hover:bg-white/15'
-                                        }`}
-                                    >
-                                        Chat
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setBasicLiveTab('gifts')}
-                                        className={`rounded-xl px-3 py-2 text-[11px] font-black uppercase tracking-wider transition-colors ${
-                                            basicLiveTab === 'gifts'
-                                                ? 'bg-pink-600 text-white'
-                                                : 'bg-white/10 text-white/70 hover:bg-white/15'
-                                        }`}
-                                    >
-                                        Regalos
-                                    </button>
-                                </div>
-
-                                <div className="min-h-0 flex-1 overflow-y-auto p-3 live-scroll">
-                                    {basicLiveTab === 'chat' ? (
-                                        <div className="flex h-full min-h-0 flex-col rounded-2xl bg-[#1a1b1e]">
-                                            <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 live-scroll">
-                                                {renderMessages()}
-                                                <div ref={chatEndRef} />
-                                            </div>
-                                            <div className="border-t border-white/10 p-2">{chatInput}</div>
+                                {isOwnStream ? (
+                                    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                                        <div className="min-h-0 flex-1 overflow-y-auto px-1 pb-4 live-scroll">
+                                            <StreamerToolbar
+                                                sessionId={sessionId}
+                                                isHost
+                                                voiceRequests={voiceRequests}
+                                                onApproveVoice={handleApproveVoice}
+                                                onPromote={handlePromoteParticipant}
+                                                activeTab={activeToolTab}
+                                                onTabChange={(t) => setActiveToolTab((t === 'camaras' ? 'cameras' : t) as any)}
+                                                onCheckout={handleViewerCheckout}
+                                                onVideoFilterChange={setVideoFilter}
+                                                onProcessedAudioStream={setProcessedAudioStream}
+                                                localAudioStream={localAudioStream}
+                                                onWallpaperChange={setWallpaperUrl}
+                                                youtubeVideoId={youtubeVideoId}
+                                                onYouTubeVideoIdChange={setYoutubeVideoId}
+                                                isYouTubeOnlyAudio={isYouTubeOnlyAudio}
+                                                onToggleYouTubeOnlyAudio={() => setIsYouTubeOnlyAudio(!isYouTubeOnlyAudio)}
+                                                isMonitoring={isMonitoring}
+                                                onToggleMonitoring={() => setIsMonitoring(!isMonitoring)}
+                                                onPlaySound={handlePlaySound}
+                                                mixerVoiceVolume={mixerVoiceVolume}
+                                                mixerVoiceMuted={mixerVoiceMuted}
+                                                onMixerVoiceVolume={setMixerVoiceVolume}
+                                                onMixerVoiceMuteToggle={() => setMixerVoiceMuted((m) => !m)}
+                                                mixerYoutubeVolume={mixerYoutubeVolume}
+                                                mixerYoutubeMuted={mixerYoutubeMuted}
+                                                onMixerYoutubeVolume={setMixerYoutubeVolume}
+                                                onMixerYoutubeMuteToggle={() => setMixerYoutubeMuted((m) => !m)}
+                                                activeCameraId={activeCameraId}
+                                                onActiveCameraChange={setActiveCameraId}
+                                            />
                                         </div>
-                                    ) : (
-                                        <div className="space-y-3">
-                                            {!isOwnStream && (
+                                    </div>
+                                ) : (
+                                    <>
+                                        {/* Espectador streamer: solo regalos en lateral; el chat vive debajo del vídeo */}
+                                        <div className="flex-shrink-0 border-b border-white/10 px-3 py-2.5">
+                                            <p className="text-[11px] font-black uppercase tracking-wider text-white/90">🎁 Regalos</p>
+                                        </div>
+                                        <div className="min-h-0 flex-1 overflow-y-auto p-3 live-scroll">
+                                            <div className="space-y-3">
                                                 <ViewerVentaStreamerTools
                                                     products={products}
                                                     sessionId={sessionId}
                                                     eventType={session?.event_type ?? 'streamer'}
                                                     onCheckout={handleViewerCheckout}
+                                                    globalMission={viewerGlobalMission}
                                                 />
-                                            )}
-                                            <GiftHistoryPanel sessionId={sessionId} hideAmounts={!isOwnStream} />
+                                                <GiftHistoryPanel sessionId={sessionId} hideAmounts={!isOwnStream} />
+                                            </div>
                                         </div>
-                                    )}
-                                </div>
+                                    </>
+                                )}
                             </div>
                          ) : (isMeetingType || isOwnStream) ? (
                             <div className={rifaEmbeddedChrome ? 'flex min-h-0 flex-1 flex-col' : 'contents'}>
@@ -9929,6 +10627,8 @@ function LiveViewerPage() {
                                                             <Sparkles className="h-4 w-4 shrink-0 text-emerald-300" />
                                                         ) : tabId === 'bingo' ? (
                                                             <Sparkles className="h-4 w-4 shrink-0 text-sky-300" />
+                                                        ) : tabId === 'sorteo' ? (
+                                                            <CircleDot className="h-4 w-4 shrink-0 text-cyan-300" />
                                                         ) : tabId === 'estudio' ? (
                                                             <AppWindow className="h-4 w-4 shrink-0 text-fuchsia-300" />
                                                         ) : tabId === 'tienda' ? (
@@ -9964,7 +10664,7 @@ function LiveViewerPage() {
                                         )}
                                         {!rifaHostToolMenuOpen && (
                                             <p className="mt-2 px-1 text-[10px] leading-relaxed text-white/35">
-                                                Toca el menú para ver Rifa, Acceso, Lotería, Bingo y Estudio en lista.
+                                                Toca el menú para ver Rifa, Acceso, Lotería, Bingo, Sorteo y Estudio en lista.
                                             </p>
                                         )}
                                     </div>
@@ -10011,6 +10711,13 @@ function LiveViewerPage() {
                                                         title="Bingo"
                                                     >
                                                         <Sparkles className="w-5 h-5" />
+                                                    </button>
+                                                    <button
+                                                        onClick={() => setActiveToolTab('sorteo')}
+                                                        className={`p-2.5 rounded-xl transition-all ${activeToolTab === 'sorteo' ? 'bg-cyan-600 text-white shadow-lg shadow-cyan-200' : 'text-gray-400 hover:text-gray-600 hover:bg-gray-100'}`}
+                                                        title="Sorteo"
+                                                    >
+                                                        <CircleDot className="w-5 h-5" />
                                                     </button>
                                                     <button
                                                         onClick={() => setActiveToolTab('estudio')}
@@ -10063,6 +10770,12 @@ function LiveViewerPage() {
                                                         className={`flex-shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[10px] font-black uppercase tracking-tight transition-all ${activeToolTab === 'bingo' ? 'bg-sky-600 text-white shadow-md' : 'bg-gray-100 text-gray-500'}`}
                                                     >
                                                         <Sparkles className="w-3.5 h-3.5" /> Bingo
+                                                    </button>
+                                                    <button
+                                                        onClick={() => setActiveToolTab('sorteo')}
+                                                        className={`flex-shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[10px] font-black uppercase tracking-tight transition-all ${activeToolTab === 'sorteo' ? 'bg-cyan-600 text-white shadow-md' : 'bg-gray-100 text-gray-500'}`}
+                                                    >
+                                                        <CircleDot className="w-3.5 h-3.5" /> Sorteo
                                                     </button>
                                                     <button
                                                         onClick={() => setActiveToolTab('estudio')}
@@ -10275,6 +10988,7 @@ function LiveViewerPage() {
                                             </div>
                                         </div>
 
+                                        {!isRifaSession && (
                                         <div className="rounded-2xl border border-fuchsia-500/25 bg-white/5 p-4 space-y-3">
                                             <p className="text-[10px] font-black uppercase tracking-widest text-fuchsia-200/90">
                                                 Música / audio al público
@@ -10310,6 +11024,7 @@ function LiveViewerPage() {
                                                 )}
                                             </div>
                                         </div>
+                                        )}
 
                                         <div className="rounded-2xl border border-sky-500/25 bg-white/5 p-4 space-y-2">
                                             <p className="text-[10px] font-black uppercase tracking-widest text-sky-200/90">
@@ -10333,7 +11048,7 @@ function LiveViewerPage() {
                                  {activeToolTab === 'gifts' && (
                                      <div className="p-4 space-y-3 overflow-y-auto">
                                          {isRadioStudioType && !isOwnStream && (
-                                             <ViewerVentaStreamerTools products={products} sessionId={sessionId} eventType={session?.event_type ?? 'podcast'} onCheckout={handleViewerCheckout} />
+                                             <ViewerVentaStreamerTools products={products} sessionId={sessionId} eventType={session?.event_type ?? 'podcast'} onCheckout={handleViewerCheckout} globalMission={viewerGlobalMission} />
                                          )}
                                          <GiftHistoryPanel sessionId={sessionId} hideAmounts={!isOwnStream} />
                                      </div>
@@ -10366,7 +11081,14 @@ function LiveViewerPage() {
                                  )}
                                 {activeToolTab === 'rifa' && isOwnStream && session?.event_type === 'rifa' && (
                                     <div className="h-full min-h-0 p-4 overflow-y-auto live-scroll">
-                                        <StreamerRifaTools sessionId={sessionId} />
+                                        <StreamerRifaTools
+                                            sessionId={sessionId}
+                                            onOpenSorteoTab={() => {
+                                                setActiveToolTab('sorteo');
+                                                setShowMeetingTools(true);
+                                                setRifaHostToolMenuOpen(false);
+                                            }}
+                                        />
                                     </div>
                                 )}
                                 {activeToolTab === 'loteria' && isOwnStream && (
@@ -10438,6 +11160,68 @@ function LiveViewerPage() {
                                             }}
                                             bingoWinOrder={bingoWinOrder}
                                         />
+                                    </div>
+                                )}
+                                {activeToolTab === 'sorteo' && isOwnStream && session?.event_type === 'rifa' && (
+                                    <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden live-scroll px-0.5 pb-6">
+                                        <div className="rounded-2xl border border-cyan-500/25 bg-slate-900/90 p-4 space-y-3">
+                                            <h3 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-2">
+                                                <Eye className="w-4 h-4 text-cyan-400" /> Vista del público (Sorteo)
+                                            </h3>
+                                            <p className="text-[9px] text-slate-400 leading-relaxed">
+                                                Elige una vista con panel para mostrar boletos, bolas y logos. «Sacar bola», regla de ganador e imágenes se controlan en el panel blanco.
+                                            </p>
+                                            <div className="grid grid-cols-2 gap-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setRifaSorteoLayoutMode('sidebar')}
+                                                    className={`p-2 rounded-xl text-[9px] font-black tracking-widest uppercase transition-all flex flex-col items-center justify-center gap-0.5 border-2 ${rifaSorteoLayoutMode === 'sidebar' ? 'bg-emerald-500/20 border-emerald-500 text-emerald-200' : 'bg-transparent border-white/10 text-white/50 hover:bg-white/5'}`}
+                                                >
+                                                    <span className="text-base mb-0.5">▶️</span>
+                                                    Estándar
+                                                    <br />
+                                                    (solo vídeo)
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setRifaSorteoLayoutMode('board-fullscreen-video-pip')}
+                                                    className={`p-2 rounded-xl text-[9px] font-black tracking-widest uppercase transition-all flex flex-col items-center justify-center gap-0.5 border-2 ${rifaSorteoLayoutMode === 'board-fullscreen-video-pip' ? 'bg-purple-500/20 border-purple-400 text-purple-100' : 'bg-transparent border-white/10 text-white/50 hover:bg-white/5'}`}
+                                                >
+                                                    <span className="text-base mb-0.5">✨</span>
+                                                    Sorteo
+                                                    <br />
+                                                    gigante
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setRifaSorteoLayoutMode('video-fullscreen-board-pip')}
+                                                    className={`p-2 rounded-xl text-[9px] font-black tracking-widest uppercase transition-all flex flex-col items-center justify-center gap-0.5 border-2 ${rifaSorteoLayoutMode === 'video-fullscreen-board-pip' ? 'bg-sky-500/20 border-sky-400 text-sky-100' : 'bg-transparent border-white/10 text-white/50 hover:bg-white/5'}`}
+                                                >
+                                                    <span className="text-base mb-0.5">🎥</span>
+                                                    Vídeo
+                                                    <br />
+                                                    grande
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setRifaSorteoLayoutMode('board-only')}
+                                                    className={`p-2 rounded-xl text-[9px] font-black tracking-widest uppercase transition-all flex flex-col items-center justify-center gap-0.5 border-2 ${rifaSorteoLayoutMode === 'board-only' ? 'bg-amber-500/20 border-amber-400 text-amber-100' : 'bg-transparent border-white/10 text-white/50 hover:bg-white/5'}`}
+                                                >
+                                                    <span className="text-base mb-0.5">📋</span>
+                                                    Solo
+                                                    <br />
+                                                    sorteo
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setRifaSorteoLayoutMode('video-only')}
+                                                    className={`p-2 rounded-xl text-[9px] font-black tracking-widest uppercase transition-all flex flex-col items-center justify-center gap-0.5 border-2 col-span-2 ${rifaSorteoLayoutMode === 'video-only' ? 'bg-rose-500/20 border-rose-400 text-rose-100' : 'bg-transparent border-white/10 text-white/50 hover:bg-white/5'}`}
+                                                >
+                                                    <span className="text-base mb-0.5">📹</span>
+                                                    Solo cámara (sin panel de sorteo)
+                                                </button>
+                                            </div>
+                                        </div>
                                     </div>
                                 )}
                                 {activeToolTab === 'tienda' && (
@@ -10610,6 +11394,7 @@ function LiveViewerPage() {
                                             }
                                             currentUserId={currentUserId}
                                             currentUserName={currentUserName || session?.user_name || 'Espectador'}
+                                            viewerGlobalMission={viewerGlobalMission}
                                         />
                                         
                                         {/* PDF Reader Overlay for Viewers - REMOVED (now in MeetingVideoLayout) */}
@@ -10641,20 +11426,6 @@ function LiveViewerPage() {
                     price={ticketError.price}
                     sessionTitle={session?.title || 'Concierto'}
                     onPurchase={() => window.open(`https://www.gopocket.com.mx/checkout/live/${sessionId}`, '_blank')}
-                />
-            )}
-            {accessDenied && (
-                <AccessGateOverlay
-                    sessionId={sessionId}
-                    accessType={accessDenied.accessType}
-                    accessStatus={accessDenied.accessStatus}
-                    sessionTitle={session?.title}
-                    onAccessGranted={() => {
-                        setAccessDenied(null);
-                        setLivekitToken(null);
-                        tokenFetchedRef.current = false;
-                        setTokenRetry(c => c + 1); // force token useEffect re-trigger
-                    }}
                 />
             )}
             {showHandRaiseToast && (
@@ -10711,6 +11482,29 @@ function LiveViewerPage() {
     if (showLoadingState) return loadingJsx;
     if (showAuthRequired) return authRequiredJsx;
     if (showSessionError) return sessionErrorJsx;
+
+    if (accessDenied) {
+        return (
+            <LiveSkinWrapper sessionId={sessionId} initialSkinId={session?.event_type === 'streamer' ? session?.active_skin_id : null}>
+                <TikTokAnimations />
+                <FloatingEmojiCanvas sessionId={sessionId} />
+                <div className="absolute inset-0 z-[2000]">
+                    <AccessGateOverlay
+                        sessionId={sessionId}
+                        accessType={accessDenied.accessType}
+                        accessStatus={accessDenied.accessStatus}
+                        sessionTitle={session?.title}
+                        onAccessGranted={() => {
+                            setAccessDenied(null);
+                            setLivekitToken(null);
+                            tokenFetchedRef.current = false;
+                            setTokenRetry(c => c + 1); // force token useEffect re-trigger
+                        }}
+                    />
+                </div>
+            </LiveSkinWrapper>
+        );
+    }
 
     // Host + OBS (p. ej. Safari/Android): el token LiveKit puede tardar; el vídeo HLS ya está en el servidor.
     // Evita pantalla infinita "Cargando transmisión" sin imagen.
@@ -11064,6 +11858,11 @@ function LiveViewerPage() {
                                 bingoLayoutMode={bingoLayoutMode}
                                 bingoWinOrder={bingoWinOrder}
                                 bingoPrizes={bingoPrizes}
+                                rifaSorteoWinRule={rifaSorteoWinRule}
+                                rifaSorteoHistory={rifaSorteoHistory}
+                                rifaSorteoCurrentBall={rifaSorteoCurrentBall}
+                                rifaSorteoLayoutMode={rifaSorteoLayoutMode}
+                                rifaSorteoOverlays={rifaSorteoOverlays}
                             />
                         )}
                         {isOwnStream && (
@@ -11461,9 +12260,11 @@ export default function LiveViewerPageWithSVG() {
         searchParams?.get('layout') !== 'desktop' &&
         /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
 
-    if (isMobileBrowser && sessionId) {
-        return <LiveTikTokViewer sessionId={sessionId} />;
-    }
+    // [MODIFICACIÓN SOLICITADA POR EL USUARIO]: Se deshabilita el visor TikTok
+    // para sincronizar la experiencia al 100% con la versión de PC.
+    // if (isMobileBrowser && sessionId) {
+    //     return <LiveTikTokViewer sessionId={sessionId} />;
+    // }
 
     return (
         <>

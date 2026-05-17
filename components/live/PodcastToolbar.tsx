@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import {
-    Headphones, Phone, PhoneIncoming, Plus,
+    Headphones, Phone, Plus,
     Disc3, Gift, Heart, PanelBottom,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase/client';
@@ -64,7 +64,6 @@ import type { ShareMode } from '@/components/meeting/ScreenShareManager';
 import { BeneficenciaDonorsLeaderboard, BeneficenciaTopDonorsStrip } from '@/components/live/BeneficenciaDonors';
 import { HostAccessPanel } from '@/components/meeting/HostAccessPanel';
 
-interface Caller { id: string; name: string; status: 'waiting' | 'onair' | 'done'; }
 interface ShoutoutRequest { id: string; name: string; msg: string; amount: number; status: 'queue' | 'read'; }
 const PODCAST_SHOUTOUT_PREFIX = '__POCKET_SHOUTOUT__|';
 
@@ -401,9 +400,6 @@ export function PodcastToolbar({
         if (activeTab === 'sonidos') onTabChange?.('llamadas');
     }, [activeTab, onTabChange]);
 
-    // Callers
-    const [callers, setCallers] = useState<Caller[]>([]);
-    const [callerName, setCallerName] = useState('');
     const [onAirSpeakers, setOnAirSpeakers] = useState<{ userId: string; name: string }[]>([]);
 
     // Shoutouts
@@ -427,12 +423,6 @@ export function PodcastToolbar({
         const m = Math.floor(s / 60);
         const sec = s % 60;
         return `${m.toString().padStart(2, '0')}:${sec.toString().padStart(2, '0')}`;
-    };
-
-    const addCaller = () => {
-        if (!callerName.trim()) return;
-        setCallers(p => [...p, { id: Date.now().toString(), name: callerName, status: 'waiting' }]);
-        setCallerName('');
     };
 
     const parseShoutoutFromMessage = useCallback((m: any): ShoutoutRequest | null => {
@@ -648,44 +638,6 @@ export function PodcastToolbar({
                                     </div>
                                 )}
                             </div>
-                        )}
-                        {isHost && (
-                            <div className="flex gap-2">
-                                <input value={callerName} onChange={e => setCallerName(e.target.value)}
-                                    onKeyDown={e => e.key === 'Enter' && addCaller()}
-                                    placeholder="Nombre del invitado..."
-                                    className="flex-1 bg-white/5 text-white text-xs rounded-lg px-3 py-2 border border-white/10" />
-                                <button onClick={addCaller} className="bg-emerald-600 text-white p-2 rounded-lg">
-                                    <Plus className="w-3.5 h-3.5" />
-                                </button>
-                            </div>
-                        )}
-                        {callers.length > 0 ? callers.map(c => (
-                            <div key={c.id} className={`bg-white/5 rounded-xl p-3 border flex items-center gap-3 ${c.status === 'onair' ? 'border-emerald-500 bg-emerald-500/10' : c.status === 'done' ? 'border-white/5 opacity-50' : 'border-white/10'}`}>
-                                <div className={`w-8 h-8 rounded-full flex items-center justify-center ${c.status === 'onair' ? 'bg-emerald-500 text-white animate-pulse' : 'bg-white/10 text-gray-400'}`}>
-                                    {c.status === 'onair' ? <Headphones className="w-4 h-4" /> : <PhoneIncoming className="w-4 h-4" />}
-                                </div>
-                                <div className="flex-1">
-                                    <p className="text-xs font-bold text-white">{c.name}</p>
-                                    <p className="text-[10px] text-gray-500">
-                                        {c.status === 'waiting' ? 'En espera' : c.status === 'onair' ? '🔴 Al aire' : 'Finalizado'}
-                                    </p>
-                                </div>
-                                {isHost && c.status === 'waiting' && (
-                                    <button onClick={() => setCallers(p => p.map(x => x.id === c.id ? { ...x, status: 'onair' } : x))}
-                                        className="bg-emerald-600 text-white text-[10px] font-bold px-2.5 py-1 rounded-lg">
-                                        Conectar
-                                    </button>
-                                )}
-                                {isHost && c.status === 'onair' && (
-                                    <button onClick={() => setCallers(p => p.map(x => x.id === c.id ? { ...x, status: 'done' } : x))}
-                                        className="bg-red-600 text-white text-[10px] font-bold px-2.5 py-1 rounded-lg">
-                                        Cortar
-                                    </button>
-                                )}
-                            </div>
-                        )) : (
-                            <p className="text-xs text-gray-600 text-center py-8">No hay llamadas en cola</p>
                         )}
 
                         {/* Recording indicator */}

@@ -4,6 +4,7 @@ import { requireAuth } from '@/lib/auth/middleware';
 import { supabaseAuthAdmin } from '@/lib/supabase/auth-admin';
 import { supabaseLiveDataAdmin } from '@/lib/supabase/multi-client';
 import { liveKitHostIdentityForRoom } from '@/lib/live/livekitIdentity';
+import { normalizeAccessType } from '@/lib/live/session-access';
 
 export const dynamic = 'force-dynamic';
 
@@ -115,7 +116,7 @@ export async function GET(req: NextRequest) {
             // ═══════════════════════════════════════════════════════════════
             // ACCESS CONTROL GATING — Server-side host verification
             // ═══════════════════════════════════════════════════════════════
-            const accessType = session.access_type;
+            const accessType = normalizeAccessType(session.access_type);
 
             let userId: string | null = null;
             try {
@@ -138,7 +139,7 @@ export async function GET(req: NextRequest) {
 
                 // Compat: sesiones públicas no-reunión — `approved` / `speaker` en live_access.
                 isSpeaker =
-                    session.access_type === 'public' &&
+                    accessType === 'public' &&
                     !isVoiceGatedMeeting &&
                     (accessRecord?.status === 'approved' || accessRecord?.status === 'speaker');
 
@@ -146,7 +147,7 @@ export async function GET(req: NextRequest) {
                     meetingViewerCanPublish = accessRecord?.status === 'speaker';
                 }
 
-                if (!isActualHost && accessType && accessType !== 'public') {
+                if (!isActualHost && accessType !== 'public') {
                     if (!accessRecord || accessRecord.status !== 'approved') {
                         return NextResponse.json({
                             error: accessType === 'code' ? 'Código de acceso requerido'
@@ -158,7 +159,7 @@ export async function GET(req: NextRequest) {
                         }, { status: 403 });
                     }
                 }
-            } else if (accessType && accessType !== 'public') {
+            } else if (accessType !== 'public') {
                 return NextResponse.json({
                     error: 'Debes iniciar sesión para acceder a esta reunión',
                     accessRequired: true,

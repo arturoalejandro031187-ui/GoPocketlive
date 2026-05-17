@@ -1,14 +1,14 @@
 'use client';
-import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback, type Dispatch, type SetStateAction } from 'react';
 import { supabase, supabaseLive } from '@/lib/supabase/multi-client';
 import {
     Mic, MicOff, Video, VideoOff, PhoneOff,
     MessageSquare, HelpCircle, Users,
-    Send, ChevronRight, Radio, Clock, BarChart2,
+    Send, ChevronRight, ChevronLeft, Radio, Clock, BarChart2,
     CheckCircle, Loader2, Circle, ChevronDown, ChevronUp,
     Disc, StopCircle, X, MonitorUp, Pencil, FileText, RefreshCw,
     SlidersHorizontal, Lock, Smile, VolumeX, UserX, Ban, Eye, EyeOff, Trash2,
-    Plus,
+    Plus, PanelRightOpen,
 } from 'lucide-react';
 import {
     LiveKitRoom,
@@ -29,6 +29,7 @@ import { QRCameraManager } from '@/components/studio/QRCameraManager';
 import { DeviceSelector } from '@/components/live/DeviceSelector';
 import { redirectToLivePreviewAfterEnd } from '@/lib/live/postEndRedirect';
 import { liveChatAvatarSrc } from '@/lib/live/liveChatProfileDisplay';
+import { extractProfileUserIdFromLiveKitIdentity, liveKitHostIdentityForRoom } from '@/lib/live/livekitIdentity';
 import { moderateLiveChatMessage } from '@/lib/live/liveChatMessageModerate';
 
 const TEAL = '#00897B';
@@ -143,7 +144,8 @@ function ServicioInner({
     showWhiteboard, setShowWhiteboard,
     showPDFReader, setShowPDFReader,
     pdfUrl, setPdfUrl, pdfName, setPdfName, pdfPage, setPdfPage,
-    remoteHostState, sessionId, currentUserId, currentUserName
+    remoteHostState, sessionId, currentUserId, currentUserName,
+    panelFocusNonce,
 }: any) {
     const activeSessionId = sessionId || session?.id || '';
     const [replyingToId, setReplyingToId] = useState<string | null>(null);
@@ -177,6 +179,85 @@ function ServicioInner({
         return out;
         // participantEpoch: fuerza recalc cuando cambia el mapa remoto
     }, [participantsFromHook, room, localParticipant, connectionState, participantEpoch]);
+
+    const [participantProfileMap, setParticipantProfileMap] = useState<Record<string, { name: string; avatar?: string }>>({});
+    const participantUserIds = useMemo(() => {
+        const ids = new Set<string>();
+        for (const p of participants) {
+            const u = extractProfileUserIdFromLiveKitIdentity(p.identity);
+            if (u) ids.add(u);
+        }
+        if (session?.host_id) ids.add(String(session.host_id));
+        if (currentUserId) ids.add(String(currentUserId));
+        return Array.from(ids);
+    }, [participants, session?.host_id, currentUserId, participantEpoch]);
+    const participantIdsKey = useMemo(() => participantUserIds.slice().sort().join(','), [participantUserIds]);
+
+    useEffect(() => {
+        if (participantUserIds.length === 0) return;
+        let cancelled = false;
+        void (async () => {
+            const { data: profiles } = await supabase
+                .from('profiles')
+                .select('id, full_name, nickname, avatar_url')
+                .in('id', participantUserIds);
+            if (cancelled) return;
+            const next: Record<string, { name: string; avatar?: string }> = {};
+            (profiles || []).forEach((row: { id: string; full_name?: string | null; nickname?: string | null; avatar_url?: string | null }) => {
+                const name = (row.nickname || row.full_name || '').trim() || 'Usuario';
+                next[row.id] = { name, avatar: row.avatar_url || undefined };
+            });
+            setParticipantProfileMap((prev) => ({ ...prev, ...next }));
+        })();
+        return () => {
+            cancelled = true;
+        };
+    }, [participantIdsKey]);
+
+    const hostLiveKitIdentity = useMemo(() => {
+        if (!session?.host_id || !activeSessionId) return null;
+        return liveKitHostIdentityForRoom(String(session.host_id), activeSessionId);
+    }, [session?.host_id, activeSessionId]);
+
+    const resolveParticipantUi = useCallback(
+        (p: { identity?: string; name?: string; metadata?: string; isLocal?: boolean }) => {
+            let metadata: { displayName?: string; avatar?: string } = {};
+            try {
+                if (p.metadata) metadata = JSON.parse(p.metadata);
+            } catch {
+                /* ignore */
+            }
+            const uid = extractProfileUserIdFromLiveKitIdentity(p.identity);
+            const resolved = uid ? participantProfileMap[uid] : undefined;
+            const isHostMember = !!(hostLiveKitIdentity && p.identity === hostLiveKitIdentity);
+            const isAnon = String(p.identity || '').startsWith('anon-');
+            const lkName = typeof p.name === 'string' ? p.name.trim() : '';
+            const metaName = metadata.displayName?.trim();
+
+            let title: string;
+            if (p.isLocal) {
+                if (isOwnStream) {
+                    title = `${resolved?.name || hostName} (Tú)`;
+                } else {
+                    title = resolved?.name || metaName || currentUserName?.trim() || 'Tú';
+                }
+            } else if (isHostMember) {
+                title = `${resolved?.name || hostName || 'Anfitrión'} · Anfitrión`;
+            } else {
+                title =
+                    (resolved?.name && String(resolved.name).trim()) ||
+                    metaName ||
+                    (lkName && lkName !== p.identity ? lkName : '') ||
+                    (isAnon ? 'Invitado' : uid ? `Usuario ${uid.slice(0, 8)}…` : String(p.identity || 'Invitado'));
+            }
+            const avatarUrl = resolved?.avatar || metadata.avatar;
+            const initialBase = title.replace(/\s*\(Tú\)\s*$/i, '').replace(/\s*·\s*Anfitrión\s*$/i, '').trim();
+            const initial = (initialBase[0] || '?').toUpperCase();
+            return { title, avatarUrl, initial, isHostMember };
+        },
+        [participantProfileMap, hostLiveKitIdentity, isOwnStream, hostName, currentUserName],
+    );
+
     const rawCamTracks = useTracks([Track.Source.Camera], { onlySubscribed: false });
     const allCamTracks = useMemo(
         () => dedupeCameraTracksPerParticipant(rawCamTracks as any[]),
@@ -228,6 +309,17 @@ function ServicioInner({
     /** Con PDF/pizarra/pantalla a pantalla completa en móvil, el cajón lateral no existe: misma UI en hoja inferior. */
     const [mobilePanelSheetOpen, setMobilePanelSheetOpen] = useState(false);
     const servicioFacingRef = useRef<'user' | 'environment'>('user');
+    /** Web móvil (táctil, ≤1023px): solo espectadores usan panel lateral plegable — Safari iOS / Chrome Android. */
+    const [servicioPanelNarrow, setServicioPanelNarrow] = useState(false);
+    /** Espectador + pantalla estrecha: panel Chat/Q&A deslizante desde la derecha (cerrado por defecto = más vídeo). */
+    const [servicioViewerSidePanelOpen, setServicioViewerSidePanelOpen] = useState(false);
+
+    /** Al elegir pestaña desde el menú del host (barra superior), asegurar paneles visibles en móvil/presentación. */
+    useEffect(() => {
+        if (!panelFocusNonce) return;
+        setDrawerOpen(true);
+        setMobilePanelSheetOpen(true);
+    }, [panelFocusNonce]);
 
     useEffect(() => {
         if (typeof window === 'undefined') return;
@@ -237,6 +329,29 @@ function ServicioInner({
         mq.addEventListener('change', sync);
         return () => mq.removeEventListener('change', sync);
     }, []);
+
+    /** Panel lateral para espectadores: solo web móvil (táctil). Evita activarlo en escritorio con ventana estrecha. */
+    useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const mq = window.matchMedia('(max-width: 1023px) and (pointer: coarse)');
+        const sync = () => setServicioPanelNarrow(mq.matches);
+        sync();
+        mq.addEventListener('change', sync);
+        return () => mq.removeEventListener('change', sync);
+    }, []);
+
+    useEffect(() => {
+        if (!servicioPanelNarrow) setServicioViewerSidePanelOpen(false);
+    }, [servicioPanelNarrow]);
+
+    useEffect(() => {
+        if (!servicioPanelNarrow || isOwnStream || !servicioViewerSidePanelOpen) return;
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') setServicioViewerSidePanelOpen(false);
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [servicioPanelNarrow, isOwnStream, servicioViewerSidePanelOpen]);
 
     /** Id de encuesta cuyo overlay en vídeo el usuario cerró con ✕ (se vuelve a mostrar si hay otra encuesta activa). */
     const [dismissedOverlayPollId, setDismissedOverlayPollId] = useState<string | null>(null);
@@ -255,6 +370,8 @@ function ServicioInner({
     
     // Si hay pantalla compartida, pizarra, o PDF (el orden es jerárquico solo para display)
     const hasPresentation = effectiveWhiteboard || effectivePDFReader || hasLiveScreenShare;
+    /** Pizarra visible en el panel central (no pantalla compartida encima). Móvil: más alto que PDF para aprovechar el viewport. */
+    const servicioWhiteboardVisible = !!(effectiveWhiteboard && !hasLiveScreenShare);
 
     useEffect(() => {
         if (!hasPresentation) setMobilePanelSheetOpen(false);
@@ -401,11 +518,16 @@ function ServicioInner({
         return { gridTemplateColumns: '1fr 1fr', gridTemplateRows: `${row1} ${row2}`, gap: '0.5rem', minHeight: 0, height: '100%' };
     })();
 
+    /** Con PDF: cámaras con altura cómoda + scroll. Con pizarra: cámaras más bajas en móvil para que la pizarra use flex-1. */
     const videoSectionChrome =
         hasPresentation && count >= 2
-            ? 'min-w-0 min-h-0 flex-shrink-0 h-full p-2 w-[min(100%,24rem)] sm:w-[min(100%,26rem)] lg:min-w-[22rem] lg:max-w-[28rem] lg:w-[26rem]'
+            ? servicioWhiteboardVisible
+                ? 'min-w-0 min-h-0 max-lg:h-auto max-lg:min-h-[min(22vh,200px)] max-lg:max-h-[min(34vh,300px)] shrink-0 p-2 w-[min(100%,24rem)] sm:w-[min(100%,26rem)] lg:h-full lg:flex-shrink-0 lg:max-h-none lg:min-h-0 lg:min-w-[22rem] lg:max-w-[28rem] lg:w-[26rem]'
+                : 'min-w-0 min-h-0 max-lg:h-auto max-lg:min-h-[min(30vh,260px)] max-lg:max-h-[min(40vh,320px)] shrink-0 p-2 w-[min(100%,24rem)] sm:w-[min(100%,26rem)] lg:h-full lg:flex-shrink-0 lg:max-h-none lg:min-h-0 lg:min-w-[22rem] lg:max-w-[28rem] lg:w-[26rem]'
             : hasPresentation
-                ? 'w-48 lg:w-64 flex-shrink-0 h-full p-2'
+                ? servicioWhiteboardVisible
+                    ? 'w-full shrink-0 h-auto min-h-[min(20vh,180px)] max-lg:max-h-[min(28vh,260px)] p-2 lg:h-full lg:min-h-0 lg:max-h-none lg:w-64 lg:flex-shrink-0'
+                    : 'w-full shrink-0 h-auto min-h-[min(30vh,260px)] max-lg:min-h-[min(32vh,280px)] p-2 lg:h-full lg:min-h-0 lg:max-h-none lg:w-64 lg:flex-shrink-0'
                 : 'w-full h-full';
 
     const videoSection = (
@@ -430,13 +552,22 @@ function ServicioInner({
                             <p className="text-sm" style={{ color: `${TEAL_LIGHT}60` }}>Esperando participantes...</p>
                         </div>
                     ) : participants.map((p: any) => {
-                        const label = p.isLocal ? (isOwnStream ? hostName : 'Tú') : (p.name || p.identity || (isOwnStream ? 'Cliente' : hostName));
-                        const initials = label.split(' ').map((w: string) => w[0]).join('').slice(0, 2).toUpperCase();
+                        const ui = resolveParticipantUi(p);
+                        const label = ui.title;
                         return (
-                            <div key={p.sid} className="flex flex-col items-center gap-2">
-                                <div className="w-20 h-20 rounded-full flex items-center justify-center text-2xl font-bold text-white"
-                                    style={{ background: p.isLocal ? TEAL : '#374151' }}>{initials}</div>
-                                <p className="text-xs text-gray-400">{label}</p>
+                            <div key={p.sid} className="flex flex-col items-center gap-2 max-w-[44%]">
+                                <div
+                                    className="w-20 h-20 rounded-full flex items-center justify-center text-2xl font-bold text-white overflow-hidden border-2"
+                                    style={{ background: p.isLocal ? TEAL : '#374151', borderColor: p.isLocal ? `${TEAL}88` : 'rgba(255,255,255,0.12)' }}
+                                >
+                                    {ui.avatarUrl ? (
+                                        // eslint-disable-next-line @next/next/no-img-element
+                                        <img src={ui.avatarUrl} alt="" className="h-full w-full object-cover" />
+                                    ) : (
+                                        ui.initial
+                                    )}
+                                </div>
+                                <p className="text-xs text-gray-400 text-center truncate w-full" title={label}>{label}</p>
                                 <p className="text-[10px] text-gray-600">Cámara apagada</p>
                             </div>
                         );
@@ -448,13 +579,10 @@ function ServicioInner({
                         const p = trackRef.participant;
                         const pub = trackRef.publication;
                         const trackSid = pub?.trackSid || pub?.track?.sid || 'cam';
-                        const labelShort = p.isLocal
-                            ? 'Tú'
-                            : (p.name || p.identity || (isOwnStream ? 'Cliente' : hostName) || '?');
-                        const labelFull = p.isLocal ? (isOwnStream ? `${hostName} (Tú)` : 'Tú') : labelShort;
-                        const initials = p.isLocal
-                            ? 'TÚ'
-                            : (labelShort.replace(/^\s+/, '').slice(0, 2) || '●').toUpperCase();
+                        const ui = resolveParticipantUi(p);
+                        const labelFull = ui.title;
+                        const labelShort =
+                            labelFull.length > 20 ? `${labelFull.slice(0, 18)}…` : labelFull;
                         return (
                             <div
                                 key={`${p.sid}-${trackSid}`}
@@ -468,8 +596,17 @@ function ServicioInner({
                                 />
                                 <div className="absolute bottom-2 left-2 right-2 flex items-center gap-1.5 rounded-lg px-2 py-0.5 pointer-events-none"
                                     style={{ background: 'rgba(0,0,0,0.65)', backdropFilter: 'blur(6px)' }}>
-                                    <div className="w-4 h-4 rounded-full flex items-center justify-center text-[8px] font-bold text-white shrink-0"
-                                        style={{ background: p.isLocal ? TEAL : '#374151' }}>{initials}</div>
+                                    <div
+                                        className="w-4 h-4 rounded-full flex items-center justify-center text-[7px] font-bold text-white shrink-0 overflow-hidden"
+                                        style={{ background: p.isLocal ? TEAL : '#374151' }}
+                                    >
+                                        {ui.avatarUrl ? (
+                                            // eslint-disable-next-line @next/next/no-img-element
+                                            <img src={ui.avatarUrl} alt="" className="h-full w-full object-cover" />
+                                        ) : (
+                                            (p.isLocal && !isOwnStream ? 'T' : ui.initial).slice(0, 2)
+                                        )}
+                                    </div>
                                     <span className="text-white text-[10px] font-semibold truncate min-w-0" title={labelFull}>
                                         {count === 2 ? labelShort : labelFull}
                                     </span>
@@ -521,8 +658,13 @@ function ServicioInner({
     );
 
     const presentationSection = hasPresentation ? (
-        /* lg+: altura mínima explícita — solo hijos absolute colapsaban la caja en escritorio y no se veía PDF/pizarra */
-        <div className="flex-1 w-full min-w-0 min-h-0 h-full relative z-0 rounded-2xl overflow-hidden border border-gray-800 bg-white lg:min-h-[min(42vh,620px)]">
+        <div
+            className={
+                servicioWhiteboardVisible
+                    ? 'relative z-0 flex min-h-[min(32vh,360px)] w-full min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-gray-800 bg-white max-lg:min-h-0 max-lg:flex-1 max-lg:max-h-none lg:min-h-[min(42vh,620px)]'
+                    : 'relative z-0 min-h-[min(32vh,360px)] w-full min-w-0 flex-1 overflow-hidden rounded-2xl border border-gray-800 bg-white max-lg:max-h-[min(52vh,520px)] max-lg:flex-none lg:min-h-[min(42vh,620px)] lg:max-h-none'
+            }
+        >
             {hasLiveScreenShare && (
                 <VideoTrack trackRef={liveScreenShareTracks[0]} className="w-full h-full object-contain bg-black" />
             )}
@@ -552,9 +694,17 @@ function ServicioInner({
         </div>
     ) : null;
 
-    /* lg:flex-row alineado con el panel escritorio: antes xl:flex-row (1280px) dejaba flex-col en ventana “reducida” 1024–1279px; el vídeo con h-full robaba altura al flex-1 de PDF/pizarra */
+    /* lg:flex-row. Pizarra en móvil: columna flex-1 para que la pizarra llene el hueco entre cabecera y cámaras. */
     const mainStage = (
-        <div className="flex h-full min-h-0 w-full min-w-0 flex-col gap-2 lg:flex-row lg:items-stretch">
+        <div
+            className={`flex w-full min-w-0 flex-col gap-2 lg:h-full lg:min-h-0 lg:flex-row lg:items-stretch ${
+                servicioWhiteboardVisible
+                    ? 'max-lg:flex max-lg:min-h-0 max-lg:flex-1 max-lg:flex-col'
+                    : hasPresentation
+                      ? 'max-lg:h-auto max-lg:min-h-0'
+                      : 'h-full min-h-0'
+            }`}
+        >
             {presentationSection}
             {videoSection}
         </div>
@@ -641,6 +791,21 @@ function ServicioInner({
     );
 
     // ── Right panel content ────────────────────────────────────────────────────
+    const tabRowItems: { id: 'chat' | 'qa' | 'encuestas' | 'participantes' | 'estudio' | 'acceso'; label: string; icon: typeof MessageSquare }[] =
+        useMemo(() => {
+            const base: { id: 'chat' | 'qa' | 'encuestas' | 'participantes' | 'estudio' | 'acceso'; label: string; icon: typeof MessageSquare }[] = [
+                { id: 'chat', label: 'Chat', icon: MessageSquare },
+                { id: 'qa', label: 'Q&A', icon: HelpCircle },
+                { id: 'encuestas', label: 'Sondeo', icon: BarChart2 },
+                { id: 'participantes', label: 'Personas', icon: Users },
+            ];
+            if (isOwnStream) {
+                base.push({ id: 'estudio', label: 'Estudio', icon: SlidersHorizontal });
+                base.push({ id: 'acceso', label: 'Acceso', icon: Lock });
+            }
+            return base;
+        }, [isOwnStream]);
+
     const tabs = (
         <div
             className="scrollbar-none flex touch-pan-x flex-shrink-0 overflow-x-auto border-b"
@@ -648,14 +813,7 @@ function ServicioInner({
             role="tablist"
             aria-label="Panel de sala (servicio)"
         >
-            {([
-                { id: 'chat' as const, label: 'Chat', icon: MessageSquare },
-                { id: 'qa' as const, label: 'Q&A', icon: HelpCircle },
-                { id: 'encuestas' as const, label: 'Sondeo', icon: BarChart2 },
-                { id: 'participantes' as const, label: 'Personas', icon: Users },
-                ...(isOwnStream ? [{ id: 'estudio' as const, label: 'Estudio', icon: SlidersHorizontal }] : []),
-                ...(isOwnStream ? [{ id: 'acceso' as const, label: 'Acceso', icon: Lock }] : []),
-            ]).map(t => (
+            {tabRowItems.map((t) => (
                 <button
                     key={t.id}
                     type="button"
@@ -673,6 +831,9 @@ function ServicioInner({
             ))}
         </div>
     );
+
+    /** Espectador en móvil: columna fija oculta; panel desde la derecha (como Masterclass). */
+    const servicioViewerNarrowDrawer = !isOwnStream && servicioPanelNarrow;
 
     const panelBody = (
         <>
@@ -1060,31 +1221,20 @@ function ServicioInner({
                     ) : (
                         [...participants]
                             .sort((a: any, b: any) => {
-                                const aHost = session?.host_id && a.identity === session.host_id;
-                                const bHost = session?.host_id && b.identity === session.host_id;
+                                const aHost = !!(hostLiveKitIdentity && a.identity === hostLiveKitIdentity);
+                                const bHost = !!(hostLiveKitIdentity && b.identity === hostLiveKitIdentity);
                                 if (aHost && !bHost) return -1;
                                 if (!aHost && bHost) return 1;
                                 if (a.isLocal && !b.isLocal) return -1;
                                 if (!a.isLocal && b.isLocal) return 1;
-                                const na = (a.name || a.identity || '').toString();
-                                const nb = (b.name || b.identity || '').toString();
+                                const na = resolveParticipantUi(a).title;
+                                const nb = resolveParticipantUi(b).title;
                                 return na.localeCompare(nb);
                             })
                             .map((p: any) => {
-                                const isHostMember = !!(session?.host_id && p.identity === session.host_id);
-                                let title: string;
-                                if (p.isLocal) {
-                                    title = isOwnStream ? `${hostName} (Tú)` : (currentUserName?.trim() || 'Tú');
-                                } else if (isHostMember) {
-                                    title = `${hostName} · Anfitrión`;
-                                } else {
-                                    const id = String(p.identity || '');
-                                    if (id.startsWith('viewer-') || id.startsWith('anon-')) title = 'Invitado';
-                                    else if (p.name && p.name !== id) title = p.name;
-                                    else if (/^[0-9a-f-]{36}$/i.test(id)) title = `Usuario ${id.slice(0, 8)}…`;
-                                    else title = id.length > 28 ? `${id.slice(0, 14)}…` : id;
-                                }
-                                const initial = (title.replace(/\s*\(Tú\)\s*$/i, '').trim()[0] || '?').toUpperCase();
+                                const ui = resolveParticipantUi(p);
+                                const title = ui.title;
+                                const isHostMember = ui.isHostMember;
                                 return (
                                     <div key={p.sid || p.identity}
                                         className="rounded-xl p-2.5 flex items-center gap-2.5"
@@ -1092,10 +1242,19 @@ function ServicioInner({
                                             background: p.isLocal ? `${TEAL}12` : 'rgba(255,255,255,0.04)',
                                             border: `1px solid ${p.isLocal ? `${TEAL}35` : 'rgba(255,255,255,0.07)'}`,
                                         }}>
-                                        <div className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold text-white flex-shrink-0"
-                                            style={{ background: isHostMember ? TEAL : '#4B5563' }}>{initial}</div>
+                                        <div
+                                            className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold text-white flex-shrink-0 overflow-hidden"
+                                            style={{ background: isHostMember ? TEAL : '#4B5563' }}
+                                        >
+                                            {ui.avatarUrl ? (
+                                                // eslint-disable-next-line @next/next/no-img-element
+                                                <img src={ui.avatarUrl} alt="" className="h-full w-full object-cover" />
+                                            ) : (
+                                                ui.initial
+                                            )}
+                                        </div>
                                         <div className="flex-1 min-w-0">
-                                            <p className="text-xs font-bold text-white truncate">{title}</p>
+                                            <p className="text-xs font-bold text-white truncate" title={title}>{title}</p>
                                             <p className="text-[9px] text-gray-500">
                                                 {p.isLocal ? 'Este dispositivo' : (isHostMember ? 'En vivo' : 'Conectado')}
                                                 {typeof p.isMicrophoneEnabled === 'boolean' && (
@@ -1161,20 +1320,79 @@ function ServicioInner({
         <>
             <RoomAudioRenderer />
 
-            {/* ── DESKTOP (lg+): side-by-side ─────────────────────────────── */}
-            <div className="hidden lg:flex flex-1 overflow-hidden min-h-0">
-                <div className="flex-1 flex flex-col min-w-0 p-2 gap-2">
-                    <div className="flex-1 min-h-0">{mainStage}</div>
-                    <div className="flex-shrink-0 py-1">{controls}</div>
+            {/* ── Vídeo + panel: anfitrión siempre columna fija; espectador en ≤1023px usa cajón lateral (Masterclass). ── */}
+            <div className="flex flex-1 overflow-hidden min-h-0">
+                <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 p-2">
+                    <div
+                        className={`flex min-h-0 flex-1 flex-col ${
+                            hasPresentation && !servicioWhiteboardVisible
+                                ? 'max-lg:overflow-y-auto max-lg:overscroll-y-contain max-lg:[-webkit-overflow-scrolling:touch] lg:overflow-hidden'
+                                : 'overflow-hidden'
+                        }`}
+                    >
+                        {mainStage}
+                    </div>
+                    <div className="flex-shrink-0 py-1 pb-[max(0.25rem,env(safe-area-inset-bottom))]">{controls}</div>
                 </div>
-                <div className="w-72 flex-shrink-0 flex flex-col border-l min-h-0 overflow-hidden" style={{ background: '#0A1628', borderColor: 'rgba(255,255,255,0.07)' }}>
-                    {tabs}
-                    <div className="flex flex-col flex-1 min-h-0 overflow-hidden">{panelBody}</div>
-                </div>
+                {!servicioViewerNarrowDrawer && (
+                    <div
+                        className="flex w-72 min-h-0 flex-shrink-0 flex-col overflow-hidden border-l"
+                        style={{ background: '#0A1628', borderColor: 'rgba(255,255,255,0.07)' }}
+                    >
+                        {tabs}
+                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{panelBody}</div>
+                    </div>
+                )}
             </div>
 
-            {/* ── MOBILE (< lg): stacked ──────────────────────────────────── */}
-            <div className="flex lg:hidden flex-col flex-1 overflow-hidden min-h-0">
+            {servicioViewerNarrowDrawer && servicioViewerSidePanelOpen && (
+                <>
+                    <button
+                        type="button"
+                        className="fixed inset-0 z-[10050] bg-black/45"
+                        aria-label="Cerrar panel de sala"
+                        onClick={() => setServicioViewerSidePanelOpen(false)}
+                    />
+                    <div
+                        id="servicio-viewer-side-toolbar"
+                        className="fixed right-0 top-0 z-[10051] flex h-[100dvh] max-h-[100dvh] w-[min(320px,88vw)] max-w-[320px] flex-col border-l border-white/10 shadow-2xl"
+                        style={{ background: '#0A1628' }}
+                    >
+                        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 px-2 py-2">
+                            <span className="truncate pl-1 text-xs font-bold text-white">Chat y paneles</span>
+                            <button
+                                type="button"
+                                onClick={() => setServicioViewerSidePanelOpen(false)}
+                                className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg text-white/85 hover:bg-white/10"
+                                aria-label="Ocultar panel"
+                            >
+                                <X className="h-5 w-5" />
+                            </button>
+                        </div>
+                        {tabs}
+                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{panelBody}</div>
+                    </div>
+                </>
+            )}
+
+            {servicioViewerNarrowDrawer && !servicioViewerSidePanelOpen && (
+                <button
+                    type="button"
+                    className="fixed right-0 top-[max(6rem,26svh)] z-[10052] flex max-w-[3.35rem] touch-manipulation flex-col items-center gap-1 rounded-l-xl border border-white/20 border-r-0 bg-[#0A1628] py-2.5 pl-2.5 pr-1.5 text-white shadow-[0_4px_24px_rgba(0,0,0,0.45)] active:scale-[0.98]"
+                    onClick={() => setServicioViewerSidePanelOpen(true)}
+                    aria-expanded={false}
+                    aria-controls="servicio-viewer-side-toolbar"
+                >
+                    <PanelRightOpen className="h-4 w-4 shrink-0 text-teal-300" aria-hidden />
+                    <span className="max-w-[2.4rem] text-center text-[8px] font-bold leading-tight text-white/90">
+                        Chat y paneles
+                    </span>
+                    <ChevronLeft className="h-3.5 w-3.5 shrink-0 text-white/45" aria-hidden />
+                </button>
+            )}
+
+            {/* ── Layout apilado legacy (desactivado: se usa siempre la columna anterior) ──────────────────────────────────── */}
+            <div className="hidden flex-col flex-1 overflow-hidden min-h-0">
 
                 {hasPresentation ? (
                     /* ── Presentation mode: TRUE fullscreen — covers entire viewport ── */
@@ -1345,6 +1563,118 @@ function ServicioInner({
     );
 }
 
+/** Botón + menú vertical de pestañas (host). Compartido barra móvil / escritorio. */
+function ServicioHostBarTools({
+    menuOpen,
+    setMenuOpen,
+    setRightTab,
+    setPanelFocusNonce,
+    showWhiteboard,
+    setShowWhiteboard,
+    showPDFReader,
+    setShowPDFReader,
+    wrapperClassName,
+    stopPropagationOnToggle,
+}: {
+    menuOpen: boolean;
+    setMenuOpen: Dispatch<SetStateAction<boolean>>;
+    setRightTab: (t: 'chat' | 'qa' | 'encuestas' | 'participantes' | 'estudio' | 'acceso') => void;
+    setPanelFocusNonce: Dispatch<SetStateAction<number>>;
+    showWhiteboard: boolean;
+    setShowWhiteboard: (v: boolean) => void;
+    showPDFReader: boolean;
+    setShowPDFReader: (v: boolean) => void;
+    wrapperClassName: string;
+    stopPropagationOnToggle?: boolean;
+}) {
+    return (
+        <div className={wrapperClassName}>
+            <button
+                type="button"
+                onClick={(e) => {
+                    if (stopPropagationOnToggle) e.stopPropagation();
+                    setMenuOpen((o) => !o);
+                }}
+                aria-expanded={menuOpen}
+                aria-haspopup="menu"
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-white/15 bg-white/5 text-white/90 transition-colors hover:bg-white/10"
+                title="Menú de sala"
+            >
+                <SlidersHorizontal className="h-5 w-5" />
+            </button>
+            {menuOpen && (
+                <>
+                    <button
+                        type="button"
+                        className="fixed inset-0 z-[10020] bg-black/40"
+                        aria-label="Cerrar menú"
+                        onClick={() => setMenuOpen(false)}
+                    />
+                    <div
+                        role="menu"
+                        className="absolute right-0 top-full z-[10021] mt-1.5 w-[min(17rem,calc(100vw-1.5rem))] overflow-hidden rounded-xl border border-white/10 bg-[#141516] py-1 shadow-2xl"
+                    >
+                        {(
+                            [
+                                { id: 'chat' as const, icon: MessageSquare, label: 'Chat' },
+                                { id: 'qa' as const, icon: HelpCircle, label: 'Q&A' },
+                                { id: 'encuestas' as const, icon: BarChart2, label: 'Sondeo' },
+                                { id: 'participantes' as const, icon: Users, label: 'Personas' },
+                                { id: 'estudio' as const, icon: SlidersHorizontal, label: 'Estudio' },
+                                { id: 'acceso' as const, icon: Lock, label: 'Acceso' },
+                            ] as const
+                        ).map((row) => (
+                            <button
+                                key={row.id}
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                    setRightTab(row.id);
+                                    setPanelFocusNonce((n) => n + 1);
+                                    setMenuOpen(false);
+                                }}
+                                className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm text-white/90 transition-colors hover:bg-white/10"
+                            >
+                                <row.icon className="h-4 w-4 shrink-0 text-teal-300" aria-hidden />
+                                <span className="font-semibold">{row.label}</span>
+                            </button>
+                        ))}
+                        <div className="my-1 border-t border-white/10" />
+                        <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                                setShowWhiteboard(!showWhiteboard);
+                                if (!showWhiteboard) setShowPDFReader(false);
+                                setPanelFocusNonce((n) => n + 1);
+                                setMenuOpen(false);
+                            }}
+                            className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm text-white/90 transition-colors hover:bg-white/10"
+                        >
+                            <Pencil className="h-4 w-4 shrink-0 text-amber-300" aria-hidden />
+                            <span className="font-semibold">{showWhiteboard ? 'Cerrar pizarra' : 'Pizarra'}</span>
+                        </button>
+                        <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                                setShowPDFReader(!showPDFReader);
+                                if (!showPDFReader) setShowWhiteboard(false);
+                                setPanelFocusNonce((n) => n + 1);
+                                setMenuOpen(false);
+                            }}
+                            className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm text-white/90 transition-colors hover:bg-white/10"
+                        >
+                            <FileText className="h-4 w-4 shrink-0 text-sky-300" aria-hidden />
+                            <span className="font-semibold">{showPDFReader ? 'Cerrar PDF' : 'Lector PDF'}</span>
+                        </button>
+                    </div>
+                </>
+            )}
+        </div>
+    );
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Exported shell — holds state and mounts ONE LiveKitRoom
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1375,6 +1705,9 @@ export default function ServicioLiveRoom({
     // elapsed: use external value from parent (authoritative timer) if available
     const elapsed = externalElapsedSecs ?? 0;
     const [rightTab, setRightTab] = useState<'chat' | 'qa' | 'encuestas' | 'participantes' | 'estudio' | 'acceso'>('chat');
+    /** Menú vertical en la barra (host), mismo criterio que Masterclass: abre pestañas / acciones rápidas. */
+    const [servicioHostToolsOpen, setServicioHostToolsOpen] = useState(false);
+    const [panelFocusNonce, setPanelFocusNonce] = useState(0);
     const [chatInput, setChatInput] = useState('');
     const [qaInput, setQaInput] = useState('');
 
@@ -2049,39 +2382,81 @@ export default function ServicioLiveRoom({
                     <span>⏰ Te quedan {fmtRemaining(remainingSecs)} de live — <a href="/dashboard/tienda-lives" target="_blank" className="underline font-bold">Comprar más horas</a></span>
                 </div>
             )}
-            {/* TOP BAR */}
-            <div className="flex-shrink-0 flex items-center justify-between px-3 py-2 border-b"
-                style={{ background: '#0A1628', borderColor: 'rgba(255,255,255,0.08)' }}>
-                <div className="flex items-center gap-2">
-                    <div className="w-7 h-7 rounded-lg flex items-center justify-center" style={{ background: TEAL }}>
-                        <Radio className="w-3.5 h-3.5 text-white animate-pulse" />
+            {/* TOP BAR (cabecera de sesión — siempre visible; la retráctil en móvil es la barra de pestañas Chat/Q&A en ServicioInner). */}
+            <div
+                className="relative z-[10003] flex flex-shrink-0 items-center justify-between border-b px-3 py-2"
+                style={{ background: '#0A1628', borderColor: 'rgba(255,255,255,0.08)' }}
+            >
+                <div className="flex min-w-0 items-center gap-2">
+                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg" style={{ background: TEAL }}>
+                        <Radio className="h-3.5 w-3.5 animate-pulse text-white" />
                     </div>
-                    <span className="text-white font-bold text-sm">GoPocket <span style={{ color: TEAL_LIGHT }}>Live</span> · Servicio</span>
+                    <span className="truncate text-sm font-bold text-white">
+                        GoPocket <span style={{ color: TEAL_LIGHT }}>Live</span> · Servicio
+                    </span>
                 </div>
-                <div className="flex-1 mx-2 text-center">
-                    <p className="text-white font-semibold text-xs truncate">{session?.title || 'Consulta en Vivo'}</p>
-                    <div className="flex items-center justify-center gap-2 mt-0.5">
-                        {isLive && <>
-                            <span className="flex items-center gap-1 text-red-400 text-[10px] font-bold">
-                                <span className="w-1.5 h-1.5 bg-red-400 rounded-full animate-pulse" />EN VIVO
-                            </span>
-                            <span className="flex items-center gap-1 text-gray-400 text-[10px]">
-                                <Clock className="w-3 h-3" />{fmt(elapsed)}
-                            </span>
-                            {/* Contador de horas restantes (solo host) */}
-                            {isOwnStream && remainingSecs !== null && (
-                                <span className="flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full"
-                                    style={{
-                                        background: isHoursImminent ? 'rgba(198,40,40,0.3)' : isHoursCritical ? 'rgba(230,81,0,0.25)' : isHoursWarning ? 'rgba(245,124,0,0.2)' : 'rgba(0,137,123,0.2)',
-                                        color: isHoursImminent ? '#ef5350' : isHoursCritical ? '#ff7043' : isHoursWarning ? '#ffa726' : TEAL_LIGHT,
-                                        border: `1px solid ${isHoursImminent ? '#ef535050' : isHoursCritical ? '#ff704350' : isHoursWarning ? '#ffa72650' : `${TEAL}50`}`
-                                    }}>
-                                    ⏱ {fmtRemaining(remainingSecs)}
+                <div className="mx-1 min-w-0 flex-1 text-center sm:mx-2">
+                    <p className="truncate text-xs font-semibold text-white">{session?.title || 'Consulta en Vivo'}</p>
+                    <div className="mt-0.5 flex flex-wrap items-center justify-center gap-2">
+                        {isLive && (
+                            <>
+                                <span className="flex items-center gap-1 text-[10px] font-bold text-red-400">
+                                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-400" />
+                                    EN VIVO
                                 </span>
-                            )}
-                        </>}
+                                <span className="flex items-center gap-1 text-[10px] text-gray-400">
+                                    <Clock className="h-3 w-3" />
+                                    {fmt(elapsed)}
+                                </span>
+                                {isOwnStream && remainingSecs !== null && (
+                                    <span
+                                        className="flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold"
+                                        style={{
+                                            background: isHoursImminent
+                                                ? 'rgba(198,40,40,0.3)'
+                                                : isHoursCritical
+                                                  ? 'rgba(230,81,0,0.25)'
+                                                  : isHoursWarning
+                                                    ? 'rgba(245,124,0,0.2)'
+                                                    : 'rgba(0,137,123,0.2)',
+                                            color: isHoursImminent
+                                                ? '#ef5350'
+                                                : isHoursCritical
+                                                  ? '#ff7043'
+                                                  : isHoursWarning
+                                                    ? '#ffa726'
+                                                    : TEAL_LIGHT,
+                                            border: `1px solid ${
+                                                isHoursImminent
+                                                    ? '#ef535050'
+                                                    : isHoursCritical
+                                                      ? '#ff704350'
+                                                      : isHoursWarning
+                                                        ? '#ffa72650'
+                                                        : `${TEAL}50`
+                                            }`,
+                                        }}
+                                    >
+                                        ⏱ {fmtRemaining(remainingSecs)}
+                                    </span>
+                                )}
+                            </>
+                        )}
                     </div>
                 </div>
+                {isOwnStream && (
+                    <ServicioHostBarTools
+                        menuOpen={servicioHostToolsOpen}
+                        setMenuOpen={setServicioHostToolsOpen}
+                        setRightTab={setRightTab}
+                        setPanelFocusNonce={setPanelFocusNonce}
+                        showWhiteboard={!!showWhiteboard}
+                        setShowWhiteboard={setShowWhiteboard ?? (() => {})}
+                        showPDFReader={!!showPDFReader}
+                        setShowPDFReader={setShowPDFReader ?? (() => {})}
+                        wrapperClassName="relative shrink-0"
+                    />
+                )}
             </div>
 
             {/* SINGLE LiveKitRoom — layout handled by ServicioInner */}
@@ -2090,7 +2465,7 @@ export default function ServicioLiveRoom({
                     token={livekitToken}
                     serverUrl={livekitUrl}
                     connect={true}
-                    audio={mic}
+                    audio={isOwnStream ? true : mic}
                     video={cam}
                     className="flex-1 flex flex-col min-h-0 overflow-hidden"
                     style={{ background: 'transparent' }}
@@ -2141,6 +2516,7 @@ export default function ServicioLiveRoom({
                         sessionId={sessionId ?? session?.id}
                         currentUserId={currentUserId}
                         currentUserName={currentUserName ?? undefined}
+                        panelFocusNonce={panelFocusNonce}
                     />
                 </LiveKitRoom>
             ) : (

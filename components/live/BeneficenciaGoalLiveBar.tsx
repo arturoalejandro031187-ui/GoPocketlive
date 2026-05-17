@@ -98,8 +98,9 @@ export function BeneficenciaGoalLiveBar({
     const pct = Math.min(100, (raisedMxn / safeGoal) * 100);
     const isOverlay = variant === 'overlay';
 
-    const rgbConic =
-        'conic-gradient(from 0deg, #ff1a1a, #fffc00, #00ff66, #00e5ff, #7c3bff, #ff00aa, #ff1a1a)';
+    /** Borde animado contenido (sin conic rotatorio ni blur que “escape” del card). */
+    const borderGradient =
+        'linear-gradient(118deg, rgba(251,113,133,0.42), rgba(192,132,252,0.32), rgba(45,212,191,0.34), rgba(251,113,133,0.42))';
 
     const pad = isOverlay ? 'px-3.5 py-3 sm:px-4 sm:py-3.5' : 'px-3 py-2';
     const mb = isOverlay ? 'mb-2' : 'mb-1.5';
@@ -112,27 +113,38 @@ export function BeneficenciaGoalLiveBar({
                     ? {
                           opacity: 1,
                           y: 0,
-                          scale: flash ? [1, 1.04, 1] : [1, 1.006, 1],
+                          scale: flash ? [1, 1.018, 1] : 1,
                       }
                     : { opacity: 1, y: 0 }
             }
             transition={
                 isOverlay
                     ? {
-                          scale: flash ? { duration: 0.45 } : { duration: 2.6, repeat: Infinity, ease: 'easeInOut' },
+                          scale: flash ? { duration: 0.42 } : { duration: 0.2 },
                           opacity: { duration: 0.35 },
                           y: { type: 'spring', stiffness: 260, damping: 24 },
                       }
                     : { type: 'spring', stiffness: 120, damping: 20 }
             }
-            className="pointer-events-none w-full max-w-[560px] mx-auto relative rounded-2xl overflow-hidden shadow-2xl shadow-red-950/40"
+            className="pointer-events-none w-full max-w-[560px] mx-auto relative rounded-2xl overflow-hidden shadow-xl shadow-black/35 ring-1 ring-white/10"
         >
             <motion.div
                 aria-hidden
-                className="absolute inset-0 scale-[1.35] origin-center"
-                style={{ background: rgbConic }}
-                animate={{ rotate: 360 }}
-                transition={{ duration: flash ? 2.2 : 5.5, repeat: Infinity, ease: 'linear' }}
+                className="absolute inset-0 rounded-2xl"
+                style={{
+                    background: borderGradient,
+                    backgroundSize: '240% 240%',
+                }}
+                animate={{
+                    backgroundPosition: flash
+                        ? ['38% 42%', '62% 58%', '38% 42%']
+                        : ['0% 48%', '100% 52%', '0% 48%'],
+                }}
+                transition={{
+                    duration: flash ? 1.1 : 14,
+                    repeat: Infinity,
+                    ease: 'easeInOut',
+                }}
             />
             <motion.div
                 className="absolute inset-[2px] rounded-[14px] bg-gradient-to-br from-red-950/98 via-red-900/96 to-zinc-950/98 backdrop-blur-xl z-[1] border border-white/10"
@@ -151,8 +163,8 @@ export function BeneficenciaGoalLiveBar({
                         }`}
                     >
                         <motion.span
-                            animate={isOverlay ? { scale: [1, 1.12, 1] } : {}}
-                            transition={isOverlay ? { duration: 1.5, repeat: Infinity, ease: 'easeInOut' } : {}}
+                            animate={isOverlay ? { scale: [1, 1.06, 1] } : {}}
+                            transition={isOverlay ? { duration: 2.8, repeat: Infinity, ease: 'easeInOut' } : {}}
                             className="inline-flex"
                         >
                             <Heart
@@ -183,29 +195,29 @@ export function BeneficenciaGoalLiveBar({
                         animate={{ width: `${pct}%` }}
                         transition={{ type: 'spring', stiffness: isOverlay ? 90 : 120, damping: isOverlay ? 18 : 20 }}
                     >
-                        <div className="absolute inset-0 bg-gradient-to-r from-red-800 via-red-500 to-white" />
+                        <div className="absolute inset-0 bg-gradient-to-r from-rose-900 via-rose-500 to-amber-50/95" />
                         <motion.div
-                            className="absolute inset-0 opacity-90"
+                            className="absolute inset-0 opacity-[0.55]"
                             style={{
                                 background:
-                                    'linear-gradient(90deg, transparent, rgba(255,0,80,0.85), rgba(0,255,180,0.7), rgba(80,120,255,0.75), transparent)',
-                                backgroundSize: '220% 100%',
+                                    'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.22) 48%, transparent 100%)',
+                                backgroundSize: '160% 100%',
                             }}
-                            animate={{ backgroundPosition: ['0% 0%', '200% 0%'] }}
-                            transition={{ duration: isOverlay ? 2.2 : 2.6, repeat: Infinity, ease: 'linear' }}
+                            animate={{ backgroundPosition: ['0% 0%', '100% 0%'] }}
+                            transition={{ duration: isOverlay ? 4.2 : 5, repeat: Infinity, ease: 'linear' }}
                         />
                     </motion.div>
                     <motion.div
-                        className="absolute inset-y-0 -left-1 w-20 sm:w-24 bg-gradient-to-r from-transparent via-white/50 to-transparent blur-sm mix-blend-screen"
-                        animate={{ x: ['-30%', '620%'] }}
-                        transition={{ duration: isOverlay ? 1.85 : 2.1, repeat: Infinity, ease: 'linear' }}
+                        className="absolute inset-y-0 -left-1 w-16 sm:w-20 bg-gradient-to-r from-transparent via-white/35 to-transparent blur-md mix-blend-screen opacity-80"
+                        animate={{ x: ['-20%', '520%'] }}
+                        transition={{ duration: isOverlay ? 3.4 : 3.8, repeat: Infinity, ease: 'linear' }}
                     />
                     {isOverlay && (
                         <motion.div
                             className="pointer-events-none absolute inset-0 rounded-full"
-                            style={{ boxShadow: 'inset 0 0 14px rgba(255,255,255,0.18)' }}
-                            animate={{ opacity: [0.45, 0.95, 0.45] }}
-                            transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
+                            style={{ boxShadow: 'inset 0 0 10px rgba(255,255,255,0.12)' }}
+                            animate={{ opacity: [0.35, 0.62, 0.35] }}
+                            transition={{ duration: 3.2, repeat: Infinity, ease: 'easeInOut' }}
                         />
                     )}
                 </div>

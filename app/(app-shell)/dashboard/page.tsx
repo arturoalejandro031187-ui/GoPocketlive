@@ -17,6 +17,7 @@ import { GlobalQuickLinks } from '@/components/common/GlobalQuickLinks';
 import { LiveSidebarAd } from '@/components/live/LiveSidebarAd';
 import { writeShellCache, clearShellCache } from '@/lib/social/shellSessionCache';
 import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
+import { compressImageInBrowser } from '@/lib/social/compressImageInBrowser';
 
 const CreatePostBox = dynamic(() => import('@/components/social/CreatePostBox'), { ssr: false });
 const StoriesBar = dynamic(() => import('@/components/stories/StoriesBar').then(m => m.StoriesBar), { ssr: false });
@@ -252,8 +253,9 @@ export default function SocialFeedPage() {
             const { data: sessionData } = await supabase.auth.getSession();
             const currentToken = sessionData?.session?.access_token || token;
 
+            const compressed = await compressImageInBrowser(file, 3.5, 3000);
             const form = new FormData();
-            form.append('files', file);
+            form.append('files', compressed);
             form.append('purpose', 'cover');
             const res = await fetchWithTimeout('/api/social/upload', {
                 method: 'POST',

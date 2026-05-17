@@ -7,7 +7,7 @@ import {
     Eraser, Pencil, MousePointer2, Trash2,
     Plus, ChevronLeft, ChevronRight, FileText
 } from 'lucide-react';
-import { supabase } from '@/lib/supabase/client';
+import { supabaseLiveBrowser } from '@/lib/supabase/client';
 
 interface WhiteboardPanelProps {
     sessionId: string;
@@ -23,11 +23,24 @@ type PageData = object; // Fabric JSON
 const WORKSPACE_WIDTH = 900;
 const WORKSPACE_HEIGHT = 550;
 
-function applyWhiteboardDisplayScale(areaEl: HTMLDivElement | null, canvas: InstanceType<typeof FabCanvas> | null) {
+/** Espectador siempre; anfitrión en ≤1023px: escala por ancho + scroll. Anfitrión en escritorio: encaja en el hueco. */
+function shouldFitWhiteboardWidthOnly(isHost: boolean) {
+    if (!isHost) return true;
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia('(max-width: 1023px)').matches;
+}
+
+function applyWhiteboardDisplayScale(
+    areaEl: HTMLDivElement | null,
+    canvas: InstanceType<typeof FabCanvas> | null,
+    fitWidthOnly: boolean,
+) {
     if (!areaEl || !canvas) return;
     const pw = Math.max(120, areaEl.clientWidth);
     const ph = Math.max(120, areaEl.clientHeight);
-    const scale = Math.min(pw / WORKSPACE_WIDTH, ph / WORKSPACE_HEIGHT);
+    const scale = fitWidthOnly
+        ? pw / WORKSPACE_WIDTH
+        : Math.min(pw / WORKSPACE_WIDTH, ph / WORKSPACE_HEIGHT);
     const cssW = Math.round(WORKSPACE_WIDTH * scale);
     const cssH = Math.round(WORKSPACE_HEIGHT * scale);
     try {
@@ -59,7 +72,16 @@ export function WhiteboardPanel({
     const pagesRef = useRef<PageData[]>([]);
     const currentPageRef = useRef(0);
     const channelRef = useRef<any>(null);
+    /** Cancelar debounce de canvas→broadcast al limpiar (evita reenviar estado viejo). */
+    const wbDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    /** Evita broadcast mientras loadFromJSON dispara object:added por cada objeto. */
+    const isHydratingRef = useRef(false);
+    const broadcastSeqRef = useRef(0);
+    const isHostRef = useRef(isHost);
     const storageKey = `whiteboard_pages_${sessionId}`;
+    useEffect(() => {
+        isHostRef.current = isHost;
+    }, [isHost]);
 
     // Keep refs in sync
     useEffect(() => { pagesRef.current = pages; }, [pages]);
@@ -83,26 +105,43 @@ export function WhiteboardPanel({
         if (!canvas) return;
         const src = pagesArr || pagesRef.current;
         const pageData = src[pageIndex];
-        if (pageData && Object.keys(pageData).length > 0) {
-            try {
-                await canvas.loadFromJSON(pageData);
-                if (!isHost) {
-                    canvas.forEachObject((obj: any) => {
-                        obj.selectable = false;
-                        obj.evented = false;
-                        obj.hasControls = false;
-                        obj.hasBorders = false;
-                    });
-                    canvas.selection = false;
-                }
+        isHydratingRef.current = true;
+        try {
+            if (pageData && Object.keys(pageData).length > 0) {
+                try {
+                    await canvas.loadFromJSON(pageData);
+                    if (!isHost) {
+                        canvas.forEachObject((obj: any) => {
+                            obj.selectable = false;
+                            obj.evented = false;
+                            obj.hasControls = false;
+                            obj.hasBorders = false;
+                        });
+                        canvas.selection = false;
+                    }
+                    canvas.renderAll();
+                    requestAnimationFrame(() =>
+                        applyWhiteboardDisplayScale(
+                            canvasAreaRef.current,
+                            canvas,
+                            shouldFitWhiteboardWidthOnly(isHostRef.current),
+                        ),
+                    );
+                } catch (e) { console.error('[WB] loadPage error', e); }
+            } else {
+                canvas.clear();
+                canvas.backgroundColor = '#ffffff';
                 canvas.renderAll();
-                requestAnimationFrame(() => applyWhiteboardDisplayScale(canvasAreaRef.current, canvas));
-            } catch (e) { console.error('[WB] loadPage error', e); }
-        } else {
-            canvas.clear();
-            canvas.backgroundColor = '#ffffff';
-            canvas.renderAll();
-            requestAnimationFrame(() => applyWhiteboardDisplayScale(canvasAreaRef.current, canvas));
+                requestAnimationFrame(() =>
+                    applyWhiteboardDisplayScale(
+                        canvasAreaRef.current,
+                        canvas,
+                        shouldFitWhiteboardWidthOnly(isHostRef.current),
+                    ),
+                );
+            }
+        } finally {
+            isHydratingRef.current = false;
         }
     }, [isHost]);
 
@@ -111,37 +150,94 @@ export function WhiteboardPanel({
         try { localStorage.setItem(storageKey, JSON.stringify(pgs)); } catch { }
     }, [storageKey]);
 
-    // ── Broadcast to viewers (with chunked fallback for large canvases) ───────
-    const WB_CHUNK_SIZE = 28_000; // Stay safely under Supabase 32KB limit
+    // ── Broadcast to viewers (chunk si supera límite Realtime; Free ≈ 256 KB por mensaje) ───────
+    const WB_MAX_ONE_SHOT_BYTES = 200_000;
+    const WB_CHAR_CHUNK = 10_000;
     const broadcastState = useCallback((pgs: PageData[], pageIdx: number) => {
-        if (!isHost || !channelRef.current) return;
+        if (!isHost || !channelRef.current || isHydratingRef.current) return;
         const ch = channelRef.current;
+        const seq = ++broadcastSeqRef.current;
         try {
-            const json = JSON.stringify({ pages: pgs, currentPage: pageIdx });
-            if (json.length <= WB_CHUNK_SIZE) {
-                // Small enough — send in one shot
+            const inner = JSON.stringify({ pages: pgs, currentPage: pageIdx });
+            const byteLen = new TextEncoder().encode(inner).byteLength;
+            if (byteLen <= WB_MAX_ONE_SHOT_BYTES) {
                 ch.send({
                     type: 'broadcast',
                     event: 'wb:full_state',
-                    payload: { pages: pgs, currentPage: pageIdx }
+                    payload: { pages: pgs, currentPage: pageIdx },
                 });
-            } else {
-                // Too large — chunk it
-                const total = Math.ceil(json.length / WB_CHUNK_SIZE);
-                for (let i = 0; i < total; i++) {
-                    const slice = json.slice(i * WB_CHUNK_SIZE, (i + 1) * WB_CHUNK_SIZE);
-                    setTimeout(() => {
-                        ch.send({
+                return;
+            }
+            const total = Math.ceil(inner.length / WB_CHAR_CHUNK) || 1;
+            for (let i = 0; i < total; i++) {
+                const slice = inner.slice(i * WB_CHAR_CHUNK, (i + 1) * WB_CHAR_CHUNK);
+                const delay = i * 100;
+                setTimeout(() => {
+                    const cur = channelRef.current;
+                    if (!cur) return;
+                    try {
+                        cur.send({
                             type: 'broadcast',
                             event: 'wb:chunk',
-                            payload: { slice, index: i, total }
+                            payload: { slice, index: i, total, seq },
                         });
-                    }, i * 80);
-                }
+                    } catch (e) {
+                        console.error('[WB] chunk send error', e);
+                    }
+                }, delay);
             }
         } catch (e) { console.error('[WB] broadcast error', e); }
     }, [isHost]);
 
+    const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+
+    const executeClearAllPages = useCallback(() => {
+        if (wbDebounceTimerRef.current) {
+            clearTimeout(wbDebounceTimerRef.current);
+            wbDebounceTimerRef.current = null;
+        }
+        const canvas = fabricCanvasRef.current;
+        if (canvas) {
+            canvas.clear();
+            canvas.backgroundColor = '#ffffff';
+            canvas.renderAll();
+            requestAnimationFrame(() =>
+                applyWhiteboardDisplayScale(
+                    canvasAreaRef.current,
+                    fabricCanvasRef.current,
+                    shouldFitWhiteboardWidthOnly(isHost),
+                ),
+            );
+        }
+        pagesRef.current = [{}];
+        setPages([{}]);
+        currentPageRef.current = 0;
+        setCurrentPage(0);
+        try {
+            localStorage.removeItem(storageKey);
+        } catch {
+            /* ignore */
+        }
+        try {
+            persistPages([{}]);
+        } catch {
+            /* ignore */
+        }
+        try {
+            if (channelRef.current) {
+                channelRef.current.send({
+                    type: 'broadcast',
+                    event: 'wb:clear_all',
+                    payload: {},
+                });
+            }
+        } catch (e) {
+            console.warn('[WB] clear_all broadcast', e);
+        }
+        if (isHost) {
+            broadcastState([{}], 0);
+        }
+    }, [storageKey, isHost, broadcastState, persistPages]);
 
     // ── Initialize Canvas + Channel ───────────────────────────────────────
     useEffect(() => {
@@ -156,7 +252,11 @@ export function WhiteboardPanel({
         fabricCanvasRef.current = canvas;
 
         const updateDisplayScale = () => {
-            applyWhiteboardDisplayScale(canvasAreaRef.current, fabricCanvasRef.current);
+            applyWhiteboardDisplayScale(
+                canvasAreaRef.current,
+                fabricCanvasRef.current,
+                shouldFitWhiteboardWidthOnly(isHostRef.current),
+            );
         };
 
         if (isHost) {
@@ -184,32 +284,40 @@ export function WhiteboardPanel({
 
         // Load first page
         if (initialPages[0] && Object.keys(initialPages[0]).length > 0) {
-            canvas.loadFromJSON(initialPages[0]).then(() => {
-                if (!isHost) {
-                    canvas.forEachObject((obj: any) => {
-                        obj.selectable = false;
-                        obj.evented = false;
-                        obj.hasControls = false;
-                        obj.hasBorders = false;
-                    });
-                    canvas.selection = false;
-                }
-                canvas.renderAll();
-                requestAnimationFrame(updateDisplayScale);
-            });
+            isHydratingRef.current = true;
+            void Promise.resolve(canvas.loadFromJSON(initialPages[0]))
+                .then(() => {
+                    if (!isHost) {
+                        canvas.forEachObject((obj: any) => {
+                            obj.selectable = false;
+                            obj.evented = false;
+                            obj.hasControls = false;
+                            obj.hasBorders = false;
+                        });
+                        canvas.selection = false;
+                    }
+                    canvas.renderAll();
+                    requestAnimationFrame(updateDisplayScale);
+                })
+                .catch(() => { /* ignore */ })
+                .finally(() => {
+                    isHydratingRef.current = false;
+                });
         } else {
             requestAnimationFrame(updateDisplayScale);
         }
 
-        // ── Supabase RT channel ───────────────────────────────────────────
-        const channel = supabase.channel(`wb_sync:${sessionId}`);
+        // ── Supabase Realtime (mismo cliente que PDF/chat en proyecto Live) ──
+        const channel = supabaseLiveBrowser.channel(`wb_sync:${sessionId}`);
         channelRef.current = channel;
 
-        let syncTimeout: ReturnType<typeof setTimeout> | null = null;
         const debouncedBroadcast = () => {
             if (!isHost) return;
-            if (syncTimeout) clearTimeout(syncTimeout);
-            syncTimeout = setTimeout(() => {
+            if (isHydratingRef.current) return;
+            if (wbDebounceTimerRef.current) clearTimeout(wbDebounceTimerRef.current);
+            wbDebounceTimerRef.current = setTimeout(() => {
+                wbDebounceTimerRef.current = null;
+                if (!isHost || isHydratingRef.current || !channelRef.current) return;
                 const updated = [...pagesRef.current];
                 const json = canvas.toJSON();
                 updated[currentPageRef.current] = json;
@@ -217,7 +325,7 @@ export function WhiteboardPanel({
                 setPages([...updated]);
                 persistPages(updated);
                 broadcastState(updated, currentPageRef.current);
-            }, 200);
+            }, 320);
         };
 
         channel
@@ -226,6 +334,7 @@ export function WhiteboardPanel({
                 try {
                     const { pages: remotePgs, currentPage: remoteIdx } = msg.payload;
                     if (!Array.isArray(remotePgs)) return;
+                    (channelRef.current as any)._wbChunkBuf = null;
                     pagesRef.current = remotePgs;
                     setPages([...remotePgs]);
                     currentPageRef.current = remoteIdx;
@@ -233,45 +342,64 @@ export function WhiteboardPanel({
                     persistPages(remotePgs);
 
                     const pageData = remotePgs[remoteIdx];
-                    if (pageData && Object.keys(pageData).length > 0) {
-                        await canvas.loadFromJSON(pageData);
-                        canvas.forEachObject((obj: any) => {
-                            obj.selectable = false;
-                            obj.evented = false;
-                            obj.hasControls = false;
-                            obj.hasBorders = false;
-                        });
-                        canvas.selection = false;
-                        canvas.renderAll();
-                    } else {
-                        canvas.clear();
-                        canvas.backgroundColor = '#ffffff';
-                        canvas.renderAll();
+                    isHydratingRef.current = true;
+                    try {
+                        if (pageData && Object.keys(pageData).length > 0) {
+                            await canvas.loadFromJSON(pageData);
+                            canvas.forEachObject((obj: any) => {
+                                obj.selectable = false;
+                                obj.evented = false;
+                                obj.hasControls = false;
+                                obj.hasBorders = false;
+                            });
+                            canvas.selection = false;
+                            canvas.renderAll();
+                        } else {
+                            canvas.clear();
+                            canvas.backgroundColor = '#ffffff';
+                            canvas.renderAll();
+                        }
+                    } finally {
+                        isHydratingRef.current = false;
                     }
                     requestAnimationFrame(updateDisplayScale);
                 } catch (e) { console.error('[WB] sync error', e); }
             })
             .on('broadcast', { event: 'wb:chunk' }, async (msg) => {
-                // Viewer: reassemble chunked wb state
+                // Viewer: reensambla estado troceado (seq evita mezclar envíos viejos/nuevos)
                 if (isHost) return;
-                const { slice, index, total } = msg.payload;
-                // Store chunks in a local buffer attached to the channel
+                const { slice, index, total, seq } = msg.payload as {
+                    slice: string;
+                    index: number;
+                    total: number;
+                    seq?: number;
+                };
+                if (typeof slice !== 'string' || typeof index !== 'number' || typeof total !== 'number') return;
                 const ch = channelRef.current as any;
-                if (!ch._wbChunks) ch._wbChunks = { slices: new Array(total).fill(''), total };
-                ch._wbChunks.slices[index] = slice;
-                const allArrived = ch._wbChunks.slices.every((s: string) => s !== '');
-                if (allArrived) {
-                    const full = ch._wbChunks.slices.join('');
-                    ch._wbChunks = null;
+                const sid = typeof seq === 'number' ? seq : 0;
+                type Buf = { seq: number; total: number; slices: string[]; received: number };
+                let buf: Buf | undefined = ch._wbChunkBuf;
+                if (!buf || buf.seq !== sid || buf.total !== total) {
+                    buf = { seq: sid, total, slices: new Array(total), received: 0 };
+                    ch._wbChunkBuf = buf;
+                }
+                const hadPiece = buf.slices[index] !== undefined;
+                buf.slices[index] = slice;
+                if (!hadPiece) buf.received += 1;
+                if (buf.received < total) return;
+                const full = buf.slices.join('');
+                ch._wbChunkBuf = null;
+                try {
+                    const { pages: remotePgs, currentPage: remoteIdx } = JSON.parse(full);
+                    if (!Array.isArray(remotePgs)) return;
+                    pagesRef.current = remotePgs;
+                    setPages([...remotePgs]);
+                    currentPageRef.current = remoteIdx;
+                    setCurrentPage(remoteIdx);
+                    persistPages(remotePgs);
+                    const pageData = remotePgs[remoteIdx];
+                    isHydratingRef.current = true;
                     try {
-                        const { pages: remotePgs, currentPage: remoteIdx } = JSON.parse(full);
-                        if (!Array.isArray(remotePgs)) return;
-                        pagesRef.current = remotePgs;
-                        setPages([...remotePgs]);
-                        currentPageRef.current = remoteIdx;
-                        setCurrentPage(remoteIdx);
-                        persistPages(remotePgs);
-                        const pageData = remotePgs[remoteIdx];
                         if (pageData && Object.keys(pageData).length > 0) {
                             await canvas.loadFromJSON(pageData);
                             canvas.forEachObject((obj: any) => {
@@ -285,9 +413,11 @@ export function WhiteboardPanel({
                             canvas.backgroundColor = '#ffffff';
                             canvas.renderAll();
                         }
-                        requestAnimationFrame(updateDisplayScale);
-                    } catch (e) { console.error('[WB] chunk reassembly error', e); }
-                }
+                    } finally {
+                        isHydratingRef.current = false;
+                    }
+                    requestAnimationFrame(updateDisplayScale);
+                } catch (e) { console.error('[WB] chunk reassembly error', e); }
             })
             .on('broadcast', { event: 'wb:clear_all' }, () => {
                 canvas.clear();
@@ -322,7 +452,6 @@ export function WhiteboardPanel({
             canvas.on('object:modified', debouncedBroadcast);
             canvas.on('object:removed', debouncedBroadcast);
             canvas.on('text:changed', debouncedBroadcast);
-            canvas.on('path:created', debouncedBroadcast);
         } else {
             canvas.selection = false;
             canvas.isDrawingMode = false;
@@ -338,10 +467,14 @@ export function WhiteboardPanel({
         setTimeout(updateDisplayScale, 300);
 
         return () => {
+            if (wbDebounceTimerRef.current) {
+                clearTimeout(wbDebounceTimerRef.current);
+                wbDebounceTimerRef.current = null;
+            }
             ro?.disconnect();
             window.removeEventListener('resize', updateDisplayScale);
             canvas.dispose();
-            supabase.removeChannel(channel);
+            supabaseLiveBrowser.removeChannel(channel);
             channelRef.current = null;
         };
     }, [sessionId, isHost]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -431,30 +564,14 @@ export function WhiteboardPanel({
         }
     }, [saveCurrentPage, persistPages, broadcastState]);
 
-    const clearAllPages = () => {
-        if (!confirm('¿Borrar TODAS las hojas de la pizarra?')) return;
-        const canvas = fabricCanvasRef.current;
-        if (canvas) {
-            canvas.clear();
-            canvas.backgroundColor = '#ffffff';
-            canvas.renderAll();
-        }
-        pagesRef.current = [{}];
-        setPages([{}]);
-        currentPageRef.current = 0;
-        setCurrentPage(0);
-        localStorage.removeItem(storageKey);
-
-        if (channelRef.current) {
-            channelRef.current.send({ type: 'broadcast', event: 'wb:clear_all' });
-        }
-    };
-
     const totalPages = pages.length;
 
     // ── Render ─────────────────────────────────────────────────────────────
     return (
-        <div className="flex flex-col h-full min-h-0 max-h-full bg-white relative rounded-xl overflow-hidden shadow-2xl transition-all" ref={containerRef}>
+        <div
+            className="relative flex h-full max-h-full min-h-0 flex-col overflow-hidden rounded-xl bg-white shadow-2xl transition-all"
+            ref={containerRef}
+        >
             {/* ── Compact Toolbar ─────────────────────────────────────── */}
             <div className="flex-shrink-0 relative z-20 bg-[#292a2d] border-b border-white/10">
                 {/* Row 1: Title + close */}
@@ -465,15 +582,66 @@ export function WhiteboardPanel({
                     </h3>
                     <div className="flex items-center gap-1.5">
                         {isHost && (
-                            <button onClick={clearAllPages} className="flex items-center gap-1 px-2 py-0.5 hover:bg-white/5 text-red-400/70 hover:text-red-400 rounded-md text-[10px] font-bold transition-colors" title="Borrar todo">
-                                <Trash2 className="w-3 h-3" /> Limpiar
+                            <button
+                                type="button"
+                                onClick={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    setConfirmClearOpen(true);
+                                }}
+                                className="flex min-h-[36px] min-w-0 touch-manipulation items-center gap-1 rounded-md px-2 py-1 text-[10px] font-bold text-red-400/70 transition-colors hover:bg-white/5 hover:text-red-400 active:scale-[0.98]"
+                                title="Borrar todo"
+                            >
+                                <Trash2 className="w-3 h-3 shrink-0" /> Limpiar
                             </button>
                         )}
-                        <button onClick={onClose} className="p-1 hover:bg-white/5 rounded-full text-gray-400 transition-colors">
+                        <button
+                            type="button"
+                            onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setConfirmClearOpen(false);
+                                onClose();
+                            }}
+                            className="flex min-h-[36px] min-w-[36px] touch-manipulation items-center justify-center rounded-full p-1 text-gray-400 transition-colors hover:bg-white/5"
+                        >
                             <X className="w-4 h-4" />
                         </button>
                     </div>
                 </div>
+
+                {isHost && confirmClearOpen && (
+                    <div
+                        className="flex flex-wrap items-center justify-end gap-2 border-b border-red-500/25 bg-red-950/35 px-3 py-2"
+                        role="dialog"
+                        aria-label="Confirmar borrar pizarra"
+                    >
+                        <span className="mr-auto text-[10px] font-medium text-red-100/90">¿Borrar todas las hojas?</span>
+                        <button
+                            type="button"
+                            className="touch-manipulation rounded-md bg-white/10 px-2.5 py-1.5 text-[10px] font-bold text-white/90 active:scale-[0.98]"
+                            onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setConfirmClearOpen(false);
+                            }}
+                        >
+                            Cancelar
+                        </button>
+                        <button
+                            type="button"
+                            className="touch-manipulation rounded-md bg-red-600 px-2.5 py-1.5 text-[10px] font-bold text-white shadow-sm active:scale-[0.98]"
+                            onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setConfirmClearOpen(false);
+                                executeClearAllPages();
+                            }}
+                        >
+                            Borrar todo
+                        </button>
+                    </div>
+                )}
 
                 {/* Row 2: Tools (scrollable on mobile) */}
                 {isHost && (
@@ -512,14 +680,33 @@ export function WhiteboardPanel({
                 )}
             </div>
 
-            {/* ── Canvas Area: hueco medible + centrado; el lienzo lógico 900×550 escala con CSS (móvil ve el tablero entero) ── */}
+            {/* ── Canvas: host encaja en el hueco; espectador escala por ancho + scroll vertical con barra visible ── */}
             <div
                 ref={canvasAreaRef}
-                className="flex-1 min-h-0 min-w-0 relative z-0 bg-gray-100 flex items-center justify-center overflow-hidden"
+                className="relative z-0 flex min-h-0 min-w-0 flex-1 flex-col bg-gray-100"
             >
-                <div className="rounded-lg bg-white shadow-xl leading-none max-w-full max-h-full">
-                    <canvas ref={canvasRef} className="block max-w-full" />
-                </div>
+                {isHost ? (
+                    <div className="flex min-h-[11rem] flex-1 flex-col sm:min-h-[13rem]">
+                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:items-center lg:justify-center max-lg:overflow-y-auto max-lg:overscroll-y-contain max-lg:[-webkit-overflow-scrolling:touch]">
+                            <div className="flex w-full flex-col items-center px-1 py-2 pb-4 lg:px-0 lg:py-0 lg:pb-0">
+                                <div className="rounded-lg bg-white leading-none shadow-xl lg:max-h-full lg:max-w-full">
+                                    <canvas ref={canvasRef} className="block max-w-full" />
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                ) : (
+                    <div
+                        className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-scroll overscroll-y-contain pr-1 [scrollbar-gutter:stable] [scrollbar-width:thin] [scrollbar-color:rgba(100,116,139,0.85)_rgb(229,231,235)] touch-pan-y [&::-webkit-scrollbar]:w-2.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-500/85 [&::-webkit-scrollbar-thumb]:hover:bg-slate-600 [&::-webkit-scrollbar-track]:rounded-full [&::-webkit-scrollbar-track]:bg-gray-200/90"
+                        title="Desplázate para ver toda la pizarra"
+                    >
+                        <div className="flex w-full flex-col items-center justify-start px-1 py-3 pb-8">
+                            <div className="rounded-lg bg-white leading-none shadow-xl">
+                                <canvas ref={canvasRef} className="block" />
+                            </div>
+                        </div>
+                    </div>
+                )}
             </div>
 
             {/* ── Page Navigation Strip ───────────────────────────────── */}

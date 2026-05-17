@@ -2241,7 +2241,7 @@ export default function PostCard({
                                                 className={
                                                    isStickerPackImageUrl(sharedValidImages[sharedImgIdx])
                                                        ? 'w-full h-[160px] object-contain py-2'
-                                                       : 'w-full max-h-[350px] object-cover'
+                                                       : 'w-full max-h-[450px] object-contain'
                                                }
                                                posterUrl={getPostVideoPosterUrl(
                                                    rawSharedImages,
@@ -2407,8 +2407,8 @@ export default function PostCard({
                                     isStickerPackImageUrl(validImages[imgIdx])
                                         ? 'h-[200px] w-auto object-contain py-2'
                                         : pinnedMediaHero
-                                          ? 'w-full max-h-[min(85vh,680px)] min-h-[220px] object-cover'
-                                          : 'w-full max-h-[480px] object-cover'
+                                          ? 'w-full max-h-[min(85vh,680px)] min-h-[220px] object-contain'
+                                          : 'w-full max-h-[600px] object-contain'
                                 }
                                 posterUrl={getPostVideoPosterUrl(rawPostImages, validImages[imgIdx])}
                                 metrics={videoMetricsForUrl(localPost, validImages[imgIdx])}

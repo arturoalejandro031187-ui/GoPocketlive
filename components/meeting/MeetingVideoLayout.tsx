@@ -253,8 +253,12 @@ export function MeetingVideoLayout({
                     )
                 )}
 
-                {/* Whiteboard fills main area (Lowest shared priority) */}
-                {isWhiteboardOn && !screenTrack && !isSlideModeOn && !isPDFReaderOn && whiteboardContent}
+                {/* Whiteboard: contenedor flex para que la pizarra respete altura real (móvil + barra fija portal) */}
+                {isWhiteboardOn && !screenTrack && !isSlideModeOn && !isPDFReaderOn && (
+                    <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden">
+                        {whiteboardContent}
+                    </div>
+                )}
 
             </div>
 
@@ -265,19 +269,33 @@ export function MeetingVideoLayout({
                 isHost={isOwnStream}
             />
 
-            {/* ── PiP Camera Overlay (Draggable) ─────────────────── */}
+            {/* ── PiP Camera Overlay (Draggable) — minimizado: barra visible sin hover; tap expande; sin drag global en móvil */}
             <div
                 ref={pipRef}
-                onPointerDown={onPointerDown}
-                onPointerMove={onPointerMove}
-                onPointerUp={onPointerUp}
-                className={`absolute z-50 ${pipMinimized ? 'w-16 h-16' : 'w-[220px] h-[165px] lg:w-[280px] lg:h-[210px]'} rounded-2xl overflow-hidden shadow-2xl shadow-black/50 ring-2 ring-white/20 hover:ring-white/40 group select-none touch-none`}
+                onPointerDown={pipMinimized ? undefined : onPointerDown}
+                onPointerMove={pipMinimized ? undefined : onPointerMove}
+                onPointerUp={pipMinimized ? undefined : onPointerUp}
+                onClick={pipMinimized ? () => setPipMinimized(false) : undefined}
+                role={pipMinimized ? 'button' : undefined}
+                tabIndex={pipMinimized ? 0 : undefined}
+                aria-label={pipMinimized ? 'Expandir ventana flotante' : undefined}
+                onKeyDown={
+                    pipMinimized
+                        ? (e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setPipMinimized(false);
+                            }
+                        }
+                        : undefined
+                }
+                className={`absolute z-50 ${pipMinimized ? 'w-16 h-16' : isWhiteboardOn ? 'h-[min(9.5rem,32dvh)] w-[min(11rem,42dvw)] max-[1024px]:h-[min(7.5rem,28dvh)] max-[1024px]:w-36' : 'h-[165px] w-[220px] lg:h-[210px] lg:w-[280px]'} rounded-2xl overflow-hidden shadow-2xl shadow-black/50 ring-2 ring-white/20 hover:ring-white/40 group select-none ${pipMinimized ? '' : 'touch-none'}`}
                 style={{
                     left: pipPos ? `${pipPos.x}px` : 'auto',
-                    top: pipPos ? `${pipPos.y}px` : 'auto',
-                    right: pipPos ? 'auto' : '16px',
-                    bottom: pipPos ? 'auto' : '16px',
-                    cursor: 'grab',
+                    top: pipPos ? `${pipPos.y}px` : isWhiteboardOn ? '12px' : 'auto',
+                    right: pipPos ? 'auto' : '12px',
+                    bottom: pipPos ? 'auto' : isWhiteboardOn ? 'auto' : '16px',
+                    cursor: pipMinimized ? 'pointer' : 'grab',
                     backdropFilter: 'blur(4px)',
                 }}
             >
@@ -297,14 +315,19 @@ export function MeetingVideoLayout({
                     </div>
                 )}
 
-                {/* Controls overlay */}
-                <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none">
+                {/* Controls overlay — visible en táctil y cuando está minimizado (no solo hover) */}
+                <div
+                    className={`absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent transition-opacity duration-200 pointer-events-none ${
+                        pipMinimized ? 'opacity-100' : 'opacity-100 max-md:opacity-100 md:opacity-0 md:group-hover:opacity-100'
+                    }`}
+                >
                     <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between pointer-events-auto">
                         <div className="flex items-center gap-1">
                             <Move className="w-3.5 h-3.5 text-white/60" />
                             <span className="text-[9px] text-white/60">Arrastra</span>
                         </div>
                         <button
+                            type="button"
                             onClick={(e) => { e.stopPropagation(); setPipMinimized(!pipMinimized); }}
                             onPointerDown={(e) => e.stopPropagation()}
                             className="p-1.5 bg-black/60 hover:bg-black/80 rounded-lg text-white/80 hover:text-white transition-all"

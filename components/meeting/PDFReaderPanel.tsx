@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { ChevronLeft, ChevronRight, Highlighter, Trash2, X, FileText, Loader2, Upload } from 'lucide-react';
 import { supabase, supabaseLiveBrowser } from '@/lib/supabase/client';
+import { parseNonJsonUploadError } from '@/lib/http/uploadErrors';
 import { useRoomContext } from '@livekit/components-react';
 import { RoomEvent } from 'livekit-client';
 /** Estilos oficiales de la capa de texto (spans posicionados, cursor, selección). Sin esto el resaltado no puede funcionar. */
@@ -402,20 +403,49 @@ export function PDFReaderPanel({
             pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.mjs`;
             const buf = await file.arrayBuffer();
 
-            const form = new FormData();
-            form.append('file', new Blob([buf], { type: 'application/pdf' }), file.name);
-            form.append('sessionId', sessionId);
-            form.append('type', 'reader');
-
-            const res = await fetch('/api/live/upload-slide', { method: 'POST', body: form });
-            const data = await res.json();
-
-            if (!res.ok) {
-                const msg = data?.error || res.statusText || 'Error al subir';
-                throw new Error(msg);
+            const { data: { session: authSess } } = await supabase.auth.getSession();
+            if (!authSess?.access_token) {
+                throw new Error('Debes iniciar sesión para subir un PDF');
             }
-            const url = data?.url;
-            if (!url) throw new Error('El servidor no devolvió la URL del PDF');
+
+            // Subida directa a R2 (presign): evita límite de cuerpo de Vercel en POST multipart.
+            const presignRes = await fetch('/api/live/pdf-reader-upload-init', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${authSess.access_token}`,
+                },
+                body: JSON.stringify({
+                    sessionId,
+                    fileName: file.name,
+                    sizeBytes: file.size,
+                }),
+            });
+            const presignText = await presignRes.text();
+            let presignData: { uploadUrl?: string; url?: string; error?: string };
+            try {
+                presignData = JSON.parse(presignText) as typeof presignData;
+            } catch {
+                throw new Error(parseNonJsonUploadError(presignRes.status, presignText));
+            }
+            if (!presignRes.ok) {
+                throw new Error(presignData?.error || 'No se pudo preparar la subida');
+            }
+            if (!presignData.uploadUrl || !presignData.url) {
+                throw new Error('Respuesta de subida incompleta');
+            }
+
+            const putRes = await fetch(presignData.uploadUrl, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/pdf' },
+                body: buf,
+            });
+            if (!putRes.ok) {
+                const putT = await putRes.text().catch(() => '');
+                throw new Error(parseNonJsonUploadError(putRes.status, putT));
+            }
+
+            const url = presignData.url;
 
             const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
             pdfDocRef.current = pdf;

@@ -7,8 +7,8 @@ import {
     Send, ChevronRight, Radio, Clock, BarChart2,
     CheckCircle, Loader2, Circle, ChevronDown, ChevronUp, Settings,
     Disc, StopCircle, X, MonitorUp, Pencil, FileText,
-    SlidersHorizontal, Lock, Smile, RefreshCw, PlayCircle, Eye, EyeOff, Trash2, Maximize, Minimize, PlusCircle,
-    VolumeX, UserX, Ban,
+    SlidersHorizontal, Lock, Smile, RefreshCw, PlayCircle, Eye, EyeOff, Trash2, Maximize, Minimize,
+    VolumeX, UserX, Ban, Trophy,
 } from 'lucide-react';
 import {
     LiveKitRoom,
@@ -28,7 +28,9 @@ import { HostAccessPanel } from '@/components/meeting/HostAccessPanel';
 import { QRCameraManager } from '@/components/studio/QRCameraManager';
 import { DeviceSelector } from '@/components/live/DeviceSelector';
 import { redirectToLivePreviewAfterEnd } from '@/lib/live/postEndRedirect';
-import { liveChatAvatarSrc } from '@/lib/live/liveChatProfileDisplay';
+import { extractProfileUserIdFromLiveKitIdentity } from '@/lib/live/livekitIdentity';
+import { fetchParticipantProfilesForLiveSession } from '@/lib/live/fetchParticipantProfilesForLiveSession';
+import { liveChatAvatarSrc, liveChatDisplayName } from '@/lib/live/liveChatProfileDisplay';
 import { moderateLiveChatMessage } from '@/lib/live/liveChatMessageModerate';
 
 const TEAL = '#00897B';
@@ -39,6 +41,26 @@ function isPodcastShoutoutMarker(text?: string) {
     return typeof text === 'string' && text.startsWith(PODCAST_SHOUTOUT_PREFIX);
 }
 
+/** Perfil del ganador embebido en el broadcast (lo rellena el host al resolver). */
+export interface BlackjackWinnerProfileMeta {
+    identityId: string;
+    userId: string | null;
+    displayName: string;
+    avatarUrl: string | null;
+}
+
+/** Anuncio de resultado al pulsar «Definir ganador» (sincronizado a toda la mesa). */
+export interface BlackjackWinnerOverlay {
+    /** Incrementa en cada resolución para re-mostrar el modal si hubo empate y nueva ronda. */
+    version: number;
+    kind: 'single' | 'tie' | 'none';
+    /** Puntos de la mejor mano ganadora (0 si kind === 'none'). */
+    points: number;
+    identityIds: string[];
+    /** Nombre + foto de perfil (mismo orden que identityIds); vacío si no hubo ganadores. */
+    profiles?: BlackjackWinnerProfileMeta[] | null;
+}
+
 /** Estado Base para Mecánicas de Casino en vivo */
 export interface BlackjackGameState {
     roundId: number;
@@ -47,6 +69,79 @@ export interface BlackjackGameState {
     revealed: Record<string, boolean>;
     hitRequests: string[];
     status: Record<string, 'playing' | 'stood' | 'bust'>;
+    revealEnabled: boolean;
+    tableNotice?: string;
+    winnerText?: string;
+    winnerOverlay?: BlackjackWinnerOverlay | null;
+}
+
+/** Etiqueta legible para un identity de LiveKit (vídeos / overlays del despacho). */
+function blackjackDisplayNameForIdentity(
+    identity: string,
+    ctx: {
+        participants: any[];
+        session: any;
+        hostName: string;
+        isOwnStream: boolean;
+        currentUserName?: string;
+        localIdentity?: string | null;
+        profileByUserId?: Record<string, { name?: string }>;
+    },
+): string {
+    const profUid = extractProfileUserIdFromLiveKitIdentity(identity);
+    const mappedName = profUid && ctx.profileByUserId?.[profUid]?.name?.trim();
+    if (mappedName) return mappedName;
+
+    const isLocal = !!ctx.localIdentity && identity === ctx.localIdentity;
+    const isHostMember = !!(ctx.session?.host_id && identity === ctx.session.host_id);
+    if (isLocal) {
+        return ctx.isOwnStream ? `${ctx.hostName} (Tú)` : (ctx.currentUserName?.trim() || 'Tú');
+    }
+    if (isHostMember) return `${ctx.hostName} · Anfitrión`;
+    const p = ctx.participants.find((x: any) => x?.identity === identity);
+    if (p) {
+        const id = String(p.identity || '');
+        if (p.name && String(p.name).trim() && p.name !== id) return String(p.name).trim();
+        if (id.startsWith('viewer-')) {
+            const uid = extractProfileUserIdFromLiveKitIdentity(id);
+            if (uid) return `Usuario ${uid.slice(0, 8)}…`;
+        }
+        if (id.startsWith('viewer-') || id.startsWith('anon-')) return 'Invitado';
+        if (/^[0-9a-f-]{36}$/i.test(id)) return `Usuario ${id.slice(0, 8)}…`;
+        return id.length > 28 ? `${id.slice(0, 14)}…` : id;
+    }
+    const id = String(identity || '');
+    if (id.startsWith('viewer-')) {
+        const uid = extractProfileUserIdFromLiveKitIdentity(id);
+        if (uid) return `Usuario ${uid.slice(0, 8)}…`;
+    }
+    if (id.startsWith('viewer-') || id.startsWith('anon-')) return 'Invitado';
+    if (/^[0-9a-f-]{36}$/i.test(id)) return `Usuario ${id.slice(0, 8)}…`;
+    return id.length > 28 ? `${id.slice(0, 14)}…` : id;
+}
+
+function cardRankFromFile(cardFile: string): string {
+    const clean = String(cardFile || '').replace('.png', '');
+    const parts = clean.split('_');
+    return (parts[1] || '').toLowerCase();
+}
+
+/** Reglas solicitadas:
+ * - J/Q/K = 10
+ * - A = 11 cuando la mano tiene 2 cartas
+ * - A = 1 cuando la mano tiene 3 o más cartas
+ * - 2..10 valen su número
+ */
+function blackjackScoreByRules(hand: string[]): number {
+    const cards = Array.isArray(hand) ? hand : [];
+    const useAceAsEleven = cards.length <= 2;
+    return cards.reduce((acc, c) => {
+        const r = cardRankFromFile(c);
+        if (r === 'j' || r === 'q' || r === 'k') return acc + 10;
+        if (r === 'a') return acc + (useAceAsEleven ? 11 : 1);
+        const n = Number(r);
+        return acc + (Number.isFinite(n) ? n : 0);
+    }, 0);
 }
 
 /** Mensaje de chat alineado con GET /api/live/chat (live_chat_messages + profiles) */
@@ -175,6 +270,55 @@ function BlackjackInner({
         return out;
         // participantEpoch: fuerza recalc cuando cambia el mapa remoto
     }, [participantsFromHook, room, localParticipant, connectionState, participantEpoch]);
+
+    const [liveProfileByUserId, setLiveProfileByUserId] = useState<Record<string, { name: string; avatar?: string }>>({});
+    const prevActiveSessionIdRef = useRef<string | null>(null);
+    const participantProfileUserIds = useMemo(() => {
+        const s = new Set<string>();
+        for (const p of participants) {
+            const uid = extractProfileUserIdFromLiveKitIdentity(p.identity);
+            if (uid) s.add(uid);
+        }
+        return Array.from(s);
+    }, [participants]);
+
+    useEffect(() => {
+        if (!activeSessionId) {
+            prevActiveSessionIdRef.current = null;
+            setLiveProfileByUserId({});
+            return;
+        }
+        if (prevActiveSessionIdRef.current !== activeSessionId) {
+            prevActiveSessionIdRef.current = activeSessionId;
+            setLiveProfileByUserId({});
+        }
+        if (participantProfileUserIds.length === 0) return;
+        let cancelled = false;
+        (async () => {
+            const rows = await fetchParticipantProfilesForLiveSession(activeSessionId, participantProfileUserIds);
+            if (cancelled) return;
+            setLiveProfileByUserId((prev) => {
+                const next: Record<string, { name: string; avatar?: string }> = {};
+                for (const row of rows) {
+                    const id = String(row.id || '').toLowerCase();
+                    if (!id) continue;
+                    const rawName =
+                        (row.nickname || '').trim() ||
+                        (row.full_name || '').trim() ||
+                        (row.canal_name || '').trim();
+                    const name = rawName || 'Invitado';
+                    const av = (row.avatar_url || row.canal_avatar_url || '').trim();
+                    next[id] = { name, avatar: av || undefined };
+                }
+                if (Object.keys(next).length === 0) return prev;
+                return { ...prev, ...next };
+            });
+        })();
+        return () => {
+            cancelled = true;
+        };
+    }, [activeSessionId, participantProfileUserIds.join(',')]);
+
     const rawCamTracks = useTracks([Track.Source.Camera], { onlySubscribed: false });
     const allCamTracks = useMemo(
         () => dedupeCameraTracksPerParticipant(rawCamTracks as any[]),
@@ -216,13 +360,28 @@ function BlackjackInner({
     const [showBlackjackEmoji, setShowBlackjackEmoji] = useState(false);
     /** Móvil web: iniciar con panel abierto para mantener paridad con columna lateral de escritorio. */
     const [drawerOpen, setDrawerOpen] = useState(true);
+    /** Columna derecha retráctil (chat/Q&A/personas/estudio) en layout principal de 21 Black. */
+    const [rightPanelCollapsed, setRightPanelCollapsed] = useState(false);
     /** iOS/Android: compartir pantalla en navegador suele ser inconsistente; ocultamos en puntero táctil. */
     const [coarsePointer, setCoarsePointer] = useState(false);
     /** En modo presentación móvil, abrimos el mismo panel en hoja inferior. */
     const [mobilePanelSheetOpen, setMobilePanelSheetOpen] = useState(false);
+    /** Cierra solo en este cliente el modal de ganador (el estado del juego sigue igual hasta nueva ronda). */
+    const [winnerModalDismissedVersion, setWinnerModalDismissedVersion] = useState<number | null>(null);
     const despachoFacingRef = useRef<'user' | 'environment'>('user');
     const [pendingEnd, setPendingEnd] = useState(false);
     const pendingEndTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    /** Tras empate, barajar + repartir solos (solo host). */
+    const tieAutoRestartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (tieAutoRestartTimerRef.current) {
+                clearTimeout(tieAutoRestartTimerRef.current);
+                tieAutoRestartTimerRef.current = null;
+            }
+        };
+    }, []);
 
     useEffect(() => {
         if (typeof window === 'undefined') return;
@@ -235,68 +394,131 @@ function BlackjackInner({
 
     // ── GAME STATE ENGINE (21 Black) ───────────────────────────────────────────
     const [gameState, setGameState] = useState<BlackjackGameState>({
-        roundId: 0, deck: [], hands: {}, revealed: {}, hitRequests: [], status: {}
+        roundId: 0,
+        deck: [],
+        hands: {},
+        revealed: {},
+        hitRequests: [],
+        status: {},
+        revealEnabled: false,
+        tableNotice: '',
+        winnerText: '',
+        winnerOverlay: null,
     });
     const gameStateRef = useRef<BlackjackGameState>(gameState);
     useEffect(() => { gameStateRef.current = gameState; }, [gameState]);
-    
-    // Peek Local
-    const [localPeeked, setLocalPeeked] = useState<Record<number, boolean>>({});
-    const broadcastChannelRef = useRef<any>(null);
+    useEffect(() => {
+        if (!gameState.winnerOverlay) setWinnerModalDismissedVersion(null);
+    }, [gameState.winnerOverlay]);
+
+    const broadcastChannelRef = useRef<ReturnType<typeof supabaseLive.channel> | null>(null);
+    const blackjackChannelReadyRef = useRef(false);
 
     useEffect(() => {
         if (!activeSessionId) return;
-        const channel = supabaseLive.channel(`blackjack_game:${activeSessionId}`);
+        blackjackChannelReadyRef.current = false;
+        const channel = supabaseLive.channel(`blackjack_game:${activeSessionId}`, {
+            config: { broadcast: { self: true } },
+        });
         broadcastChannelRef.current = channel;
-        
-        channel.on('broadcast', { event: 'game_state_update' }, (payload) => {
-            if (payload.payload) {
-                setGameState(payload.payload);
+
+        const readPayload = (msg: { payload?: unknown } | null | undefined) =>
+            (msg && typeof msg === 'object' && 'payload' in msg ? (msg as { payload?: unknown }).payload : msg) as unknown;
+
+        channel.on('broadcast', { event: 'game_state_update' }, (msg: { payload?: BlackjackGameState }) => {
+            const data = readPayload(msg) as BlackjackGameState | undefined;
+            if (data && typeof data === 'object' && 'hands' in data) {
+                setGameState(data);
             }
         });
 
         channel.on('broadcast', { event: 'sync_request' }, () => {
             if (isOwnStream) {
-                channel.send({
+                void channel.send({
                     type: 'broadcast',
                     event: 'game_state_update',
-                    payload: gameStateRef.current
+                    payload: gameStateRef.current,
                 });
             }
         });
 
-        channel.on('broadcast', { event: 'player_action' }, (payload) => {
-            if (isOwnStream && payload.payload) {
-                const action = payload.payload;
-                const gs = { ...gameStateRef.current };
-                if (action.type === 'HIT_REQUEST') {
-                    if (!gs.hitRequests.includes(action.identity)) {
-                        gs.hitRequests = [...gs.hitRequests, action.identity];
-                        setGameState(gs);
-                        channel.send({ type: 'broadcast', event: 'game_state_update', payload: gs });
-                    }
-                } else if (action.type === 'BUST_OR_STAND') {
-                    gs.status = { ...gs.status, [action.identity]: action.value };
+        channel.on('broadcast', { event: 'player_action' }, (msg: { payload?: Record<string, unknown> }) => {
+            if (!isOwnStream) return;
+            const action = readPayload(msg) as { type?: string; identity?: string; value?: 'stood' | 'bust' } | null;
+            if (!action?.type || !action.identity) return;
+            const gs = { ...gameStateRef.current };
+            if (action.type === 'HIT_REQUEST') {
+                if (!gs.hands[action.identity]?.length) return;
+                if ((gs.status?.[action.identity] || 'playing') !== 'playing') return;
+                if (gs.revealEnabled) return;
+                if (!gs.deck || gs.deck.length < 1) return;
+                const nextDeck = [...gs.deck];
+                const newCard = nextDeck.pop();
+                if (!newCard) return;
+                const nextHand = [...(gs.hands[action.identity] || []), newCard];
+                const pts = blackjackScoreByRules(nextHand);
+                const busted = pts > 21;
+                gs.deck = nextDeck;
+                gs.hands = { ...gs.hands, [action.identity]: nextHand };
+                gs.status = { ...gs.status, [action.identity]: busted ? 'bust' : 'playing' };
+                if (busted) {
                     gs.revealed = { ...gs.revealed, [action.identity]: true };
-                    // Quitar request de carta si se cerro
-                    gs.hitRequests = gs.hitRequests.filter(id => id !== action.identity);
-                    setGameState(gs);
-                    channel.send({ type: 'broadcast', event: 'game_state_update', payload: gs });
+                    const shortId = String(action.identity || '').slice(-6);
+                    gs.tableNotice = `Jugador ${shortId} se pasó de 21 (${pts}) y pierde automáticamente.`;
                 }
+                setGameState(gs);
+                void channel.send({ type: 'broadcast', event: 'game_state_update', payload: gs });
+            } else if (action.type === 'BUST_OR_STAND' && (action.value === 'stood' || action.value === 'bust')) {
+                if (!gs.hands[action.identity]?.length) return;
+                gs.status = { ...gs.status, [action.identity]: action.value };
+                if (action.value === 'bust') {
+                    gs.revealed = { ...gs.revealed, [action.identity]: true };
+                }
+                gs.hitRequests = gs.hitRequests.filter((id) => id !== action.identity);
+                setGameState(gs);
+                void channel.send({ type: 'broadcast', event: 'game_state_update', payload: gs });
+            } else if (action.type === 'REVEAL_SELF') {
+                if (!gs.hands[action.identity]?.length) return;
+                if (!gs.revealEnabled) return;
+                gs.revealed = { ...gs.revealed, [action.identity]: true };
+                setGameState(gs);
+                void channel.send({ type: 'broadcast', event: 'game_state_update', payload: gs });
             }
         });
 
-        channel.subscribe(async (status) => {
-            if (status === 'SUBSCRIBED' && !isOwnStream) {
-                channel.send({ type: 'broadcast', event: 'sync_request', payload: {} });
+        channel.subscribe((status) => {
+            if (status === 'SUBSCRIBED') {
+                blackjackChannelReadyRef.current = true;
+                if (!isOwnStream) {
+                    void channel.send({ type: 'broadcast', event: 'sync_request', payload: {} });
+                }
+            } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+                blackjackChannelReadyRef.current = false;
             }
         });
 
-        return () => { supabaseLive.removeChannel(channel); };
+        return () => {
+            blackjackChannelReadyRef.current = false;
+            supabaseLive.removeChannel(channel);
+            broadcastChannelRef.current = null;
+        };
     }, [activeSessionId, isOwnStream]);
+
+    const sendBlackjackPlayerAction = useCallback((payload: Record<string, unknown>) => {
+        const ch = broadcastChannelRef.current;
+        if (!ch || !blackjackChannelReadyRef.current) {
+            console.warn('[21 Black] Realtime no listo; reintenta en un segundo.');
+            return;
+        }
+        void ch.send({ type: 'broadcast', event: 'player_action', payload });
+    }, []);
 
     const shuffleDeck = () => {
         if (!isOwnStream) return;
+        if (tieAutoRestartTimerRef.current) {
+            clearTimeout(tieAutoRestartTimerRef.current);
+            tieAutoRestartTimerRef.current = null;
+        }
         const suits = ['diamantes', 'corazones', 'picas', 'treboles'];
         const ranks = ['a', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'j', 'q', 'k'];
         const deck: string[] = [];
@@ -311,15 +533,18 @@ function BlackjackInner({
             [deck[i], deck[j]] = [deck[j], deck[i]];
         }
         const newState: BlackjackGameState = {
-            roundId: gameState.roundId + 1,
+            roundId: (gameStateRef.current?.roundId ?? 0) + 1,
             deck,
             hands: {},
             revealed: {},
             hitRequests: [],
-            status: {}
+            status: {},
+            revealEnabled: false,
+            tableNotice: 'Mazo barajado. Listos para nueva ronda.',
+            winnerText: '',
+            winnerOverlay: null,
         };
         setGameState(newState);
-        setLocalPeeked({});
         broadcastChannelRef.current?.send({ type: 'broadcast', event: 'game_state_update', payload: newState });
     };
 
@@ -332,17 +557,19 @@ function BlackjackInner({
             return;
         }
 
-        const newHands = { ...newState.hands };
+        const newHands: Record<string, string[]> = {};
         const targets: string[] = [];
-        // 1. El host (Dealer) recibe mano (según regla 2)
-        if (localParticipant?.identity) targets.push(localParticipant.identity);
-        
-        // 2. Jugadores sentados interactuando en las 4 esquinas
+        // Solo jugadores (el dealer NO juega esta ronda)
         const playerTracks = cameraTracksSorted.filter((t: any) => t.participant.identity !== session?.host_id && !(isOwnStream && t.participant.isLocal));
         const slots = [0, 1, 2, 3].map(i => playerTracks[i] || null);
         slots.forEach(t => {
             if (t?.participant?.identity) targets.push(t.participant.identity);
         });
+
+        if (targets.length < 2) {
+            alert('Se requieren mínimo 2 jugadores para iniciar la ronda (sin contar al dealer).');
+            return;
+        }
 
         targets.forEach(identity => {
             if (!newHands[identity] || newHands[identity].length === 0) {
@@ -354,6 +581,23 @@ function BlackjackInner({
 
         newState.deck = newDeck;
         newState.hands = newHands;
+        const nextStatus: Record<string, 'playing' | 'stood' | 'bust'> = {};
+        const nextRevealed: Record<string, boolean> = {};
+        for (const identity of targets) {
+            const pts = blackjackScoreByRules(newHands[identity] || []);
+            if (pts > 21) {
+                nextStatus[identity] = 'bust';
+                nextRevealed[identity] = true;
+            } else {
+                nextStatus[identity] = 'playing';
+            }
+        }
+        newState.status = nextStatus;
+        newState.revealed = nextRevealed;
+        newState.revealEnabled = false;
+        newState.tableNotice = 'Cartas repartidas. Cada jugador ve sus cartas; los demás las ven boca abajo.';
+        newState.winnerText = '';
+        newState.winnerOverlay = null;
         setGameState(newState);
         broadcastChannelRef.current?.send({ type: 'broadcast', event: 'game_state_update', payload: newState });
     };
@@ -361,11 +605,19 @@ function BlackjackInner({
     const dealOneCard = (identity: string) => {
         if (!isOwnStream) return;
         const newState = { ...gameStateRef.current };
+        if ((newState.status?.[identity] || 'playing') !== 'playing') return;
+        if (newState.revealEnabled) return;
         if (newState.deck.length < 1) return;
         
         const newCard = newState.deck.pop();
         if (newCard) {
             newState.hands[identity] = [...(newState.hands[identity] || []), newCard];
+        }
+        const pts = blackjackScoreByRules(newState.hands[identity] || []);
+        if (pts > 21) {
+            newState.status = { ...newState.status, [identity]: 'bust' };
+            newState.revealed = { ...newState.revealed, [identity]: true };
+            newState.tableNotice = `Jugador ${String(identity).slice(-6)} se pasó de 21 (${pts}) y pierde automáticamente.`;
         }
         newState.hitRequests = newState.hitRequests.filter(id => id !== identity);
         
@@ -374,7 +626,7 @@ function BlackjackInner({
     };
 
     const revealCards = (forceAll = false) => {
-        const id = currentUserId || localParticipant?.identity;
+        const id = localParticipant?.identity || currentUserId;
         const newState = { ...gameStateRef.current };
         if (forceAll && isOwnStream) {
             Object.keys(newState.hands).forEach(ident => {
@@ -387,31 +639,154 @@ function BlackjackInner({
         broadcastChannelRef.current?.send({ type: 'broadcast', event: 'game_state_update', payload: newState });
     };
 
+    const enableRevealForPlayers = () => {
+        if (!isOwnStream) return;
+        const gs = { ...gameStateRef.current };
+        gs.revealEnabled = true;
+        gs.tableNotice = 'El host cerró la ronda. Jugadores: ya pueden usar "Mostrar cartas".';
+        setGameState(gs);
+        broadcastChannelRef.current?.send({ type: 'broadcast', event: 'game_state_update', payload: gs });
+    };
+
+    const resolveRoundWinner = async () => {
+        if (!isOwnStream) return;
+        const gs = { ...gameStateRef.current };
+        const dealerIdentity = session?.host_id || (isOwnStream ? localParticipant?.identity : null);
+        const entries = Object.entries(gs.hands || {}).filter(([identity]) => identity && identity !== dealerIdentity);
+        if (entries.length === 0) return;
+        /** Gana la mayor puntuación que no pase de 21 (21 es el máximo posible, no el único ganador). */
+        let best = -1;
+        let winners: string[] = [];
+        for (const [identity, hand] of entries) {
+            const pts = blackjackScoreByRules(hand || []);
+            if (pts > 21) continue;
+            if (pts > best) {
+                best = pts;
+                winners = [identity];
+            } else if (pts === best) {
+                winners.push(identity);
+            }
+        }
+        const prevV = gs.winnerOverlay?.version ?? 0;
+        const nextVersion = prevV + 1;
+
+        const nameCtx = {
+            participants,
+            session,
+            hostName,
+            isOwnStream,
+            currentUserName,
+            localIdentity: localParticipant?.identity ?? null,
+            profileByUserId: liveProfileByUserId,
+        };
+
+        let profilesMeta: BlackjackWinnerProfileMeta[] | null = null;
+        if (best >= 0 && winners.length > 0) {
+            const userIds = [...new Set(winners.map((w) => extractProfileUserIdFromLiveKitIdentity(w)).filter((x): x is string => !!x))];
+            let byId = new Map<string, { id: string; full_name?: string | null; nickname?: string | null; avatar_url?: string | null; store_logo_url?: string | null; is_business?: boolean | null }>();
+            try {
+                if (userIds.length > 0 && activeSessionId) {
+                    const rows = await fetchParticipantProfilesForLiveSession(activeSessionId, userIds);
+                    for (const row of rows) byId.set(String(row.id || '').toLowerCase(), row);
+                }
+            } catch (e) {
+                console.warn('[Blackjack] No se pudieron cargar perfiles del ganador:', e);
+                byId = new Map();
+            }
+            profilesMeta = winners.map((ident) => {
+                const uid = extractProfileUserIdFromLiveKitIdentity(ident);
+                const prof = uid ? byId.get(uid) : undefined;
+                return {
+                    identityId: ident,
+                    userId: uid,
+                    displayName: prof ? liveChatDisplayName(prof) : blackjackDisplayNameForIdentity(ident, nameCtx),
+                    avatarUrl: prof ? liveChatAvatarSrc(prof) : null,
+                };
+            });
+        }
+
+        if (best < 0 || winners.length === 0) {
+            gs.winnerText = 'Todos superaron 21. No hay ganador en esta ronda.';
+            gs.winnerOverlay = { version: nextVersion, kind: 'none', points: 0, identityIds: [], profiles: null };
+        } else if (winners.length === 1) {
+            const dn = profilesMeta?.[0]?.displayName ?? winners[0].slice(-6);
+            gs.winnerText = `Ganador: ${dn} con ${best} puntos.`;
+            gs.winnerOverlay = {
+                version: nextVersion,
+                kind: 'single',
+                points: best,
+                identityIds: [winners[0]],
+                profiles: profilesMeta,
+            };
+        } else {
+            const labels = profilesMeta?.map((p) => p.displayName).join(', ') ?? winners.map((w) => w.slice(-6)).join(', ');
+            gs.winnerText = `Empate a ${best} pts — ¡ambos ganan! (${labels}). Nueva ronda en automático.`;
+            gs.winnerOverlay = {
+                version: nextVersion,
+                kind: 'tie',
+                points: best,
+                identityIds: winners,
+                profiles: profilesMeta,
+            };
+        }
+        gs.tableNotice = gs.winnerText;
+        gs.revealEnabled = true;
+        setGameState(gs);
+        broadcastChannelRef.current?.send({ type: 'broadcast', event: 'game_state_update', payload: gs });
+
+        const isTieBothWin = winners.length > 1 && best >= 0;
+        if (isTieBothWin && isOwnStream) {
+            if (tieAutoRestartTimerRef.current) {
+                clearTimeout(tieAutoRestartTimerRef.current);
+                tieAutoRestartTimerRef.current = null;
+            }
+            const TIE_RESTART_MS = 6000;
+            tieAutoRestartTimerRef.current = window.setTimeout(() => {
+                tieAutoRestartTimerRef.current = null;
+                if (!isOwnStream) return;
+                shuffleDeck();
+                window.setTimeout(() => {
+                    if (!isOwnStream) return;
+                    dealCards();
+                }, 300);
+            }, TIE_RESTART_MS);
+        }
+    };
+
     const requestHit = () => {
-        const id = currentUserId || localParticipant?.identity;
+        const id = localParticipant?.identity || currentUserId;
         if (!id) return;
         if (isOwnStream) {
             dealOneCard(id);
         } else {
-            broadcastChannelRef.current?.send({ type: 'broadcast', event: 'player_action', payload: { type: 'HIT_REQUEST', identity: id } });
+            sendBlackjackPlayerAction({ type: 'HIT_REQUEST', identity: id });
         }
     };
 
     const submitStandOrBust = (value: 'stood' | 'bust') => {
-        const id = currentUserId || localParticipant?.identity;
+        const id = localParticipant?.identity || currentUserId;
         if (!id) return;
         if (isOwnStream) {
             const gs = { ...gameStateRef.current };
             gs.status = { ...gs.status, [id]: value };
-            gs.revealed = { ...gs.revealed, [id]: true };
+            if (value === 'bust') {
+                gs.revealed = { ...gs.revealed, [id]: true };
+            }
             if (value === 'stood') {
                 gs.hitRequests = gs.hitRequests.filter(pid => pid !== id);
             }
             setGameState(gs);
             broadcastChannelRef.current?.send({ type: 'broadcast', event: 'game_state_update', payload: gs });
         } else {
-            broadcastChannelRef.current?.send({ type: 'broadcast', event: 'player_action', payload: { type: 'BUST_OR_STAND', identity: id, value } });
+            sendBlackjackPlayerAction({ type: 'BUST_OR_STAND', identity: id, value });
         }
+    };
+
+    /** Espectador: revelar cartas solo cuando el host habilitó reveal (va por Realtime al host). */
+    const requestRevealSelf = () => {
+        const id = localParticipant?.identity || currentUserId;
+        if (!id || isOwnStream) return;
+        sendBlackjackPlayerAction({ type: 'REVEAL_SELF', identity: id });
     };
 
     const effectiveWhiteboard = isOwnStream ? showWhiteboard : remoteHostState?.isWhiteboardOn;
@@ -572,53 +947,76 @@ function BlackjackInner({
         return { gridTemplateColumns: '1fr 1fr', gridTemplateRows: `${row1} ${row2}`, gap: '0.5rem', minHeight: 0, height: '100%' };
     })();
 
+    /** Botones de jugador (espectador): solo en el visor «Tu mano»; el tablero muestra cartas y badges. */
+    const renderBlackjackPlayerActions = (canRequestCard: boolean, canCloseGame: boolean, canShowCards: boolean) => {
+        if (!canRequestCard && !canCloseGame && !canShowCards) return null;
+        const btn =
+            'touch-manipulation font-bold shadow-lg border whitespace-nowrap transition-transform active:scale-95 rounded-full flex items-center justify-center ' +
+            'min-h-[44px] px-3.5 text-[11px] sm:min-h-0 sm:px-4 sm:py-2.5 sm:text-xs';
+        return (
+            <div className="mt-3 flex w-full flex-wrap items-stretch justify-center gap-2 sm:gap-2.5">
+                {canRequestCard && (
+                    <button type="button" onClick={requestHit} className={`${btn} bg-blue-600 text-white border-white/20 hover:bg-blue-500`}>
+                        Pedir carta
+                    </button>
+                )}
+                {canCloseGame && (
+                    <button
+                        type="button"
+                        onClick={() => submitStandOrBust('stood')}
+                        className={`${btn} bg-green-600 text-white border-white/20 hover:bg-green-500`}
+                    >
+                        Cerrar juego
+                    </button>
+                )}
+                {canShowCards && (
+                    <button type="button" onClick={requestRevealSelf} className={`${btn} bg-amber-500 text-black border-white/30 font-black hover:bg-amber-400`}>
+                        Mostrar cartas
+                    </button>
+                )}
+            </div>
+        );
+    };
+
     const renderPlayerCards = (identity: string) => {
         if (!gameState.hands[identity] || gameState.hands[identity].length === 0) return null;
         const cards = gameState.hands[identity];
-        // FIX: Usar estrictamente la identidad de LiveKit (que es la clave en gameState.hands), y solo usar fallback a currentUserId si es necesario
         const isMe = identity === localParticipant?.identity;
         const isRevealed = gameState.revealed[identity];
         const status = gameState.status[identity]; // 'playing', 'stood', 'bust'
-        const isPublic = isRevealed || status === 'bust' || status === 'stood';
+        const points = blackjackScoreByRules(cards);
+        const isPublic = isRevealed || status === 'bust';
 
         return (
-            <div className="flex flex-col items-center justify-center relative">
+            <div className="flex flex-col items-center justify-center relative z-[120] pointer-events-auto max-w-[min(100%,18rem)]">
                 {/* Status Badge */}
                 {status && status !== 'playing' && (
                     <div className="absolute -top-8 z-50 bg-black/80 text-white text-[10px] font-bold px-2 py-0.5 rounded-full border border-white/20 shadow-lg">
                         {status === 'bust' ? 'ME PASÉ' : 'CERRADO'}
                     </div>
                 )}
-                <div className="flex items-center justify-center -space-x-8 drop-shadow-[0_15px_25px_rgba(0,0,0,0.7)] relative">
+                {(isPublic || isMe) && (
+                    <div className="absolute -top-14 z-50 bg-black/80 text-white text-[10px] font-bold px-2 py-0.5 rounded-full border border-white/20 shadow-lg">
+                        {points} pts
+                    </div>
+                )}
+                <div className="relative flex items-center justify-center -space-x-8 drop-shadow-[0_15px_25px_rgba(0,0,0,0.7)]">
                     <style>{`
-                        .card-hover-fx { transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1); cursor: ${isMe ? 'pointer' : 'default'}; }
+                        .card-hover-fx { transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1); cursor: default; }
                         .card-hover-fx:hover { transform: translateY(-15px) rotate(0deg) scale(1.1) !important; z-index: 50; }
                     `}</style>
                     {cards.map((c, idx) => {
-                        const canSeeFace = isPublic || (isMe && localPeeked[idx]);
+                        const canSeeFace = isMe || isPublic;
                         return (
-                            <div 
-                                key={idx} 
-                                onClick={() => {
-                                    if (isMe && !isPublic) {
-                                        setLocalPeeked(prev => ({ ...prev, [idx]: !prev[idx] }));
-                                    }
-                                }}
+                            <div
+                                key={idx}
                                 className={`card-hover-fx w-9 sm:w-12 md:w-16 xl:w-24 aspect-[0.7] transform ${idx === 0 ? '-rotate-[8deg] -translate-y-2' : 'rotate-[8deg] translate-y-2'}`}
-                                style={{ pointerEvents: 'auto' }} // Permitir hover/click aunque el contenedor sea pointer-events-none
                             >
                                 <img src={canSeeFace ? `/cards/${c}` : `/cards/card_back.png`} alt="card" className="w-full h-full object-contain filter drop-shadow-md" />
                             </div>
                         );
                     })}
                 </div>
-                {/* Floating Player Controls */}
-                {isMe && !isPublic && !isOwnStream && (
-                    <div className="absolute -bottom-6 sm:-bottom-8 left-1/2 -translate-x-1/2 flex items-center gap-1.5 sm:gap-2 z-[100]" style={{ pointerEvents: 'auto' }}>
-                        <button onClick={requestHit} className="bg-blue-600 hover:bg-blue-500 text-white text-[9px] sm:text-[10px] font-bold px-2 sm:px-3 py-1 sm:py-1.5 rounded-full shadow-lg border border-white/20 whitespace-nowrap transition-transform active:scale-95">Pedir carta</button>
-                        <button onClick={() => submitStandOrBust('stood')} className="bg-green-600 hover:bg-green-500 text-white text-[9px] sm:text-[10px] font-bold px-2 sm:px-3 py-1 sm:py-1.5 rounded-full shadow-lg border border-white/20 whitespace-nowrap transition-transform active:scale-95">Me Cierro</button>
-                    </div>
-                )}
             </div>
         );
     };
@@ -694,7 +1092,22 @@ function BlackjackInner({
                         return slots.map((trackRef: any, i: number) => {
                             const isOccupied = !!trackRef;
                             const p = isOccupied ? trackRef.participant : null;
-                            const label = p ? (p.name || p.identity || `Jugador ${i+1}`) : `Asiento ${i+1}`;
+                            const label = (() => {
+                                if (!p) return `Asiento ${i + 1}`;
+                                const uid = extractProfileUserIdFromLiveKitIdentity(String(p.identity || ''));
+                                if (uid && liveProfileByUserId[uid]?.name) return liveProfileByUserId[uid].name;
+                                const lk = typeof p.name === 'string' ? p.name.trim() : '';
+                                if (lk && lk !== p.identity) return lk;
+                                return blackjackDisplayNameForIdentity(String(p.identity || ''), {
+                                    participants,
+                                    session,
+                                    hostName,
+                                    isOwnStream,
+                                    currentUserName,
+                                    localIdentity: localParticipant?.identity ?? null,
+                                    profileByUserId: liveProfileByUserId,
+                                });
+                            })();
                             
                             return (
                                 <div key={p?.sid || `empty-${i}`} className={`absolute ${positions[i]} w-32 xl:w-40 aspect-[4/3] rounded-xl overflow-hidden border transition-all ${isOccupied ? 'border-white/50 shadow-xl bg-black/50' : 'border-white/10 bg-black/20 border-dashed backdrop-blur-sm'}`}>
@@ -733,30 +1146,58 @@ function BlackjackInner({
                         {(() => {
                             const playerTracks = cameraTracksSorted.filter((t: any) => t.participant.identity !== session?.host_id && !(isOwnStream && t.participant.isLocal));
                             const slots = [0, 1, 2, 3].map(i => playerTracks[i] || null);
-                            
-                            return slots.map((trackRef: any, i: number) => {
-                                if (!trackRef || !trackRef.participant?.identity || !gameState.hands[trackRef.participant.identity]) return null;
-                                
+                            const renderedIdentities = new Set<string>();
+
+                            const slotClass = (i: number) => {
+                                if (i === 0) return 'top-[57%] left-[17%] rotate-[40deg]';
+                                if (i === 1) return 'top-[57%] left-[83%] -rotate-[40deg]';
+                                if (i === 2) return 'top-[78%] left-[32%] rotate-[18deg]';
+                                return 'top-[78%] left-[68%] -rotate-[18deg]';
+                            };
+
+                            const nodes: React.ReactNode[] = [];
+                            slots.forEach((trackRef: any, i: number) => {
+                                if (!trackRef || !trackRef.participant?.identity || !gameState.hands[trackRef.participant.identity]) return;
                                 const identity = trackRef.participant.identity;
-                                let format = '';
-                                
-                                // Slot 0 (Asiento 1 - Top Left) -> Far Left Box
-                                if (i === 0) format = 'top-[57%] left-[17%] rotate-[40deg]';
-                                // Slot 1 (Asiento 2 - Top Right) -> Far Right Box
-                                else if (i === 1) format = 'top-[57%] left-[83%] -rotate-[40deg]';
-                                // Slot 2 (Asiento 3 - Bottom Left) -> Mid Left Box
-                                else if (i === 2) format = 'top-[78%] left-[32%] rotate-[18deg]';
-                                // Slot 3 (Asiento 4 - Bottom Right) -> Mid Right Box
-                                else if (i === 3) format = 'top-[78%] left-[68%] -rotate-[18deg]';
-                                
-                                return (
-                                    <div key={identity} className={`absolute ${format} -translate-x-1/2 -translate-y-1/2`}>
+                                renderedIdentities.add(identity);
+                                nodes.push(
+                                    <div key={identity} className={`absolute ${slotClass(i)} -translate-x-1/2 -translate-y-1/2`}>
                                         {renderPlayerCards(identity)}
                                     </div>
                                 );
                             });
+
+                            const localId = localParticipant?.identity;
+                            if (
+                                !isOwnStream &&
+                                localId &&
+                                (gameState.hands[localId]?.length || 0) > 0 &&
+                                !renderedIdentities.has(localId)
+                            ) {
+                                nodes.push(
+                                    <div
+                                        key={`bj-local-hand-${localId}`}
+                                        className="absolute bottom-[12%] left-1/2 z-[125] -translate-x-1/2"
+                                    >
+                                        {renderPlayerCards(localId)}
+                                    </div>
+                                );
+                            }
+
+                            return nodes;
                         })()}
                     </div>
+
+                    {(gameState.tableNotice || gameState.winnerText) && (
+                        <div className="absolute left-1/2 top-2 z-40 w-[min(92%,34rem)] -translate-x-1/2 rounded-xl border border-white/20 bg-black/70 px-3 py-2 text-center shadow-xl backdrop-blur-sm">
+                            {gameState.tableNotice ? (
+                                <p className="text-[10px] sm:text-xs font-bold text-amber-200">{gameState.tableNotice}</p>
+                            ) : null}
+                            {gameState.winnerText && gameState.winnerText !== gameState.tableNotice ? (
+                                <p className="mt-1 text-[10px] sm:text-xs font-black text-emerald-300">{gameState.winnerText}</p>
+                            ) : null}
+                        </div>
+                    )}
                 </div>
             )}
 
@@ -848,37 +1289,14 @@ function BlackjackInner({
             }, isCamOn)}
             {ctrlBtn(isMicOn ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />, isMicOn ? 'Mic' : 'Silenciado', () => setMic((p: boolean) => !p), isMicOn)}
             
-            {isOwnStream && !coarsePointer && ctrlBtn(<MonitorUp className="w-5 h-5" />, localParticipant?.isScreenShareEnabled ? 'Detener' : 'Compartir', async () => {
-                if (localParticipant) {
-                    await localParticipant.setScreenShareEnabled(!localParticipant.isScreenShareEnabled, { audio: true });
-                }
-            }, !!localParticipant?.isScreenShareEnabled)}
-
             {isOwnStream && coarsePointer && isCamOn && isConnected && ctrlBtn(<RefreshCw className="w-5 h-5" />, 'Voltear', () => { void handleFlipDespachoCamera(); }, false)}
-
-            {isOwnStream && ctrlBtn(<Pencil className="w-5 h-5" />, showWhiteboard ? 'Cerrar' : 'Pizarra', () => {
-                setShowWhiteboard(!showWhiteboard);
-                if (!showWhiteboard) setShowPDFReader(false);
-            }, showWhiteboard)}
-
-            {isOwnStream && ctrlBtn(<FileText className="w-5 h-5" />, showPDFReader ? 'Cerrar' : 'PDF', () => {
-                setShowPDFReader(!showPDFReader);
-                if (!showPDFReader) setShowWhiteboard(false);
-            }, showPDFReader)}
-
-            {isOwnStream && ctrlBtn(<BarChart2 className="w-5 h-5" />, 'Sondeo', () => setShowPoll((p: boolean) => !p), showPoll)}
             
             {/* CONTROLES CASINO */}
             {isOwnStream && ctrlBtn(<RefreshCw className="w-5 h-5" />, 'Barajar', shuffleDeck, false)}
             {isOwnStream && ctrlBtn(<PlayCircle className="w-5 h-5" />, 'Repartir', dealCards, false)}
-            {isOwnStream && ctrlBtn(<Eye className="w-5 h-5" />, 'Girar Todo', () => revealCards(true), false)}
-
-            {/* Aprobación del Host para dar carta individual */}
-            {isOwnStream && gameState.hitRequests.map(id => (
-                <div key={`hit-${id}`} className="animate-pulse">
-                    {ctrlBtn(<PlusCircle className="w-5 h-5" />, `Dar a ${id.slice(-4)}`, () => dealOneCard(id), true)}
-                </div>
-            ))}
+            {isOwnStream && ctrlBtn(<Eye className="w-5 h-5" />, 'Habilitar mostrar', enableRevealForPlayers, gameState.revealEnabled)}
+            {isOwnStream && ctrlBtn(<CheckCircle className="w-5 h-5" />, 'Definir ganador', () => { void resolveRoundWinner(); }, false)}
+            {isOwnStream && ctrlBtn(<Eye className="w-5 h-5" />, 'Girar todo', () => revealCards(true), false)}
             
             {/* Pantalla Completa Manual para Móviles */}
             {!isOwnStream && ctrlBtn(
@@ -930,7 +1348,6 @@ function BlackjackInner({
             {([
                 { id: 'chat' as const, label: 'Chat', icon: MessageSquare },
                 { id: 'qa' as const, label: 'Q&A', icon: HelpCircle },
-                { id: 'participantes' as const, label: 'Personas', icon: Users },
                 ...(isOwnStream ? [{ id: 'estudio' as const, label: 'Estudio', icon: SlidersHorizontal }] : []),
                 ...(isOwnStream ? [{ id: 'acceso' as const, label: 'Acceso', icon: Lock }] : []),
             ]).map(t => (
@@ -1201,67 +1618,6 @@ function BlackjackInner({
                     )}
                 </div>
             )}
-            {rightTab === 'participantes' && (
-                <div className="flex-1 p-3 space-y-2 overflow-y-auto min-h-0">
-                    {participants.length === 0 ? (
-                        <p className="text-[10px] text-gray-500 text-center py-6 px-2">
-                            {connectionState === ConnectionState.Connected
-                                ? 'No hay participantes listados aún. Si acabas de entrar, espera unos segundos.'
-                                : 'Conectando a la sala…'}
-                        </p>
-                    ) : (
-                        [...participants]
-                            .sort((a: any, b: any) => {
-                                const aHost = session?.host_id && a.identity === session.host_id;
-                                const bHost = session?.host_id && b.identity === session.host_id;
-                                if (aHost && !bHost) return -1;
-                                if (!aHost && bHost) return 1;
-                                if (a.isLocal && !b.isLocal) return -1;
-                                if (!a.isLocal && b.isLocal) return 1;
-                                const na = (a.name || a.identity || '').toString();
-                                const nb = (b.name || b.identity || '').toString();
-                                return na.localeCompare(nb);
-                            })
-                            .map((p: any) => {
-                                const isHostMember = !!(session?.host_id && p.identity === session.host_id);
-                                let title: string;
-                                if (p.isLocal) {
-                                    title = isOwnStream ? `${hostName} (Tú)` : (currentUserName?.trim() || 'Tú');
-                                } else if (isHostMember) {
-                                    title = `${hostName} · Anfitrión`;
-                                } else {
-                                    const id = String(p.identity || '');
-                                    if (id.startsWith('viewer-') || id.startsWith('anon-')) title = 'Invitado';
-                                    else if (p.name && p.name !== id) title = p.name;
-                                    else if (/^[0-9a-f-]{36}$/i.test(id)) title = `Usuario ${id.slice(0, 8)}…`;
-                                    else title = id.length > 28 ? `${id.slice(0, 14)}…` : id;
-                                }
-                                const initial = (title.replace(/\s*\(Tú\)\s*$/i, '').trim()[0] || '?').toUpperCase();
-                                return (
-                                    <div key={p.sid || p.identity}
-                                        className="rounded-xl p-2.5 flex items-center gap-2.5"
-                                        style={{
-                                            background: p.isLocal ? `${TEAL}12` : 'rgba(255,255,255,0.04)',
-                                            border: `1px solid ${p.isLocal ? `${TEAL}35` : 'rgba(255,255,255,0.07)'}`,
-                                        }}>
-                                        <div className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold text-white flex-shrink-0"
-                                            style={{ background: isHostMember ? TEAL : '#4B5563' }}>{initial}</div>
-                                        <div className="flex-1 min-w-0">
-                                            <p className="text-xs font-bold text-white truncate">{title}</p>
-                                            <p className="text-[9px] text-gray-500">
-                                                {p.isLocal ? 'Este dispositivo' : (isHostMember ? 'En vivo' : 'Conectado')}
-                                                {typeof p.isMicrophoneEnabled === 'boolean' && (
-                                                    <span className="ml-1">{p.isMicrophoneEnabled ? '· Mic' : '· Mic off'}</span>
-                                                )}
-                                            </p>
-                                        </div>
-                                        <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: TEAL }} title="En sala" />
-                                    </div>
-                                );
-                            })
-                    )}
-                </div>
-            )}
             {rightTab === 'estudio' && (
                 <div className="flex flex-col flex-1 min-h-0 p-3 gap-3 overflow-y-auto overscroll-contain">
                     <div
@@ -1309,24 +1665,307 @@ function BlackjackInner({
         </>
     );
 
+    /** Visor fijo: cartas completas del espectador-jugador + acciones (PC, Android, iOS). Fuera del overflow de la mesa. */
+    const spectatorHandViewer = (() => {
+        if (isOwnStream || !isConnected) return null;
+        const sid = localParticipant?.identity;
+        if (!sid) return null;
+        const cards = gameState.hands[sid];
+        if (!cards?.length) return null;
+        const status = gameState.status[sid] || 'playing';
+        const isRevealed = !!gameState.revealed[sid];
+        const points = blackjackScoreByRules(cards);
+        const canRequestCard = status === 'playing' && !gameState.revealEnabled;
+        const canCloseGame = canRequestCard;
+        const canShowCards = !isRevealed && gameState.revealEnabled;
+        const statusLine =
+            status === 'bust' ? 'Te pasaste de 21' : status === 'stood' ? 'Cerraste tu mano' : 'En juego';
+        return (
+            <div
+                role="region"
+                aria-label="Tu mano en 21 Black"
+                className="flex-shrink-0 rounded-xl border px-3 py-2.5 shadow-lg sm:px-4 sm:py-3"
+                style={{
+                    background: 'linear-gradient(180deg, rgba(10,22,40,0.98) 0%, rgba(13,17,23,0.96) 100%)',
+                    borderColor: 'rgba(38,198,218,0.35)',
+                    boxShadow: `0 8px 28px rgba(0,0,0,0.35), 0 0 0 1px ${TEAL}18`,
+                }}
+            >
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                        <p className="text-[11px] font-black uppercase tracking-wide text-white sm:text-xs tabular-nums">
+                            Tu mano · {points} pts
+                        </p>
+                        <p className="text-[10px] text-gray-400 sm:text-[11px]">{statusLine}</p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                        {isRevealed && (
+                            <span
+                                className="rounded-full border px-2.5 py-1 text-[10px] font-bold uppercase tabular-nums sm:text-[11px]"
+                                style={{
+                                    background: `${TEAL}18`,
+                                    borderColor: `${TEAL}55`,
+                                    color: TEAL_LIGHT,
+                                }}
+                            >
+                                Visible
+                            </span>
+                        )}
+                    </div>
+                </div>
+                <div className="-mx-1 flex gap-2 overflow-x-auto overscroll-x-contain px-1 pb-1 [scrollbar-width:thin] touch-pan-x">
+                    {cards.map((c, idx) => (
+                        <div
+                            key={`${c}-${idx}`}
+                            className="relative h-[4.75rem] w-[3.35rem] shrink-0 sm:h-[5.5rem] sm:w-[3.9rem]"
+                        >
+                            <img src={`/cards/${c}`} alt="" className="h-full w-full object-contain drop-shadow-lg" />
+                        </div>
+                    ))}
+                </div>
+                {renderBlackjackPlayerActions(canRequestCard, canCloseGame, canShowCards)}
+            </div>
+        );
+    })();
+
+    const winnerOverlayAnnounce = (() => {
+        const wo = gameState.winnerOverlay;
+        if (!wo || winnerModalDismissedVersion === wo.version) return null;
+        const nameCtx = {
+            participants,
+            session,
+            hostName,
+            isOwnStream,
+            currentUserName,
+            localIdentity: localParticipant?.identity ?? null,
+            profileByUserId: liveProfileByUserId,
+        };
+        const names = wo.identityIds.map((id) => blackjackDisplayNameForIdentity(id, nameCtx));
+        const profileByIndex = (i: number) => wo.profiles?.[i] ?? null;
+        const gold = '#FACC15';
+        const goldDeep = '#CA8A04';
+        const dismiss = () => setWinnerModalDismissedVersion(wo.version);
+
+        const WinnerAvatar = ({ src, label }: { src: string | null | undefined; label: string }) => (
+            <div
+                className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 sm:h-24 sm:w-24"
+                style={{ borderColor: gold }}
+            >
+                {src ? (
+                    <img src={src} alt="" className="h-full w-full object-cover" />
+                ) : (
+                    <span className="text-2xl font-black text-amber-200 sm:text-3xl">{(label.trim()[0] || '?').toUpperCase()}</span>
+                )}
+            </div>
+        );
+
+        return (
+            <div
+                className="fixed inset-0 z-[6000] flex items-end justify-center sm:items-center"
+                style={{ background: 'rgba(0,0,0,0.82)' }}
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="bj-winner-title"
+                onClick={dismiss}
+            >
+                <div
+                    className="relative max-h-[min(92dvh,640px)] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-3xl border-2 p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-3xl sm:pb-6"
+                    style={{
+                        borderColor: goldDeep,
+                        background: '#050508',
+                        boxShadow: '0 0 48px rgba(202,138,4,0.35), inset 0 0 0 1px rgba(250,204,21,0.12)',
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                >
+                    <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-t-3xl sm:rounded-3xl" aria-hidden>
+                        {Array.from({ length: 28 }, (_, i) => (
+                            <span
+                                key={i}
+                                className="absolute h-1 w-1 rounded-full opacity-35"
+                                style={{
+                                    left: `${(i * 37) % 100}%`,
+                                    top: `${(i * 29) % 88}%`,
+                                    background: i % 3 === 0 ? gold : i % 3 === 1 ? TEAL_LIGHT : '#f472b6',
+                                }}
+                            />
+                        ))}
+                    </div>
+                    <button
+                        type="button"
+                        className="absolute right-3 top-3 z-10 rounded-full p-2 text-gray-500 transition hover:bg-white/10 hover:text-white touch-manipulation"
+                        aria-label="Cerrar anuncio"
+                        onClick={dismiss}
+                    >
+                        <X className="h-5 w-5" />
+                    </button>
+                    <div className="relative flex flex-col items-center px-1 pt-2 text-center">
+                        {wo.kind !== 'none' && (
+                            <Trophy
+                                className="mb-3 h-16 w-16 shrink-0 sm:h-20 sm:w-20"
+                                style={{ color: gold, filter: 'drop-shadow(0 0 14px rgba(250,204,21,0.55))' }}
+                                strokeWidth={1.25}
+                            />
+                        )}
+                        {wo.kind === 'single' && (
+                            <>
+                                <h2 id="bj-winner-title" className="text-lg font-black uppercase tracking-wide text-white sm:text-xl">
+                                    ¡Ganador!
+                                </h2>
+                                <p className="mt-1 text-[10px] font-semibold uppercase tracking-[0.2em] text-gray-500">21 Black · Mesa en vivo</p>
+                                {(() => {
+                                    const pm = profileByIndex(0);
+                                    const displayName = pm?.displayName ?? names[0] ?? 'Jugador';
+                                    return (
+                                        <div className="mt-4 flex flex-col items-center gap-3">
+                                            <WinnerAvatar src={pm?.avatarUrl} label={displayName} />
+                                            <p
+                                                className="max-w-full px-2 text-xl font-black italic leading-tight sm:text-2xl"
+                                                style={{ color: gold, textShadow: '0 0 24px rgba(250,204,21,0.35)' }}
+                                            >
+                                                {displayName}
+                                            </p>
+                                        </div>
+                                    );
+                                })()}
+                                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                                    <span
+                                        className="rounded-full border-2 px-4 py-1.5 text-[11px] font-black uppercase tracking-wide"
+                                        style={{ borderColor: gold, color: gold }}
+                                    >
+                                        {wo.points === 21 ? '¡21 puntos!' : `${wo.points} pts · Mejor mano`}
+                                    </span>
+                                    {wo.points === 21 ? (
+                                        <span className="rounded-full border border-amber-400/50 bg-amber-500/15 px-3 py-1 text-[10px] font-bold uppercase text-amber-200">
+                                            Punto ideal
+                                        </span>
+                                    ) : null}
+                                </div>
+                            </>
+                        )}
+                        {wo.kind === 'tie' && (
+                            <>
+                                <h2 id="bj-winner-title" className="text-lg font-black uppercase tracking-wide text-white sm:text-xl">
+                                    ¡Empate — ambos ganan!
+                                </h2>
+                                <p className="mt-1 text-[10px] text-gray-500">
+                                    Misma mejor puntuación ({wo.points} pts). Comparten la victoria.
+                                </p>
+                                <span
+                                    className="mt-3 inline-flex rounded-full border-2 px-3 py-1 text-[10px] font-black uppercase tracking-wide"
+                                    style={{ borderColor: gold, color: gold }}
+                                >
+                                    Ambos ganan
+                                </span>
+                                <ul className="mt-4 w-full max-w-sm space-y-2">
+                                    {wo.identityIds.map((ident, i) => {
+                                        const pm = profileByIndex(i);
+                                        const displayName = pm?.displayName ?? names[i] ?? ident;
+                                        return (
+                                            <li
+                                                key={`${ident}-${i}`}
+                                                className="flex items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2.5"
+                                            >
+                                                <div className="h-11 w-11 shrink-0 overflow-hidden rounded-full border border-amber-400/40 bg-black/30">
+                                                    {pm?.avatarUrl ? (
+                                                        <img src={pm.avatarUrl} alt="" className="h-full w-full object-cover" />
+                                                    ) : (
+                                                        <div className="flex h-full w-full items-center justify-center text-sm font-black text-amber-200">
+                                                            {(displayName.trim()[0] || '?').toUpperCase()}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                                <p className="min-w-0 flex-1 text-left text-sm font-bold italic text-amber-200">{displayName}</p>
+                                            </li>
+                                        );
+                                    })}
+                                </ul>
+                            </>
+                        )}
+                        {wo.kind === 'none' && (
+                            <>
+                                <h2 id="bj-winner-title" className="text-lg font-black uppercase tracking-wide text-gray-200 sm:text-xl">
+                                    Sin ganador
+                                </h2>
+                                <p className="mt-3 text-sm text-gray-400">Todos superaron 21 en esta ronda.</p>
+                            </>
+                        )}
+                        {wo.kind === 'tie' ? (
+                            <p className="mt-3 max-w-sm text-[10px] leading-snug text-gray-400">
+                                En esta ronda hay empate: <span className="font-semibold text-gray-200">los jugadores empatados ganan juntos</span>.
+                            </p>
+                        ) : (
+                            <p className="mt-3 max-w-sm text-[10px] leading-snug text-gray-500">
+                                Gana quien tenga <span className="font-semibold text-gray-300">más puntos sin pasarse de 21</span>
+                                {wo.points === 21 && wo.kind === 'single' ? ' (21 es la mejor mano posible).' : '.'}
+                            </p>
+                        )}
+                        <div
+                            className="mt-5 w-full rounded-xl border border-white/10 px-3 py-3 text-center"
+                            style={{ background: 'rgba(255,255,255,0.04)' }}
+                        >
+                            <p className="text-[11px] font-semibold leading-relaxed text-gray-200 sm:text-xs">
+                                {wo.kind === 'tie'
+                                    ? 'En unos segundos la mesa barajará y repartirá sola una nueva ronda. Mantente en la sala.'
+                                    : 'Mantente aquí. En breve el anfitrión puede barajar o repartir una nueva ronda.'}
+                            </p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        );
+    })();
+
     return (
         <>
             <RoomAudioRenderer />
+            {winnerOverlayAnnounce}
 
-            {/* ── DESKTOP (lg+): side-by-side ─────────────────────────────── */}
-            <div className="hidden lg:flex flex-1 overflow-hidden min-h-0">
-                <div className="flex-1 flex flex-col min-w-0 p-2 gap-2">
+            {/* ── Misma vista que escritorio en todos los anchos (paridad móvil/PC) ─────────────────────────────── */}
+            <div className="flex flex-1 overflow-hidden min-h-0">
+                <div className="flex-1 flex flex-col min-w-0 gap-2 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]">
                     <div className="flex-1 min-h-0">{mainStage}</div>
+                    {spectatorHandViewer}
                     <div className="flex-shrink-0 py-1">{controls}</div>
                 </div>
-                <div className="w-72 flex-shrink-0 flex flex-col border-l min-h-0 overflow-hidden" style={{ background: '#0A1628', borderColor: 'rgba(255,255,255,0.07)' }}>
-                    {tabs}
-                    <div className="flex flex-col flex-1 min-h-0 overflow-hidden">{panelBody}</div>
+                <div
+                    className={`relative flex-shrink-0 flex flex-col border-l min-h-0 overflow-hidden transition-all duration-300 ${rightPanelCollapsed ? 'w-11' : 'w-72'}`}
+                    style={{ background: '#0A1628', borderColor: 'rgba(255,255,255,0.07)' }}
+                >
+                    <button
+                        type="button"
+                        onClick={() => setRightPanelCollapsed((v) => !v)}
+                        className="absolute -left-3 top-1/2 z-20 inline-flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full border shadow-lg transition-colors"
+                        style={{
+                            background: '#0A1628',
+                            borderColor: 'rgba(255,255,255,0.12)',
+                            color: rightPanelCollapsed ? TEAL_LIGHT : '#9CA3AF',
+                        }}
+                        title={rightPanelCollapsed ? 'Abrir panel lateral' : 'Ocultar panel lateral'}
+                        aria-label={rightPanelCollapsed ? 'Abrir panel lateral' : 'Ocultar panel lateral'}
+                    >
+                        <ChevronRight className={`h-4 w-4 transition-transform ${rightPanelCollapsed ? '' : 'rotate-180'}`} />
+                    </button>
+
+                    {rightPanelCollapsed ? (
+                        <div className="flex flex-1 items-center justify-center px-1">
+                            <span
+                                className="text-[9px] font-bold uppercase tracking-[0.2em] [writing-mode:vertical-rl] rotate-180"
+                                style={{ color: 'rgba(148,163,184,0.75)' }}
+                            >
+                                Panel
+                            </span>
+                        </div>
+                    ) : (
+                        <>
+                            {tabs}
+                            <div className="flex flex-col flex-1 min-h-0 overflow-hidden">{panelBody}</div>
+                        </>
+                    )}
                 </div>
             </div>
 
-            {/* ── MOBILE (< lg): stacked ──────────────────────────────────── */}
-            <div className="flex lg:hidden flex-col flex-1 overflow-hidden min-h-0">
+            {/* ── Layout apilado legacy (desactivado: se usa siempre la columna anterior) ──────────────────────────────────── */}
+            <div className="hidden flex-col flex-1 overflow-hidden min-h-0">
 
                 {hasPresentation ? (
                     /* ── Presentation mode: TRUE fullscreen — covers entire viewport ── */
@@ -1525,7 +2164,7 @@ export default function BlackjackLiveRoom({
     const [showPoll, setShowPoll] = useState(false);
     // elapsed: use external value from parent (authoritative timer) if available
     const elapsed = externalElapsedSecs ?? 0;
-    const [rightTab, setRightTab] = useState<'chat' | 'qa' | 'participantes' | 'estudio' | 'acceso'>('chat');
+    const [rightTab, setRightTab] = useState<'chat' | 'qa' | 'estudio' | 'acceso'>('chat');
     const [chatInput, setChatInput] = useState('');
     const [qaInput, setQaInput] = useState('');
 
@@ -2081,7 +2720,9 @@ export default function BlackjackLiveRoom({
                     token={livekitToken}
                     serverUrl={livekitUrl}
                     connect={true}
-                    audio={mic}
+                    // Anfitrión: audio=true siempre (igual que page.tsx); el silencio es setMicrophoneEnabled.
+                    // Si audio={mic}, al silenciar LiveKit deja de capturar y el toggle deja de aplicar bien en PC/móvil.
+                    audio={isOwnStream ? true : mic}
                     video={cam}
                     className="flex-1 flex flex-col min-h-0 overflow-hidden"
                     style={{ background: 'transparent' }}

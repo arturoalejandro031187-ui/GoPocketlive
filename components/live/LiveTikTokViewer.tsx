@@ -186,6 +186,7 @@ async function connectWhep(
 }
 
 import LiveGiftPanel from './LiveGiftPanel';
+import { AccessGateOverlay } from './AccessGateOverlay';
 
 // ─── Componente principal ─────────────────────────────────────────────────────
 
@@ -205,6 +206,8 @@ export default function LiveTikTokViewer({ sessionId }: { sessionId: string }) {
     const [showEmojiRow, setShowEmojiRow] = useState(false);
     const [giftVideoQueue, setGiftVideoQueue] = useState<{ id: string; src: string }[]>([]);
     const [hasVideoFrame, setHasVideoFrame] = useState(false);
+    const [accessDenied, setAccessDenied] = useState<{ accessType: 'code' | 'approval' | 'invitation'; accessStatus: 'none' | 'pending' | 'rejected' | 'unauthenticated' | 'approved'; } | null>(null);
+    const [retryAccess, setRetryAccess] = useState(0);
 
     const videoRef = useRef<HTMLVideoElement>(null);
     const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -231,9 +234,21 @@ export default function LiveTikTokViewer({ sessionId }: { sessionId: string }) {
     useEffect(() => {
         let gone = false;
         (async () => {
-            // Usar nuestro propio endpoint (que usa service role del DB correcto)
-            // en lugar de Supabase directo (que falla 400 por DB incorrecto)
             try {
+                // 1. Verificar acceso al live (códigos, aprobaciones)
+                const accessRes = await fetchWithTimeout(`/api/live/access?session_id=${encodeURIComponent(sessionId)}&_ts=${Date.now()}`);
+                const accessData = await accessRes.json().catch(() => ({ hasAccess: false, status: 'error' }));
+                
+                if (!gone && !accessData.hasAccess && accessData.status !== 'public') {
+                    setAccessDenied({
+                        accessType: (accessData.accessType as any) || 'code',
+                        accessStatus: (accessData.status as any) || 'none'
+                    });
+                    setLoading(false);
+                    return; // Detenemos la carga si no hay acceso
+                }
+
+                // 2. Cargar sesión principal
                 const res = await fetchWithTimeout(
                     `/api/viewers?session_id=${encodeURIComponent(sessionId)}&_ts=${Date.now()}`,
                     { cache: 'no-store' },
@@ -304,7 +319,7 @@ export default function LiveTikTokViewer({ sessionId }: { sessionId: string }) {
             clearInterval(viewerInterval);
             document.removeEventListener('visibilitychange', onVisible);
         };
-    }, [sessionId]);
+    }, [sessionId, retryAccess]);
 
     useEffect(() => {
         viewerIdRef.current = getViewerId(sessionId);
@@ -376,6 +391,9 @@ export default function LiveTikTokViewer({ sessionId }: { sessionId: string }) {
         setHasVideoFrame(false);
         setStreamMode('connecting-whep');
         cleanupPlayback();
+
+        // Desbloqueo forzado para iOS Safari: llamar a play() en el mismo hilo del clic
+        videoRef.current.play().catch(() => {});
 
         // Obtener token de viewer (canSubscribe: true, canPublish: false)
         let viewerToken: string | null = null;
@@ -646,6 +664,22 @@ export default function LiveTikTokViewer({ sessionId }: { sessionId: string }) {
                     <span className="text-white/60 text-sm font-medium">Conectando al live…</span>
                 </div>
             </div>
+        );
+    }
+
+    if (accessDenied) {
+        return (
+            <AccessGateOverlay
+                sessionId={sessionId}
+                accessType={accessDenied.accessType}
+                accessStatus={accessDenied.accessStatus}
+                sessionTitle={session?.title}
+                onAccessGranted={() => {
+                    setAccessDenied(null);
+                    setLoading(true);
+                    setRetryAccess(c => c + 1);
+                }}
+            />
         );
     }
 

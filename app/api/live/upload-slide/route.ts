@@ -31,7 +31,8 @@ export async function POST(req: NextRequest) {
         let contentType: string;
 
         if (type === 'reader') {
-            // Full PDF upload for reader mode
+            // PDF completo: el cliente usa /api/live/pdf-reader-upload-init + PUT a R2 (evita límite de cuerpo en Vercel).
+            // Mantener por compatibilidad / herramientas internas.
             path = `live-slides/${sessionId}/reader_${Date.now()}.pdf`;
             contentType = 'application/pdf';
         } else {

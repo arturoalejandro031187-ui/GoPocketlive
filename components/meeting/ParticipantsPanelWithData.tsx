@@ -6,6 +6,7 @@ import { RoomEvent } from 'livekit-client';
 import { ParticipantsPanel } from './ParticipantsPanel';
 import { supabase } from '@/lib/supabase/client';
 import { extractProfileUserIdFromLiveKitIdentity } from '@/lib/live/livekitIdentity';
+import { fetchParticipantProfilesForLiveSession } from '@/lib/live/fetchParticipantProfilesForLiveSession';
 
 interface ParticipantsPanelWithDataProps {
     isHost: boolean;
@@ -87,23 +88,32 @@ export function ParticipantsPanelWithData({
     );
 
     useEffect(() => {
-        if (participantIds.length === 0) return;
+        if (participantIds.length === 0 || !sessionId) return;
         let cancelled = false;
         (async () => {
-            const { data: profiles } = await supabase
-                .from('profiles')
-                .select('id, full_name, nickname, avatar_url')
-                .in('id', participantIds);
+            const profiles = await fetchParticipantProfilesForLiveSession(sessionId, participantIds);
             if (cancelled) return;
             const next: Record<string, { name: string; avatar?: string }> = {};
-            (profiles || []).forEach((row: any) => {
-                const name = (row.nickname || row.full_name || 'Invitado').trim() || 'Invitado';
-                next[row.id] = { name, avatar: row.avatar_url || undefined };
+            profiles.forEach((row) => {
+                const id = String(row.id || '').toLowerCase();
+                if (!id) return;
+                const rawName =
+                    (row.nickname || '').trim() ||
+                    (row.full_name || '').trim() ||
+                    (row.canal_name || '').trim();
+                const name = rawName || 'Invitado';
+                const av = (row.avatar_url || row.canal_avatar_url || '').trim();
+                next[id] = { name, avatar: av || undefined };
             });
-            setNameMap(prev => ({ ...prev, ...next }));
+            setNameMap((prev) => {
+                if (Object.keys(next).length === 0) return prev;
+                return { ...prev, ...next };
+            });
         })();
-        return () => { cancelled = true; };
-    }, [participantIds.join(',')]);
+        return () => {
+            cancelled = true;
+        };
+    }, [sessionId, participantIds.join(',')]);
 
     useEffect(() => {
         if (!sessionId) return;

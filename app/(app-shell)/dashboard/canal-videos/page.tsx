@@ -37,6 +37,8 @@ import {
 import { toast } from 'sonner';
 import { clampCoverFocal } from '@/components/social/ProfileSocialCoverBanner';
 import { PlayerWithChat } from '@/components/canal/PlayerWithChat';
+import { compressImageInBrowser } from '@/lib/social/compressImageInBrowser';
+
 function formatBytes(n: number): string {
     if (!Number.isFinite(n) || n <= 0) return '0 B';
     const u = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -342,8 +344,9 @@ function CanalVideosInner() {
         setCoverUploading(true);
         setErr(null);
         try {
+            const compressed = await compressImageInBrowser(file, 3.5, 3000);
             const form = new FormData();
-            form.append('files', file);
+            form.append('files', compressed);
             form.append('purpose', 'channel_cover');
             const res = await fetch('/api/social/upload', {
                 method: 'POST',
@@ -390,8 +393,9 @@ function CanalVideosInner() {
         if (!token) return;
         setErr(null);
         try {
+            const compressed = await compressImageInBrowser(file, 3.5, 2000);
             const form = new FormData();
-            form.append('files', file);
+            form.append('files', compressed);
             form.append('purpose', 'profile'); // Perfil de canal
             const res = await fetch('/api/social/upload', {
                 method: 'POST',

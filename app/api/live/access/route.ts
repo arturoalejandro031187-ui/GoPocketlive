@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth/middleware';
 import { supabaseLiveDataAdmin } from '@/lib/supabase/multi-client';
+import { normalizeAccessType } from '@/lib/live/session-access';
 
 export const dynamic = 'force-dynamic';
 
@@ -60,6 +61,8 @@ export async function GET(req: NextRequest) {
             return NextResponse.json({ error: 'Session not found' }, { status: 404 });
         }
 
+        const accessType = normalizeAccessType(session.access_type);
+
         // Try to identify the user
         let userId: string | null = null;
         try {
@@ -72,7 +75,7 @@ export async function GET(req: NextRequest) {
 
         if (!userId) {
             // If public, we can grant access even without a userId
-            if (!session.access_type || session.access_type === 'public') {
+            if (accessType === 'public') {
                 return NextResponse.json({ hasAccess: true, status: 'public' });
             }
 
@@ -89,7 +92,7 @@ export async function GET(req: NextRequest) {
         }
 
         // Public sessions — todos entran; mano/micrófono vive en live_access (requested → speaker)
-        if (!session.access_type || session.access_type === 'public') {
+        if (accessType === 'public') {
             const { data: access } = await admin
                 .from('live_access')
                 .select('status')
@@ -129,7 +132,7 @@ export async function GET(req: NextRequest) {
             return NextResponse.json({
                 hasAccess: false,
                 status: 'none',
-                accessType: session.access_type
+                accessType
             });
         }
 
@@ -142,7 +145,7 @@ export async function GET(req: NextRequest) {
             hasAccess: hasGateAccess,
             status: access.status,
             role: speakerRole,
-            accessType: session.access_type
+            accessType
         });
     } catch (e: any) {
         return NextResponse.json({ error: e.message }, { status: 500 });
@@ -183,6 +186,8 @@ export async function POST(req: NextRequest) {
         if (!session) {
             return NextResponse.json({ error: 'Session not found' }, { status: 404 });
         }
+
+        const accessType = normalizeAccessType(session.access_type);
 
         // Host Verification (for approvals/rejections)
         const isHost = authUserId === session.host_id || host_token === session.host_id;
@@ -235,12 +240,12 @@ export async function POST(req: NextRequest) {
         const currentUserId = authUserId; // Alias for following code logic
 
         // Public sessions
-        if (!session.access_type || session.access_type === 'public') {
+        if (accessType === 'public') {
             return NextResponse.json({ granted: true, status: 'public' });
         }
 
         // Code-based: verify code
-        if (session.access_type === 'code') {
+        if (accessType === 'code') {
             if (!code) {
                 return NextResponse.json({ error: 'Código de acceso requerido' }, { status: 400 });
             }
@@ -254,7 +259,7 @@ export async function POST(req: NextRequest) {
         }
 
         // Approval-based: create pending request
-        if (session.access_type === 'approval') {
+        if (accessType === 'approval') {
             // Check if already exists
             const { data: existing } = await admin
                 .from('live_access')
@@ -294,7 +299,7 @@ export async function POST(req: NextRequest) {
         }
 
         // Invitation-based: check if invited
-        if (session.access_type === 'invitation') {
+        if (accessType === 'invitation') {
             const { data: invitation } = await admin
                 .from('live_access')
                 .select('status')
@@ -380,7 +385,7 @@ export async function PATCH(req: NextRequest) {
         // The real security is that only the host sees the approve button in their UI
         // and the supabase realtime subscription only sends to the host's channel
 
-        const isPublicRoom = !session.access_type || session.access_type === 'public';
+        const isPublicRoom = normalizeAccessType(session.access_type) === 'public';
         let newStatus: string;
         if (action === 'approve') newStatus = 'approved';
         else if (action === 'approve_voice') newStatus = 'speaker';

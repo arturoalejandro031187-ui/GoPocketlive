@@ -156,7 +156,7 @@ export function MeetingToolbar({
             {onFlipCamera && isCamOn && (
                 <button
                     onClick={onFlipCamera}
-                    className={`rounded-full border border-transparent bg-[#3c4043] ${btnPad} text-white transition-all duration-200 hover:bg-[#434649] md:hidden`}
+                    className={`rounded-full border border-transparent bg-[#3c4043] ${btnPad} text-white transition-all duration-200 hover:bg-[#434649]`}
                     title="Cambiar cámara (frontal/trasera)"
                 >
                     <span className="text-sm">🔄</span>
@@ -365,7 +365,7 @@ export function MeetingToolbar({
 
     const bar = (
         <div
-            className={`pointer-events-auto fixed bottom-0 z-[200000] border-t transition-all ${outerHorizontal} ${outerOverflow} overflow-y-hidden overscroll-x-contain touch-pan-x ${
+            className={`pointer-events-auto fixed bottom-0 z-[200000] border-t transition-all ${outerHorizontal} ${outerOverflow} overflow-y-hidden overscroll-x-contain touch-pan-x pb-[env(safe-area-inset-bottom,0px)] ${
                 isConcert
                     ? 'border-pink-500/20 bg-black shadow-[0_-10px_50px_rgba(233,30,99,0.1)]'
                     : 'border-white/5 bg-[#202124]'

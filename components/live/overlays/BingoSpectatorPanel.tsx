@@ -34,8 +34,12 @@ export function BingoSpectatorPanel({
   winOrder = [], prizes = [],
 }: BingoSpectatorPanelProps) {
   const capPlayers = useMemo(
-    () => Math.max(1, Math.min(24, Number(maxPlayers) > 0 ? Number(maxPlayers) : 10)),
-    [maxPlayers]
+    () =>
+      Math.max(
+        gameMode === 'single' ? 2 : 1,
+        Math.min(24, Number(maxPlayers) > 0 ? Number(maxPlayers) : 10),
+      ),
+    [maxPlayers, gameMode],
   );
   const [requestStatus, setRequestStatus] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
   const [requestError, setRequestError] = useState<string | null>(null);

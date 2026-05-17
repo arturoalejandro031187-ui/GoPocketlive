@@ -101,11 +101,25 @@ export interface HostUIState {
     bingoWinOrder?: string[];
     /** Premios a mostrar en Bingo interactivo */
     bingoPrizes?: GamePrize[];
+    /** Rifa: sorteo con boletos vendidos (bolas + reglas; los nombres los ve el espectador vía API) */
+    rifaSorteoWinRule?: 'first' | 'third' | 'last';
+    rifaSorteoHistory?: number[];
+    rifaSorteoCurrentBall?: number | null;
+    rifaSorteoLayoutMode?: 'sidebar' | 'board-fullscreen-video-pip' | 'video-fullscreen-board-pip' | 'board-only' | 'video-only';
+    rifaSorteoOverlays?: { id: string; url: string; xPct: number; yPct: number; wPct: number }[];
     /** Synchronization timestamp */
     ts?: number;
 }
 
 const HOST_STATE_TOPIC = 'host_ui_state';
+
+/** Lotería y Bingo: en modo `single` (1 carta / 1 bola) el cupo mínimo es 2 jugadores en mesa (sin contar al host). */
+function clampTableGameMaxPlayers(raw: unknown, gameMode: 'full' | 'lines' | 'single' | undefined): number {
+    const minCap = gameMode === 'single' ? 2 : 1;
+    const n = Number(raw);
+    const base = Number.isFinite(n) && n > 0 ? n : 10;
+    return Math.max(minCap, Math.min(24, base));
+}
 
 // ─── Broadcaster (Host) ─────────────────────────────────────────────────────
 export function HostStateBroadcaster({
@@ -161,6 +175,11 @@ export function HostStateBroadcaster({
     bingoLayoutMode,
     bingoWinOrder,
     bingoPrizes,
+    rifaSorteoWinRule,
+    rifaSorteoHistory,
+    rifaSorteoCurrentBall,
+    rifaSorteoLayoutMode,
+    rifaSorteoOverlays,
 }: HostUIState) {
     const room: any = useMaybeRoomContext();
 
@@ -179,7 +198,7 @@ export function HostStateBroadcaster({
         podcastStudioCamSlot, beneficenciaGoalBarVisible,
         podcastVideoOverlays: Array.isArray(podcastVideoOverlays) ? podcastVideoOverlays : [],
         loteriaCurrentCard, loteriaShowBoard, loteriaHistory,
-        loteriaMaxPlayers: Math.max(1, Math.min(24, Number(loteriaMaxPlayers) > 0 ? Number(loteriaMaxPlayers) : 10)),
+        loteriaMaxPlayers: clampTableGameMaxPlayers(loteriaMaxPlayers, loteriaGameMode),
         loteriaPlayers,
         loteriaRegistrationOpen,
         loteriaCartonSeeds,
@@ -189,7 +208,7 @@ export function HostStateBroadcaster({
         loteriaWinOrder: Array.isArray(loteriaWinOrder) ? loteriaWinOrder : [],
         loteriaPrizes: Array.isArray(loteriaPrizes) ? loteriaPrizes : [],
         bingoCurrentBall, bingoShowBoard, bingoHistory,
-        bingoMaxPlayers: Math.max(1, Math.min(24, Number(bingoMaxPlayers) > 0 ? Number(bingoMaxPlayers) : 10)),
+        bingoMaxPlayers: clampTableGameMaxPlayers(bingoMaxPlayers, bingoGameMode),
         bingoPlayers,
         bingoRegistrationOpen,
         bingoCartonSeeds,
@@ -198,6 +217,11 @@ export function HostStateBroadcaster({
         bingoLayoutMode,
         bingoWinOrder: Array.isArray(bingoWinOrder) ? bingoWinOrder : [],
         bingoPrizes: Array.isArray(bingoPrizes) ? bingoPrizes : [],
+        rifaSorteoWinRule: rifaSorteoWinRule === 'first' || rifaSorteoWinRule === 'third' || rifaSorteoWinRule === 'last' ? rifaSorteoWinRule : 'last',
+        rifaSorteoHistory: Array.isArray(rifaSorteoHistory) ? rifaSorteoHistory : [],
+        rifaSorteoCurrentBall: rifaSorteoCurrentBall ?? null,
+        rifaSorteoLayoutMode,
+        rifaSorteoOverlays: Array.isArray(rifaSorteoOverlays) ? rifaSorteoOverlays : [],
     });
 
     // Update the ref to store the latest state for late joiners
@@ -216,7 +240,7 @@ export function HostStateBroadcaster({
             podcastStudioCamSlot, beneficenciaGoalBarVisible,
             podcastVideoOverlays: Array.isArray(podcastVideoOverlays) ? podcastVideoOverlays : [],
             loteriaCurrentCard, loteriaShowBoard, loteriaHistory,
-            loteriaMaxPlayers: Math.max(1, Math.min(24, Number(loteriaMaxPlayers) > 0 ? Number(loteriaMaxPlayers) : 10)),
+            loteriaMaxPlayers: clampTableGameMaxPlayers(loteriaMaxPlayers, loteriaGameMode),
             loteriaPlayers,
             loteriaRegistrationOpen,
             loteriaCartonSeeds,
@@ -226,7 +250,7 @@ export function HostStateBroadcaster({
             loteriaWinOrder: Array.isArray(loteriaWinOrder) ? loteriaWinOrder : [],
             loteriaPrizes: Array.isArray(loteriaPrizes) ? loteriaPrizes : [],
             bingoCurrentBall, bingoShowBoard, bingoHistory,
-            bingoMaxPlayers: Math.max(1, Math.min(24, Number(bingoMaxPlayers) > 0 ? Number(bingoMaxPlayers) : 10)),
+            bingoMaxPlayers: clampTableGameMaxPlayers(bingoMaxPlayers, bingoGameMode),
             bingoPlayers,
             bingoRegistrationOpen,
             bingoCartonSeeds,
@@ -235,8 +259,13 @@ export function HostStateBroadcaster({
             bingoLayoutMode,
             bingoWinOrder: Array.isArray(bingoWinOrder) ? bingoWinOrder : [],
             bingoPrizes: Array.isArray(bingoPrizes) ? bingoPrizes : [],
+            rifaSorteoWinRule: rifaSorteoWinRule === 'first' || rifaSorteoWinRule === 'third' || rifaSorteoWinRule === 'last' ? rifaSorteoWinRule : 'last',
+            rifaSorteoHistory: Array.isArray(rifaSorteoHistory) ? rifaSorteoHistory : [],
+            rifaSorteoCurrentBall: rifaSorteoCurrentBall ?? null,
+            rifaSorteoLayoutMode,
+            rifaSorteoOverlays: Array.isArray(rifaSorteoOverlays) ? rifaSorteoOverlays : [],
         };
-    }, [isWhiteboardOn, isSlideModeOn, isPDFReaderOn, isScreenSharing, isYouTubeOn, youtubeVideoId, activeCameraIdentity, cameraDisplayMode, videoFilter, isYouTubeOnlyAudio, wallpaperUrl, cameraWallpaperEnabled, hostCameraOn, currentSlideImageUrl, pdfUrl, pdfName, pdfPage, studioLogoUrl, soundboardAudios, ytFloatSize, ytFloatPosition, mixerVoiceVolume, mixerVoiceMuted, mixerYoutubeVolume, mixerYoutubeMuted, podcastStudioCamSlot, beneficenciaGoalBarVisible, podcastVideoOverlays, loteriaCurrentCard, loteriaShowBoard, loteriaHistory, loteriaMaxPlayers, loteriaPlayers, loteriaRegistrationOpen, loteriaCartonSeeds, loteriaPlayerMarks, loteriaGameMode, loteriaLayoutMode, loteriaWinOrder, loteriaPrizes, bingoCurrentBall, bingoShowBoard, bingoHistory, bingoMaxPlayers, bingoPlayers, bingoRegistrationOpen, bingoCartonSeeds, bingoPlayerMarks, bingoGameMode, bingoLayoutMode, bingoWinOrder, bingoPrizes]);
+    }, [isWhiteboardOn, isSlideModeOn, isPDFReaderOn, isScreenSharing, isYouTubeOn, youtubeVideoId, activeCameraIdentity, cameraDisplayMode, videoFilter, isYouTubeOnlyAudio, wallpaperUrl, cameraWallpaperEnabled, hostCameraOn, currentSlideImageUrl, pdfUrl, pdfName, pdfPage, studioLogoUrl, soundboardAudios, ytFloatSize, ytFloatPosition, mixerVoiceVolume, mixerVoiceMuted, mixerYoutubeVolume, mixerYoutubeMuted, podcastStudioCamSlot, beneficenciaGoalBarVisible, podcastVideoOverlays, loteriaCurrentCard, loteriaShowBoard, loteriaHistory, loteriaMaxPlayers, loteriaPlayers, loteriaRegistrationOpen, loteriaCartonSeeds, loteriaPlayerMarks, loteriaGameMode, loteriaLayoutMode, loteriaWinOrder, loteriaPrizes, bingoCurrentBall, bingoShowBoard, bingoHistory, bingoMaxPlayers, bingoPlayers, bingoRegistrationOpen, bingoCartonSeeds, bingoPlayerMarks, bingoGameMode, bingoLayoutMode, bingoWinOrder, bingoPrizes, rifaSorteoWinRule, rifaSorteoHistory, rifaSorteoCurrentBall, rifaSorteoLayoutMode, rifaSorteoOverlays]);
 
     const broadcastState = useCallback((state: HostUIState) => {
         if (!room) return;
@@ -272,7 +301,7 @@ export function HostStateBroadcaster({
             podcastStudioCamSlot, beneficenciaGoalBarVisible,
             podcastVideoOverlays: Array.isArray(podcastVideoOverlays) ? podcastVideoOverlays : [],
             loteriaCurrentCard, loteriaShowBoard, loteriaHistory,
-            loteriaMaxPlayers: Math.max(1, Math.min(24, Number(loteriaMaxPlayers) > 0 ? Number(loteriaMaxPlayers) : 10)),
+            loteriaMaxPlayers: clampTableGameMaxPlayers(loteriaMaxPlayers, loteriaGameMode),
             loteriaPlayers,
             loteriaRegistrationOpen: !!loteriaRegistrationOpen,
             loteriaCartonSeeds: loteriaCartonSeeds && typeof loteriaCartonSeeds === 'object' ? loteriaCartonSeeds : {},
@@ -282,7 +311,7 @@ export function HostStateBroadcaster({
             loteriaWinOrder: Array.isArray(loteriaWinOrder) ? loteriaWinOrder : [],
             loteriaPrizes: Array.isArray(loteriaPrizes) ? loteriaPrizes : [],
             bingoCurrentBall, bingoShowBoard, bingoHistory,
-            bingoMaxPlayers: Math.max(1, Math.min(24, Number(bingoMaxPlayers) > 0 ? Number(bingoMaxPlayers) : 10)),
+            bingoMaxPlayers: clampTableGameMaxPlayers(bingoMaxPlayers, bingoGameMode),
             bingoPlayers,
             bingoRegistrationOpen: !!bingoRegistrationOpen,
             bingoCartonSeeds: bingoCartonSeeds && typeof bingoCartonSeeds === 'object' ? bingoCartonSeeds : {},
@@ -291,6 +320,36 @@ export function HostStateBroadcaster({
             bingoLayoutMode,
             bingoWinOrder: Array.isArray(bingoWinOrder) ? bingoWinOrder : [],
             bingoPrizes: Array.isArray(bingoPrizes) ? bingoPrizes : [],
+            rifaSorteoWinRule: rifaSorteoWinRule === 'first' || rifaSorteoWinRule === 'third' || rifaSorteoWinRule === 'last' ? rifaSorteoWinRule : 'last',
+            rifaSorteoHistory: Array.isArray(rifaSorteoHistory)
+                ? rifaSorteoHistory.map((n: unknown) => Number(n)).filter((n: number) => Number.isFinite(n) && n > 0)
+                : [],
+            rifaSorteoCurrentBall: (() => {
+                const v = rifaSorteoCurrentBall;
+                if (v == null || v === '') return null;
+                const n = typeof v === 'number' ? v : Number(v);
+                return Number.isFinite(n) && n > 0 ? n : null;
+            })(),
+            rifaSorteoLayoutMode: (() => {
+                const m = rifaSorteoLayoutMode;
+                if (m === 'board-fullscreen-video-pip' || m === 'video-fullscreen-board-pip' || m === 'board-only' || m === 'video-only' || m === 'sidebar') return m;
+                return 'sidebar';
+            })(),
+            rifaSorteoOverlays: (() => {
+                if (!Array.isArray(rifaSorteoOverlays)) return [];
+                return rifaSorteoOverlays.slice(0, 8).reduce<{ id: string; url: string; xPct: number; yPct: number; wPct: number }[]>((acc, raw) => {
+                    if (!raw || typeof raw !== 'object') return acc;
+                    const o = raw as Record<string, unknown>;
+                    const id = typeof o.id === 'string' ? o.id : '';
+                    const url = typeof o.url === 'string' ? o.url.slice(0, 2048) : '';
+                    if (!id || !url) return acc;
+                    const xPct = Math.max(0, Math.min(100, Number(o.xPct) || 0));
+                    const yPct = Math.max(0, Math.min(100, Number(o.yPct) || 0));
+                    const wPct = Math.max(4, Math.min(80, Number(o.wPct) || 18));
+                    acc.push({ id, url, xPct, yPct, wPct });
+                    return acc;
+                }, []);
+            })(),
         };
         const stateStr = JSON.stringify(state);
 
@@ -298,7 +357,7 @@ export function HostStateBroadcaster({
         lastStateRef.current = stateStr;
 
         broadcastState(state);
-    }, [broadcastState, isWhiteboardOn, isSlideModeOn, isPDFReaderOn, isScreenSharing, isYouTubeOn, youtubeVideoId, activeCameraIdentity, cameraDisplayMode, videoFilter, wallpaperUrl, cameraWallpaperEnabled, hostCameraOn, currentSlideImageUrl, pdfUrl, pdfName, pdfPage, isYouTubeOnlyAudio, studioLogoUrl, soundboardAudios, ytFloatSize, ytFloatPosition, mixerVoiceVolume, mixerVoiceMuted, mixerYoutubeVolume, mixerYoutubeMuted, podcastStudioCamSlot, beneficenciaGoalBarVisible, podcastVideoOverlays, loteriaCurrentCard, loteriaShowBoard, loteriaHistory, loteriaMaxPlayers, loteriaPlayers, loteriaRegistrationOpen, loteriaCartonSeeds, loteriaPlayerMarks, loteriaGameMode, loteriaLayoutMode, loteriaWinOrder, loteriaPrizes, bingoCurrentBall, bingoShowBoard, bingoHistory, bingoMaxPlayers, bingoPlayers, bingoRegistrationOpen, bingoCartonSeeds, bingoPlayerMarks, bingoGameMode, bingoLayoutMode, bingoWinOrder, bingoPrizes]);
+    }, [broadcastState, isWhiteboardOn, isSlideModeOn, isPDFReaderOn, isScreenSharing, isYouTubeOn, youtubeVideoId, activeCameraIdentity, cameraDisplayMode, videoFilter, wallpaperUrl, cameraWallpaperEnabled, hostCameraOn, currentSlideImageUrl, pdfUrl, pdfName, pdfPage, isYouTubeOnlyAudio, studioLogoUrl, soundboardAudios, ytFloatSize, ytFloatPosition, mixerVoiceVolume, mixerVoiceMuted, mixerYoutubeVolume, mixerYoutubeMuted, podcastStudioCamSlot, beneficenciaGoalBarVisible, podcastVideoOverlays, loteriaCurrentCard, loteriaShowBoard, loteriaHistory, loteriaMaxPlayers, loteriaPlayers, loteriaRegistrationOpen, loteriaCartonSeeds, loteriaPlayerMarks, loteriaGameMode, loteriaLayoutMode, loteriaWinOrder, loteriaPrizes, bingoCurrentBall, bingoShowBoard, bingoHistory, bingoMaxPlayers, bingoPlayers, bingoRegistrationOpen, bingoCartonSeeds, bingoPlayerMarks, bingoGameMode, bingoLayoutMode, bingoWinOrder, bingoPrizes, rifaSorteoWinRule, rifaSorteoHistory, rifaSorteoCurrentBall, rifaSorteoLayoutMode, rifaSorteoOverlays]);
 
     // Late joiner support
     useEffect(() => {
@@ -336,6 +395,18 @@ export function HostStateReceiver({
                     // Prevention: only process newer updates
                     if (data.ts && data.ts < lastTsRef.current) return;
                     if (data.ts) lastTsRef.current = data.ts;
+
+                    const loteriaGameModeRx: 'full' | 'lines' | 'single' = (() => {
+                        const m = data.loteriaGameMode;
+                        if (m === 'full' || m === 'lines' || m === 'single') return m;
+                        return 'full';
+                    })();
+
+                    const bingoGameModeRx: 'full' | 'lines' | 'single' = (() => {
+                        const m = data.bingoGameMode;
+                        if (m === 'full' || m === 'lines' || m === 'single') return m;
+                        return 'full';
+                    })();
 
                     const newState: HostUIState = {
                         timestamp: data.timestamp || Date.now(),
@@ -376,10 +447,7 @@ export function HostStateReceiver({
                         loteriaHistory: Array.isArray(data.loteriaHistory)
                             ? data.loteriaHistory.map((n: unknown) => Number(n)).filter((n: number) => Number.isFinite(n) && n > 0)
                             : [],
-                        loteriaMaxPlayers: (() => {
-                            const n = Number(data.loteriaMaxPlayers);
-                            return Number.isFinite(n) && n > 0 ? Math.max(1, Math.min(24, n)) : 10;
-                        })(),
+                        loteriaMaxPlayers: clampTableGameMaxPlayers(data.loteriaMaxPlayers, loteriaGameModeRx),
                         loteriaPlayers: Array.isArray(data.loteriaPlayers) ? data.loteriaPlayers : [],
                         loteriaRegistrationOpen: !!data.loteriaRegistrationOpen,
                         loteriaCartonSeeds:
@@ -404,11 +472,7 @@ export function HostStateReceiver({
                                       }, [])
                                   )
                                 : {},
-                        loteriaGameMode: (() => {
-                            const m = data.loteriaGameMode;
-                            if (m === 'full' || m === 'lines' || m === 'single') return m;
-                            return 'full';
-                        })(),
+                        loteriaGameMode: loteriaGameModeRx,
                         loteriaLayoutMode: (() => {
                             const m = data.loteriaLayoutMode;
                             if (m === 'board-fullscreen-video-pip' || m === 'video-fullscreen-board-pip' || m === 'board-only' || m === 'video-only' || m === 'sidebar') return m;
@@ -428,10 +492,7 @@ export function HostStateReceiver({
                         bingoHistory: Array.isArray(data.bingoHistory)
                             ? data.bingoHistory.map((n: unknown) => Number(n)).filter((n: number) => Number.isFinite(n) && n > 0)
                             : [],
-                        bingoMaxPlayers: (() => {
-                            const n = Number(data.bingoMaxPlayers);
-                            return Number.isFinite(n) && n > 0 ? Math.max(1, Math.min(24, n)) : 10;
-                        })(),
+                        bingoMaxPlayers: clampTableGameMaxPlayers(data.bingoMaxPlayers, bingoGameModeRx),
                         bingoPlayers: Array.isArray(data.bingoPlayers) ? data.bingoPlayers : [],
                         bingoRegistrationOpen: !!data.bingoRegistrationOpen,
                         bingoCartonSeeds:
@@ -456,11 +517,7 @@ export function HostStateReceiver({
                                       }, [])
                                   )
                                 : {},
-                        bingoGameMode: (() => {
-                            const m = data.bingoGameMode;
-                            if (m === 'full' || m === 'lines' || m === 'single') return m;
-                            return 'full';
-                        })(),
+                        bingoGameMode: bingoGameModeRx,
                         bingoLayoutMode: (() => {
                             const m = data.bingoLayoutMode;
                             if (m === 'board-fullscreen-video-pip' || m === 'video-fullscreen-board-pip' || m === 'board-only' || m === 'video-only' || m === 'sidebar') return m;
@@ -470,6 +527,41 @@ export function HostStateReceiver({
                             ? (data.bingoWinOrder as unknown[]).filter((x): x is string => typeof x === 'string')
                             : [],
                         bingoPrizes: Array.isArray(data.bingoPrizes) ? data.bingoPrizes : [],
+                        rifaSorteoWinRule: (() => {
+                            const r = data.rifaSorteoWinRule;
+                            if (r === 'first' || r === 'third' || r === 'last') return r;
+                            return 'last';
+                        })(),
+                        rifaSorteoHistory: Array.isArray(data.rifaSorteoHistory)
+                            ? data.rifaSorteoHistory.map((n: unknown) => Number(n)).filter((n: number) => Number.isFinite(n) && n > 0)
+                            : [],
+                        rifaSorteoCurrentBall: (() => {
+                            const v = data.rifaSorteoCurrentBall;
+                            if (v == null || v === '') return null;
+                            const n = typeof v === 'number' ? v : Number(v);
+                            return Number.isFinite(n) && n > 0 ? n : null;
+                        })(),
+                        rifaSorteoLayoutMode: (() => {
+                            const m = data.rifaSorteoLayoutMode;
+                            if (m === 'board-fullscreen-video-pip' || m === 'video-fullscreen-board-pip' || m === 'board-only' || m === 'video-only' || m === 'sidebar') return m;
+                            return 'sidebar';
+                        })(),
+                        rifaSorteoOverlays: (() => {
+                            const arr = data.rifaSorteoOverlays;
+                            if (!Array.isArray(arr)) return [];
+                            return arr.slice(0, 8).reduce<{ id: string; url: string; xPct: number; yPct: number; wPct: number }[]>((acc, raw) => {
+                                if (!raw || typeof raw !== 'object') return acc;
+                                const o = raw as Record<string, unknown>;
+                                const id = typeof o.id === 'string' ? o.id : '';
+                                const url = typeof o.url === 'string' ? o.url.slice(0, 2048) : '';
+                                if (!id || !url) return acc;
+                                const xPct = Math.max(0, Math.min(100, Number(o.xPct) || 0));
+                                const yPct = Math.max(0, Math.min(100, Number(o.yPct) || 0));
+                                const wPct = Math.max(4, Math.min(80, Number(o.wPct) || 18));
+                                acc.push({ id, url, xPct, yPct, wPct });
+                                return acc;
+                            }, []);
+                        })(),
                         ts: data.ts
                     };
                     

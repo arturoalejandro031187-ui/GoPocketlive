@@ -20,6 +20,7 @@ import { supabase, supabaseLiveBrowser } from '@/lib/supabase/client';
 import { liveChatAvatarSrc, liveChatDisplayName } from '@/lib/live/liveChatProfileDisplay';
 import { moderateLiveChatMessage } from '@/lib/live/liveChatMessageModerate';
 import { logClientUiIssue } from '@/lib/analytics/logClientUiIssue';
+import { parseNonJsonUploadError } from '@/lib/http/uploadErrors';
 
 interface Slide { id: number; title: string; imageUrl?: string; }
 interface Question { id: string; user: string; text: string; status: 'pending' | 'pinned' | 'answered'; reply?: string; }
@@ -444,8 +445,14 @@ export function MasterclassToolbar({
                 form.append('pageIndex', String(globalIndex));
 
                 const res = await fetchWithTimeout('/api/live/upload-slide', { method: 'POST', body: form }, 120000);
-                const data = await res.json().catch(() => ({} as any));
-                if (!res.ok) throw new Error((data as { error?: string }).error || 'No se pudo subir la diapositiva');
+                const text = await res.text();
+                let data: { error?: string; url?: string };
+                try {
+                    data = JSON.parse(text) as { error?: string; url?: string };
+                } catch {
+                    throw new Error(parseNonJsonUploadError(res.status, text));
+                }
+                if (!res.ok) throw new Error(data.error || 'No se pudo subir la diapositiva');
 
                 if (data.url) {
                     newPages.push({ id: Date.now() + i, title: `${file.name} — Pág. ${i + 1}`, imageUrl: data.url });

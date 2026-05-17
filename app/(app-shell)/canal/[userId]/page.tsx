@@ -24,6 +24,9 @@ import {
     CheckCircle,
     Crown,
     X,
+    UserPlus,
+    UserCheck,
+    Users,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { clampCoverFocal } from '@/components/social/ProfileSocialCoverBanner';
@@ -134,6 +137,11 @@ export default function CanalPublicPage() {
     const [resolvedChannelId, setResolvedChannelId] = useState<string | null>(null);
     const [resolvedChannelSlug, setResolvedChannelSlug] = useState<string | null>(null);
 
+    /** Seguidores solo de este canal (`channel_follows`); no mezcla con perfil ni empresa. */
+    const [channelFollowers, setChannelFollowers] = useState(0);
+    const [channelFollowing, setChannelFollowing] = useState(false);
+    const [channelFollowBusy, setChannelFollowBusy] = useState(false);
+
     const channelTitle = useMemo(() => {
         if (!owner) return '';
         // Priorizar nombre de marca/canal
@@ -181,6 +189,7 @@ export default function CanalPublicPage() {
                 setErr(typeof j.error === 'string' ? j.error : 'No se pudo cargar el canal');
                 setOwner(null);
                 setFiles([]);
+                setResolvedChannelId(null);
                 setResolvedChannelSlug(null);
                 return;
             }
@@ -214,15 +223,97 @@ export default function CanalPublicPage() {
             setErr(e instanceof Error ? e.message : 'Error de red');
             setOwner(null);
             setFiles([]);
+            setResolvedChannelId(null);
             setResolvedChannelSlug(null);
         } finally {
             setLoading(false);
         }
     }, [userId, token]);
 
+    const refreshChannelFollowStats = useCallback(async () => {
+        if (!resolvedChannelId) {
+            setChannelFollowers(0);
+            setChannelFollowing(false);
+            return;
+        }
+        try {
+            const headers: HeadersInit = { cache: 'no-store' };
+            const { data: sess } = await supabase.auth.getSession();
+            const tok = sess.session?.access_token ?? null;
+            if (tok) (headers as Record<string, string>).Authorization = `Bearer ${tok}`;
+            const res = await fetch(`/api/canal/${encodeURIComponent(resolvedChannelId)}/follow`, {
+                headers,
+                credentials: 'include',
+            });
+            const j = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                setChannelFollowers(0);
+                setChannelFollowing(false);
+                return;
+            }
+            setChannelFollowing(Boolean(j.following));
+            setChannelFollowers(typeof j.follower_count === 'number' ? j.follower_count : 0);
+        } catch {
+            setChannelFollowers(0);
+            setChannelFollowing(false);
+        }
+    }, [resolvedChannelId]);
+
+    const toggleChannelFollow = useCallback(async () => {
+        if (!resolvedChannelId || channelFollowBusy || isOwnerViewer) return;
+        const { data: sess } = await supabase.auth.getSession();
+        let tok = sess.session?.access_token ?? null;
+        if (sess.session?.user) {
+            setToken(tok);
+            setViewerId(sess.session.user.id);
+        }
+        if (!tok) {
+            const nextPath =
+                typeof window !== 'undefined'
+                    ? `${window.location.pathname}${window.location.search || ''}`
+                    : `/canal/${userId}`;
+            window.location.href = `/login?next=${encodeURIComponent(nextPath)}`;
+            return;
+        }
+        setChannelFollowBusy(true);
+        try {
+            const method = channelFollowing ? 'DELETE' : 'POST';
+            const res = await fetch(`/api/canal/${encodeURIComponent(resolvedChannelId)}/follow`, {
+                method,
+                headers: {
+                    Authorization: `Bearer ${tok}`,
+                    ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+                },
+                body: method === 'POST' ? '{}' : undefined,
+                credentials: 'include',
+            });
+            const j = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                toast.error(typeof j.error === 'string' ? j.error : 'No se pudo actualizar el seguimiento del canal.');
+                return;
+            }
+            await refreshChannelFollowStats();
+        } catch {
+            toast.error('Error de red al seguir el canal.');
+        } finally {
+            setChannelFollowBusy(false);
+        }
+    }, [
+        resolvedChannelId,
+        channelFollowing,
+        channelFollowBusy,
+        isOwnerViewer,
+        userId,
+        refreshChannelFollowStats,
+    ]);
+
     useEffect(() => {
         void loadChannel();
     }, [loadChannel]);
+
+    useEffect(() => {
+        void refreshChannelFollowStats();
+    }, [refreshChannelFollowStats, token]);
 
     /** Dueño viendo su canal: identidad para comentarios en el muro como «canal». */
     useEffect(() => {
@@ -504,11 +595,47 @@ export default function CanalPublicPage() {
                                         <Database className="w-3.5 h-3.5" /> {formatBytes(totalBytes)}
                                     </span>
                                 )}
+                                {resolvedChannelId && !loading && (
+                                    <span
+                                        className="flex items-center gap-1"
+                                        title="Cuenta solo seguidores de este canal en GoPocket (no mezcla con tu perfil personal ni con empresas)."
+                                    >
+                                        <Users className="w-3.5 h-3.5" />
+                                        {channelFollowers}{' '}
+                                        {channelFollowers === 1 ? 'seguidor del canal' : 'seguidores del canal'}
+                                    </span>
+                                )}
                             </div>
                         </div>
                     </div>
 
                     <div className="flex items-center gap-2 flex-wrap shrink-0">
+                        {!isOwnerViewer && resolvedChannelId && owner && (
+                            <button
+                                type="button"
+                                onClick={() => void toggleChannelFollow()}
+                                disabled={channelFollowBusy}
+                                className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold backdrop-blur-sm transition-colors disabled:opacity-60 ${
+                                    channelFollowing
+                                        ? 'bg-white/15 border-white/30 text-white hover:bg-white/20'
+                                        : 'bg-[#E91E63] hover:bg-pink-700 border-transparent text-white shadow-lg shadow-pink-900/30'
+                                }`}
+                            >
+                                {channelFollowBusy ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : channelFollowing ? (
+                                    <>
+                                        <UserCheck className="w-3.5 h-3.5" />
+                                        Siguiendo
+                                    </>
+                                ) : (
+                                    <>
+                                        <UserPlus className="w-3.5 h-3.5" />
+                                        Seguir canal
+                                    </>
+                                )}
+                            </button>
+                        )}
                         <button
                             type="button"
                             onClick={() => copyCanalLink()}
@@ -581,6 +708,32 @@ export default function CanalPublicPage() {
                 >
                     <div className="max-w-6xl mx-auto px-4 md:px-8 py-3 flex flex-col gap-2">
                     <div className="flex flex-wrap items-center justify-start gap-2 sm:gap-2.5">
+                        {!isOwnerViewer && resolvedChannelId && owner && (
+                            <button
+                                type="button"
+                                onClick={() => void toggleChannelFollow()}
+                                disabled={channelFollowBusy}
+                                className={`inline-flex flex-1 sm:flex-initial min-w-0 sm:min-w-[10rem] items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-[13px] font-bold transition-all disabled:opacity-50 shadow-sm ${
+                                    channelFollowing
+                                        ? 'border border-gray-300 bg-gray-100 text-gray-800 hover:bg-gray-50'
+                                        : 'bg-[#E91E63] text-white hover:bg-pink-700 border border-transparent'
+                                }`}
+                            >
+                                {channelFollowBusy ? (
+                                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                                ) : channelFollowing ? (
+                                    <>
+                                        <UserCheck className="w-4 h-4 shrink-0" />
+                                        Siguiendo al canal
+                                    </>
+                                ) : (
+                                    <>
+                                        <UserPlus className="w-4 h-4 shrink-0" />
+                                        Seguir este canal
+                                    </>
+                                )}
+                            </button>
+                        )}
                         <button
                             type="button"
                             onClick={() => openGiftPanelFromBar()}
